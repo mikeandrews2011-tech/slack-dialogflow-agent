@@ -1,6 +1,10 @@
 import express from 'express';
 
-import { createEventDeduplicator, processSlackEvent } from './bot.js';
+import {
+  createConversationMemory,
+  createEventDeduplicator,
+  processSlackEvent,
+} from './bot.js';
 import { verifySlackSignature } from './slack.js';
 
 /**
@@ -10,6 +14,7 @@ import { verifySlackSignature } from './slack.js';
 export function createApp({
   signingSecret,
   dialogflow,
+  ai,
   postMessage,
   logger = console,
 }) {
@@ -19,6 +24,9 @@ export function createApp({
   if (!dialogflow || typeof dialogflow.detectIntent !== 'function') {
     throw new Error('A Dialogflow service is required.');
   }
+  if (ai && typeof ai.generateReply !== 'function') {
+    throw new Error('The AI service must provide generateReply.');
+  }
   if (typeof postMessage !== 'function') {
     throw new Error('A Slack postMessage function is required.');
   }
@@ -26,6 +34,7 @@ export function createApp({
   const app = express();
   const pending = new Set();
   const deduplicator = createEventDeduplicator();
+  const memory = createConversationMemory();
 
   app.disable('x-powered-by');
 
@@ -83,6 +92,8 @@ export function createApp({
 
       const task = processSlackEvent(payload, {
         dialogflow,
+        ai,
+        memory,
         postMessage,
         logger,
       }).catch((error) => {

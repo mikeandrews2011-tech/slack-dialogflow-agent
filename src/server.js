@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 
 import { createApp } from './app.js';
 import { createDialogflowService } from './dialogflow.js';
+import { createGeminiService, DEFAULT_GEMINI_MODEL } from './gemini.js';
 import { postSlackMessage } from './slack.js';
 
 function requireEnv(env, name) {
@@ -24,9 +25,9 @@ function parseServiceAccountJson(raw) {
     throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON must be valid JSON.');
   }
 
-  // Some hosts keep the escaped newlines from the key file as literal "\n".
+  // Some hosts keep the escaped newlines from the key file as literal "\\n".
   if (typeof credentials?.private_key === 'string') {
-    credentials.private_key = credentials.private_key.replace(/\\n/g, '\n');
+    credentials.private_key = credentials.private_key.replace(/\\\\n/g, '\\n');
   }
 
   return credentials;
@@ -59,6 +60,8 @@ function loadConfig(env = process.env) {
     dialogflowLanguageCode: env.DIALOGFLOW_LANGUAGE_CODE?.trim() || 'en',
     keyFilename: inlineJson ? undefined : keyFilename,
     credentials: inlineJson ? parseServiceAccountJson(inlineJson) : undefined,
+    geminiApiKey: env.GEMINI_API_KEY?.trim() || undefined,
+    geminiModel: env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL,
   };
 }
 
@@ -72,9 +75,22 @@ function main() {
     credentials: config.credentials,
   });
 
+  let ai;
+  if (config.geminiApiKey) {
+    ai = createGeminiService({
+      apiKey: config.geminiApiKey,
+      model: config.geminiModel,
+    });
+  } else {
+    console.warn(
+      'Warning: GEMINI_API_KEY is not set. The bot will reply only with Dialogflow answers and the Dialogflow fallback.',
+    );
+  }
+
   const app = createApp({
     signingSecret: config.slackSigningSecret,
     dialogflow,
+    ai,
     postMessage: (message) =>
       postSlackMessage({
         token: config.slackBotToken,
@@ -88,6 +104,11 @@ function main() {
     );
     console.log(
       `Slack Events URL: https://<your-public-host>/slack/events`,
+    );
+    console.log(
+      ai
+        ? `Dialogflow fallback answers use Gemini model: ${ai.model}`
+        : 'Gemini fallback is off. Set GEMINI_API_KEY to turn it on.',
     );
   });
 

@@ -1,6 +1,8 @@
 import { SessionsClient } from '@google-cloud/dialogflow';
 
 const NO_REPLY_TEXT = "I don't have a reply for that yet.";
+const FALLBACK_INTENT_NAME = 'Default Fallback Intent';
+const FALLBACK_CONFIDENCE = 0.5;
 
 function getReplyText(queryResult) {
   const fulfillmentText = queryResult?.fulfillmentText?.trim();
@@ -14,6 +16,30 @@ function getReplyText(queryResult) {
     .filter(Boolean);
 
   return parts.length > 0 ? parts.join('\n') : NO_REPLY_TEXT;
+}
+
+function summarizeQueryResult(queryResult) {
+  const intent = queryResult?.intent;
+  const intentName =
+    typeof intent?.displayName === 'string' ? intent.displayName.trim() : '';
+  const confidence =
+    typeof queryResult?.intentDetectionConfidence === 'number'
+      ? queryResult.intentDetectionConfidence
+      : undefined;
+
+  const fallbackIntent =
+    intent?.isFallback === true ||
+    intentName.toLowerCase() === FALLBACK_INTENT_NAME.toLowerCase();
+  const lowConfidence =
+    confidence !== undefined && confidence < FALLBACK_CONFIDENCE;
+  const hasIntent = Boolean(intentName) || confidence !== undefined;
+
+  return {
+    reply: getReplyText(queryResult),
+    intentName,
+    confidence,
+    isFallback: fallbackIntent || lowConfidence || !hasIntent,
+  };
 }
 
 /**
@@ -39,7 +65,7 @@ export function createDialogflowService({
     });
 
   return {
-    async detectIntent({ sessionId, text }) {
+    async detectIntentDetailed({ sessionId, text }) {
       if (!sessionId) {
         throw new Error('A session ID is required.');
       }
@@ -60,7 +86,12 @@ export function createDialogflowService({
         },
       });
 
-      return getReplyText(response?.queryResult);
+      return summarizeQueryResult(response?.queryResult);
+    },
+
+    async detectIntent({ sessionId, text }) {
+      const result = await this.detectIntentDetailed({ sessionId, text });
+      return result.reply;
     },
   };
 }

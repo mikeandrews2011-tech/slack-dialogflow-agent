@@ -50,6 +50,7 @@ export function extractSlackMessage(payload) {
       channel: event.channel,
       text,
       threadTs,
+      conversationKey: `${event.channel}:${threadTs}`,
       sessionId: createSessionId([
         teamId,
         'app_mention',
@@ -70,6 +71,9 @@ export function extractSlackMessage(payload) {
       channel: event.channel,
       text,
       threadTs: event.thread_ts,
+      conversationKey: event.thread_ts
+        ? `${event.channel}:${event.thread_ts}`
+        : event.channel,
       sessionId: createSessionId([teamId, 'im', event.channel, user]),
     };
   }
@@ -79,26 +83,54 @@ export function extractSlackMessage(payload) {
 
 /**
  * Send one Slack message to Dialogflow and post the reply back to Slack.
- * A Dialogflow failure gets a short, user-safe reply instead of silence.
+ * A Dialogflow fallback or low-confidence match goes to the AI model when one
+ * is configured. A failure gets a short, user-safe reply instead of silence.
  */
 export async function processSlackEvent(
   payload,
-  { dialogflow, postMessage, logger = console },
+  { dialogflow, ai, memory, postMessage, logger = console },
 ) {
   const message = extractSlackMessage(payload);
   if (!message) {
     return false;
   }
 
-  let reply;
+  let result;
+  let dialogflowFailed = false;
   try {
-    reply = await dialogflow.detectIntent({
-      sessionId: message.sessionId,
-      text: message.text,
-    });
+    result =
+      typeof dialogflow.detectIntentDetailed === 'function'
+        ? await dialogflow.detectIntentDetailed({
+            sessionId: message.sessionId,
+            text: message.text,
+          })
+        : {
+            reply: await dialogflow.detectIntent({
+              sessionId: message.sessionId,
+              text: message.text,
+            }),
+            isFallback: false,
+          };
   } catch (error) {
     logger.error('Dialogflow request failed: %s', error?.message ?? error);
-    reply = DIALOGFLOW_ERROR_REPLY;
+    dialogflowFailed = true;
+    result = { reply: DIALOGFLOW_ERROR_REPLY, isFallback: false };
+  }
+
+  let reply = result?.reply ?? DIALOGFLOW_ERROR_REPLY;
+  let modelFailed = false;
+
+  if (!dialogflowFailed && result?.isFallback && ai) {
+    try {
+      reply = await ai.generateReply({
+        text: message.text,
+        history: memory?.get(message.conversationKey) ?? [],
+      });
+    } catch (error) {
+      logger.error('Gemini request failed: %s', error?.message ?? error);
+      modelFailed = true;
+      reply = result.reply;
+    }
   }
 
   try {
@@ -111,7 +143,56 @@ export async function processSlackEvent(
     logger.error('Slack reply failed: %s', error?.message ?? error);
   }
 
+  if (memory && !dialogflowFailed && !modelFailed) {
+    memory.add(message.conversationKey, 'user', message.text);
+    memory.add(message.conversationKey, 'model', reply);
+  }
+
   return true;
+}
+
+/**
+ * Short in-memory history for each DM or channel thread. This helps the model
+ * understand follow-up messages. It is per-process and bounded.
+ */
+export function createConversationMemory({
+  maxMessages = 8,
+  maxConversations = 500,
+} = {}) {
+  const conversations = new Map();
+
+  return {
+    get(key) {
+      if (!key) {
+        return [];
+      }
+
+      return (conversations.get(key) ?? []).map((entry) => ({ ...entry }));
+    },
+
+    add(key, role, text) {
+      if (!key || !text) {
+        return;
+      }
+
+      const value = String(text).trim();
+      if (!value) {
+        return;
+      }
+
+      const history = conversations.get(key) ?? [];
+      history.push({ role, text: value });
+      while (history.length > maxMessages) {
+        history.shift();
+      }
+
+      conversations.delete(key);
+      conversations.set(key, history);
+      while (conversations.size > maxConversations) {
+        conversations.delete(conversations.keys().next().value);
+      }
+    },
+  };
 }
 
 /**
