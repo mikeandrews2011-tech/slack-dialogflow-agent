@@ -1,5 +1,7 @@
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const MAX_REPLY_CHARS = 3500;
+const MAX_TOOL_ROUNDS = 4;
+const MAX_SEARCH_SOURCES = 3;
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 
@@ -10,6 +12,29 @@ export const GEMINI_SYSTEM_PROMPT = [
   'Keep the answer under 120 words unless the user asks for more.',
   'If you do not know the answer, say so plainly.',
 ].join(' ');
+
+const GEMINI_TOOLS_PROMPT = [
+  'You can use tools to look up current facts on the web with Google Search,',
+  'keep a short to-do list for each Slack user, and tell the current date and time in Chicago.',
+  'Use a tool only when it helps answer the user.',
+  'After a tool result, give a short plain answer.',
+  'If a tool fails, say plainly that you could not do that right now.',
+].join(' ');
+
+const SEARCH_PROMPT = [
+  'Answer the question with Google Search.',
+  'Use plain text with short, simple sentences.',
+  'Keep the answer under 100 words.',
+  'Name sources in words, for example "the BBC says".',
+  'Do not write URLs or links.',
+  'If the search finds nothing useful, say so plainly.',
+].join(' ');
+
+function buildSystemPrompt(toolbox) {
+  return toolbox
+    ? `${GEMINI_SYSTEM_PROMPT} ${GEMINI_TOOLS_PROMPT}`
+    : GEMINI_SYSTEM_PROMPT;
+}
 
 function truncateReply(text) {
   if (text.length <= MAX_REPLY_CHARS) {
@@ -27,16 +52,32 @@ function getReplyText(data) {
     .trim();
 }
 
-/**
- * Small Gemini REST client. It uses the built-in fetch and the API key header,
- * so the key stays out of URLs and logs.
- */
-export function createGeminiService({
-  apiKey,
-  model = DEFAULT_GEMINI_MODEL,
-  fetchImpl = fetch,
-  timeoutMs = 15000,
-}) {
+function cleanSearchText(text) {
+  return String(text ?? '')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/ ?\n ?/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function getSearchSources(data) {
+  const chunks = data?.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+  const titles = [];
+  for (const chunk of chunks) {
+    const title = cleanSearchText(chunk?.web?.title ?? '').slice(0, 60);
+    if (title && !titles.includes(title)) {
+      titles.push(title);
+    }
+    if (titles.length >= MAX_SEARCH_SOURCES) {
+      break;
+    }
+  }
+  return titles;
+}
+
+function readKeyAndModel(apiKey, model) {
   const key = typeof apiKey === 'string' ? apiKey.trim() : '';
   if (!key) {
     throw new Error('A Gemini API key is required.');
@@ -46,10 +87,106 @@ export function createGeminiService({
     (typeof model === 'string' ? model.trim() : '').replace(/^models\//, '') ||
     DEFAULT_GEMINI_MODEL;
 
+  return { key, modelName };
+}
+
+function modelUrl(modelName) {
+  return `${GEMINI_API_BASE}/${encodeURIComponent(modelName)}:generateContent`;
+}
+
+/**
+ * Grounded web lookup. It makes a separate Gemini call with the built-in
+ * Google Search tool, then returns short plain text with source names.
+ */
+export function createGroundedSearch({
+  apiKey,
+  model = DEFAULT_GEMINI_MODEL,
+  fetchImpl = fetch,
+  timeoutMs = 15000,
+}) {
+  const { key, modelName } = readKeyAndModel(apiKey, model);
+
+  return async function lookup(query) {
+    const question = typeof query === 'string' ? query.trim() : '';
+    if (!question) {
+      throw new Error('Search text must not be empty.');
+    }
+
+    const response = await fetchImpl(modelUrl(modelName), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': key,
+      },
+      body: JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: SEARCH_PROMPT }],
+        },
+        contents: [{ role: 'user', parts: [{ text: question }] }],
+        tools: [{ google_search: {} }],
+        generationConfig: {
+          temperature: 0.2,
+          maxOutputTokens: 300,
+        },
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Gemini search returned HTTP ${response.status}.`);
+    }
+
+    const data = await response.json().catch(() => null);
+    const reply = cleanSearchText(getReplyText(data));
+    if (!reply) {
+      throw new Error('Gemini search returned no text.');
+    }
+
+    const sources = getSearchSources(data);
+    const withSources =
+      sources.length > 0
+        ? `${reply}\nSources: ${sources.join(', ')}.`
+        : reply;
+
+    return truncateReply(withSources);
+  };
+}
+
+async function runTool(toolbox, name, args, context, notices, logger) {
+  try {
+    const outcome = await toolbox.run(name, args ?? {}, context);
+    if (typeof outcome === 'string') {
+      return outcome;
+    }
+    if (outcome?.notice) {
+      notices.add(outcome.notice);
+    }
+    return String(outcome?.result ?? '').trim();
+  } catch (error) {
+    logger?.error?.('Tool %s failed: %s', name, error?.message ?? error);
+    return 'The tool failed. Tell the user plainly that you could not do that right now.';
+  }
+}
+
+/**
+ * Small Gemini REST client. It uses the built-in fetch and the API key header,
+ * so the key stays out of URLs and logs. When a toolbox is given, the model can
+ * call tools with Gemini function calling, and the results go back to the model.
+ */
+export function createGeminiService({
+  apiKey,
+  model = DEFAULT_GEMINI_MODEL,
+  fetchImpl = fetch,
+  timeoutMs = 15000,
+  toolbox,
+  logger = console,
+}) {
+  const { key, modelName } = readKeyAndModel(apiKey, model);
+
   return {
     model: modelName,
 
-    async generateReply({ text, history = [] }) {
+    async generateReply({ text, history = [], userId }) {
       const message = typeof text === 'string' ? text.trim() : '';
       if (!message) {
         throw new Error('Message text must not be empty.');
@@ -67,39 +204,80 @@ export function createGeminiService({
           parts: [{ text: entry.text.trim() }],
         }));
 
-      const response = await fetchImpl(
-        `${GEMINI_API_BASE}/${encodeURIComponent(modelName)}:generateContent`,
-        {
+      const contents = [
+        ...previous,
+        { role: 'user', parts: [{ text: message }] },
+      ];
+      const notices = new Set();
+
+      const baseBody = {
+        systemInstruction: {
+          parts: [{ text: buildSystemPrompt(toolbox) }],
+        },
+        ...(toolbox
+          ? { tools: [{ functionDeclarations: toolbox.declarations }] }
+          : {}),
+        generationConfig: {
+          temperature: 0.4,
+          maxOutputTokens: 300,
+        },
+      };
+
+      for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
+        const response = await fetchImpl(modelUrl(modelName), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'x-goog-api-key': key,
           },
-          body: JSON.stringify({
-            systemInstruction: {
-              parts: [{ text: GEMINI_SYSTEM_PROMPT }],
-            },
-            contents: [...previous, { role: 'user', parts: [{ text: message }] }],
-            generationConfig: {
-              temperature: 0.4,
-              maxOutputTokens: 300,
-            },
-          }),
+          body: JSON.stringify({ ...baseBody, contents }),
           signal: AbortSignal.timeout(timeoutMs),
-        },
-      );
+        });
 
-      if (!response.ok) {
-        throw new Error(`Gemini API returned HTTP ${response.status}.`);
+        if (!response.ok) {
+          throw new Error(`Gemini API returned HTTP ${response.status}.`);
+        }
+
+        const data = await response.json().catch(() => null);
+        const parts = data?.candidates?.[0]?.content?.parts ?? [];
+        const calls = parts.filter((part) => part?.functionCall?.name);
+
+        if (calls.length > 0 && toolbox) {
+          contents.push({ role: 'model', parts });
+
+          const responseParts = [];
+          for (const part of calls) {
+            const { name, args, id } = part.functionCall;
+            const result = await runTool(
+              toolbox,
+              name,
+              args,
+              { userId },
+              notices,
+              logger,
+            );
+            responseParts.push({
+              functionResponse: {
+                name,
+                ...(id ? { id } : {}),
+                response: { result },
+              },
+            });
+          }
+          contents.push({ role: 'user', parts: responseParts });
+          continue;
+        }
+
+        const reply = getReplyText(data);
+        if (!reply) {
+          throw new Error('Gemini API returned no text.');
+        }
+
+        const noticeText = [...notices].join('\n');
+        return truncateReply(noticeText ? `${reply}\n${noticeText}` : reply);
       }
 
-      const data = await response.json().catch(() => null);
-      const reply = getReplyText(data);
-      if (!reply) {
-        throw new Error('Gemini API returned no text.');
-      }
-
-      return truncateReply(reply);
+      throw new Error('Gemini API kept calling tools without a final answer.');
     },
   };
 }
