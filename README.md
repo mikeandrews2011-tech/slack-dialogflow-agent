@@ -7,7 +7,8 @@ A small Node.js bot that listens for Slack messages and answers with a Google Di
 - `POST /slack/events` checks the Slack signature and timestamp, returns the `challenge` for `url_verification`, and acknowledges other events before slow work starts.
 - The message text goes to Dialogflow ES `detectIntent` first. The fulfillment text goes back to Slack through `chat.postMessage`.
 - When Dialogflow returns the `Default Fallback Intent` or a low-confidence match, the bot asks Gemini when `GEMINI_API_KEY` is set. If the key is missing or the Gemini call fails, the Dialogflow fallback reply is posted as before.
-- Gemini can call a small set of free built-in tools with function calling: web lookup with Google Search grounding, a web page reader (title, short summary, up to 10 numbered links, "open link N", and "back"), a per-user to-do list in memory, and the current date and time in Chicago (America/Chicago). No new keys or paid APIs are needed.
+- Gemini can call a small set of free built-in tools with function calling: web lookup with Google Search grounding, a web page reader (title, short summary, up to 10 numbered links, "open link N", "back", and iHeartRadio as the default page), iHeartRadio station links, a per-user to-do list in memory, and the current date and time in Chicago (America/Chicago). No new keys or paid APIs are needed.
+- Voice clips: say `say that out loud` (or add `out loud` to a question) and the bot posts the reply as a playable audio file in the same Slack conversation. Speech tries Gemini TTS on the free tier first, then falls back to Google Translate's free spoken audio endpoint. No paid service is needed.
 - Optional Google account tools for the owner: unread mail, mail search, mail read, a confirmed mail send, a confirmed mail move to Trash, today and upcoming calendar events, a confirmed calendar add, Drive file search, and Google Sheets read and append. These use an OAuth refresh token in `GOOGLE_REFRESH_TOKEN` and need no extra paid API.
 - A starter agent is stored in `dialogflow-agent/` and packaged as `dialogflow-agent.zip` for import.
 
@@ -30,8 +31,11 @@ You need:
 | `src/dialogflow.js` | Dialogflow ES `detectIntent` wrapper and fallback detection. |
 | `src/gemini.js` | Optional Gemini REST client for fallback answers, function calling, and Google Search grounding. |
 | `src/web.js` | Guarded web page reader: public http/https only, 15 second timeout, page size cap, title and summary, numbered links, and short page history in memory. |
+| `src/radio.js` | iHeartRadio station lookup with iHeart's public catalog API, Slack link formatting, and the default iHeartRadio page. |
+| `src/speech.js` | Short voice clips: Gemini TTS first with the existing Gemini key, then Google Translate's free spoken audio endpoint (MP3). |
+| `src/voice.js` | Voice command parsing (`say that out loud`, `out loud` suffix) and posting the clip or a plain text fallback. |
 | `src/google.js` | Google OAuth URL and token exchange helpers, plus the Google REST client for Gmail, Calendar, Drive, and Sheets. |
-| `src/tools.js` | Tool declarations and runners: web lookup, web pages, to-do list, Chicago time, and the Google account tools with the yes-before-action draft flow. |
+| `src/tools.js` | Tool declarations and runners: web lookup, web pages, iHeartRadio links, to-do list, Chicago time, and the Google account tools with the yes-before-action draft flow. |
 | `src/bot.js` | Slack event filtering, session IDs, Dialogflow call, Gemini fallback, short thread memory, and Slack reply. |
 | `dialogflow-agent/` | Editable Dialogflow ES agent files. |
 | `dialogflow-agent.zip` | Import package made from `dialogflow-agent/`. |
@@ -117,9 +121,10 @@ The Bot User OAuth Token from Slack is the only credential sent to Slack. The Go
 
 1. In the app settings, open **OAuth & Permissions**.
 2. Scroll to **Scopes** > **Bot Token Scopes**.
-3. Add exactly these three scopes:
+3. Add exactly these four scopes:
    - `app_mentions:read` — lets the bot see channel mentions of itself.
    - `chat:write` — lets the bot post replies.
+   - `files:write` — lets the bot upload voice clips as audio files.
    - `im:history` — lets the bot see direct messages sent to it.
 
 Do not add a User Token scope. You do not need Socket Mode or an app-level token.
@@ -130,7 +135,7 @@ Do not add a User Token scope. You do not need Socket Mode or an app-level token
 2. Open **OAuth & Permissions**, select **Install to Workspace** (or **Install App**), and approve the request.
 3. Copy **Bot User OAuth Token**. It starts with `xoxb-`. This goes in `SLACK_BOT_TOKEN`.
 
-If you change scopes later, reinstall the app and copy the token again.
+If you change scopes later, reinstall the app and copy the token again. Voice clips need the `files:write` scope. If the bot was installed before this scope was added, add it, reinstall the app, copy the new Bot User OAuth Token into `SLACK_BOT_TOKEN` on Render, and redeploy.
 
 The slash command `/invite @Dialogflow Bot` adds the bot to a channel. Mentions only reach the bot in channels that contain the bot.
 
@@ -169,6 +174,7 @@ Edit `.env` and set these values:
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | Alternative to the line above | The whole JSON key as one line in an environment variable. It takes precedence when set. Use this on hosts that do not accept secret files. |
 | `GEMINI_API_KEY` | No | Free Google AI Studio API key for Gemini fallback answers. Leave empty to use Dialogflow only. |
 | `GEMINI_MODEL` | No | Gemini model name. Default is `gemini-3.8-flash`. |
+| `GEMINI_TTS_MODEL` | No | Gemini text-to-speech model for voice clips. Default is `gemini-3.8-flash-lite-tts`. If it is not available to the key, the bot uses Google Translate's free spoken audio endpoint. |
 | `GOOGLE_CLIENT_ID` | No | OAuth client ID for the optional Google account tools. Leave empty to keep those tools off. |
 | `GOOGLE_CLIENT_SECRET` | No | OAuth client secret for the optional Google account tools. |
 | `GOOGLE_REFRESH_TOKEN` | No | Refresh token from `/oauth2/callback` for one Google account. Stored only in the server environment. |
@@ -191,8 +197,11 @@ The same key turns on the built-in tools. No extra key is needed:
 
 - **Web lookup:** the model calls Gemini again with the Google Search grounding tool, then answers with short plain text and source names. It does not show long URLs.
 - **To-do list:** each Slack user has a short list. The user can add a task, list tasks, or mark a task done. The list is kept in memory only and resets when the bot restarts. The reply adds one short note about this when a task is added or listed.
-- **Web pages:** opens a web page and replies with the title, a short summary, and up to 10 numbered links (text and address). Say `open link 3` to follow a link and `back` to return. The bot keeps the last 10 pages for each Slack user and conversation in memory only, and the list resets when the bot restarts. The fetcher allows only public http and https addresses. It refuses localhost, private networks, and cloud metadata addresses. It uses a 15 second timeout and reads at most 300 KB of each page. It sends a normal browser user agent.
+- **Web pages:** opens a web page and replies with the title, a short summary, and up to 10 numbered links (text and address). Say `open link 3` to follow a link and `back` to return. When the user says `open a website` with no address, it opens `https://www.iheart.com`. The bot keeps the last 10 pages for each Slack user and conversation in memory only, and the list resets when the bot restarts. The fetcher allows only public http and https addresses. It refuses localhost, private networks, and cloud metadata addresses. It uses a 15 second timeout and reads at most 300 KB of each page. It sends a normal browser user agent.
+- **iHeartRadio links (`iheart_station`):** looks up a station by name, call sign, or city with iHeart's public catalog API, then replies with up to 5 matches as tappable Slack links (`<https://www.iheart.com/live/...|Station name>`) plus one line with city, frequency, and call sign. It never sends a bare URL and never makes up a station address. Every link comes from iHeart's own station page or its `/live/<id>/` address. If nothing matches, it asks for a city or call sign.
 - **Date and time:** shows the current date and time in America/Chicago.
+
+**Voice clips:** say `say that out loud`, `read that out loud`, or `send a voice clip` to read the last bot reply in this DM or thread. You can also add `out loud` to a question (`what time is it out loud`), or say `say hello out loud` or `read this out loud: good morning`. The bot makes the speech and uploads it with Slack's file flow (`files.getUploadURLExternal`, upload bytes, `files.completeUploadExternal`) into the same DM or thread. Spoken text is capped at about 600 characters. Speech tries the Gemini TTS model first with the existing `GEMINI_API_KEY`. If that model is not available to the key, it falls back to Google Translate's free spoken audio endpoint, which needs no key and returns MP3. Gemini TTS returns WAV on the free tier; Slack plays both WAV and MP3 in the message. If speech or the upload fails, the bot posts a plain text line and the words instead.
 
 Dialogflow intents still answer first. Intent replies are stored in Dialogflow and are not changed by the code. Re-import `dialogflow-agent.zip` in the Dialogflow console after the agent files in this repo change. When asked in plain words, the model describes these tools.
 
@@ -305,7 +314,9 @@ Expected results:
 - `something random` gets a Gemini reply when `GEMINI_API_KEY` is set. Without the key, it gets the fallback reply from the `Default Fallback Intent`.
 - `add milk to my list`, `show my list`, and `mark milk done` use the to-do tools and show a short note that the list is in memory.
 - `what's the news on ...` or `what time is it` uses web lookup or the Chicago time tool.
-- `open example.com` or `go to news.ycombinator.com` shows the page title, a short summary, and a numbered link list. `open link 2` opens that link. `back` returns to the page before it.
+- `open example.com` or `go to news.ycombinator.com` shows the page title, a short summary, and a numbered link list. `open link 2` opens that link. `back` returns to the page before it. `open a website` with no address opens the iHeartRadio home page.
+- `play z100 chicago` or `iheart z100` shows tappable iHeartRadio station links with city and frequency. If nothing matches, ask with a station name and a city or call sign.
+- After any reply, `say that out loud` posts the reply as a playable audio clip in the same DM or thread. `what time is it out loud` answers with a voice clip. `say hello out loud` reads those words.
 - With Google connected: `any unread mail`, `search mail for receipt`, `what's on my calendar today`, `read my sheet named Tracker`, and `add a row to Tracker: milk, 2`.
 - `email bob@example.com about lunch tomorrow at noon` shows a draft. Reply `yes` to send it. `add dentist to my calendar tomorrow at 2pm` shows a draft. Reply `yes` to add it.
 - `delete the last email from alice` shows the sender and subject. Reply `yes` to move it to Trash. Reply `no` to keep it.
@@ -336,6 +347,7 @@ docker run --rm -p 3000:3000 --env-file .env \
 - Update the Slack Request URL to `https://<your-domain>/slack/events`.
 
 The event deduplication store and the short thread memory are in memory. Run one instance, or move them to a shared store before you scale to many instances.
+- Voice clips add no system packages and no new npm dependencies. Speech uses REST calls only, so the 512 MB free Render image stays small. The audio file is uploaded to Slack and not kept on the server.
 
 The web page tool uses plain HTTP fetch only. Headless Chromium (Playwright) is not included: the browser needs about 720 MB of files and many extra system libraries, which does not fit the free Render plan (about 512 MB). Clicking buttons and typing into forms are not supported.
 
@@ -362,11 +374,15 @@ The tests start the real Express app on a local port and use a mocked Dialogflow
 - The Gemini service runs a function-call loop, sends tool results back, adds the memory note, and gives a plain answer when a tool fails.
 - Grounded web lookup sends `google_search`, removes URLs, and names sources in words.
 - The web page tool blocks localhost, private, loopback, and cloud metadata addresses, checks redirect targets, sends a browser user agent, caps the page size, and reports load failures plainly. It lists clean links, opens a numbered link, and goes back through up to 10 pages per conversation.
+- Voice clips: the Gemini TTS request carries the key only in the `x-goog-api-key` header; when Gemini TTS is unavailable, the bot builds chunked Google Translate TTS requests (no key) and returns MP3. Speech text is capped at about 600 characters. The bot uploads the file with Slack's three-step flow, shares it in the same channel or thread, and never sends the bytes to any host outside `*.slack.com`.
+- iHeartRadio: station searches use iHeart's public catalog API with the station name, call sign, or city. Replies use Slack links with a station name, never bare URLs. Station page links come from iHeart's own redirect or its `/live/<id>/` address. A query with no matches gets a plain ask for a city or call sign.
 - The to-do store adds, lists, and completes tasks per Slack user, and the time tool shows Chicago time.
 - The OAuth start URL is correct, the callback exchanges the code and shows the refresh token, and the status route checks the token.
 - The Google client caches the access token, refreshes near expiry, and gives a plain setup line without credentials.
 - Each Google tool sends the correct REST request shape, and a Google API error becomes a plain answer.
 - `mail_send`, `mail_delete`, and `cal_add` do nothing until a clear yes, and a no or a new subject drops the draft. `mail_delete` asks which one when several emails match.
+- Voice clips: the Gemini TTS request body, headers, and 600-character text cap are checked without network calls. When Gemini TTS fails or no key is set, the test checks the chunked Google Translate TTS requests and the MP3 result. Voice commands (`say that out loud`, `out loud` suffix, `say hello out loud`) upload the clip in the same channel or thread, ask for a reply first when there is none, and fall back to plain text when speech or upload fails. The Slack upload test checks the three-step flow and rejects a non-Slack upload URL.
+- iHeartRadio: query cleanup, Slack link format (no bare URLs), search/detail/canonical-link lookup with a mocked iHeart API, no-match and error replies, and the default iHeartRadio page when `web_open` gets no address.
 
 No real Slack or Google credentials are used by the tests. A live end-to-end run needs the credentials and the imported agent described above.
 
@@ -392,6 +408,9 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 | A tool does not work or says it failed | Check the server log for a `Tool ... failed` or `Gemini search` message. The bot still gives a short plain reply or the Dialogflow fallback. |
 | To-do tasks are gone after a deploy or restart | The to-do list is kept in memory only. This is expected. Web lookup and time keep working. |
 | A web page does not open | The bot opens only public http and https pages. It refuses localhost, private networks, and cloud metadata addresses. Some sites block bots or need a login. |
+| A voice clip says `I cannot make a voice clip right now` | Speech failed in both Gemini TTS and Google Translate TTS. Check the Render log for `Gemini TTS` and `Text to speech failed` lines. The bot still posts the words as text. |
+| A voice clip says `I could not post it in Slack` | The Slack app needs the `files:write` scope. Add it in OAuth & Permissions, reinstall the app, copy the new bot token into `SLACK_BOT_TOKEN`, and redeploy. |
+| `play z100 chicago` finds no station | Try a call sign or a shorter station name with a city, for example `play kiss fm chicago` or `iheart WHTZ`. |
 | Page history is gone after a deploy | The last 10 pages per conversation are kept in memory only. This is expected. |
 | A button or form on a web page does nothing | The bot uses a plain HTTP fetch. It cannot click buttons or fill forms. |
 | A Google tool says Google is not connected | Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REFRESH_TOKEN`, then redeploy. Open `https://slack-bot-luu5.onrender.com/oauth2/start` once to get the refresh token. |
@@ -413,6 +432,8 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 - Tool results and the to-do list stay in the server process. The to-do list is keyed by Slack user ID and is not shared across users. It is lost on restart.
 - The Google refresh token is stored only in the server environment and sent only to `oauth2.googleapis.com`. Slack replies never include tokens, client secrets, or long URLs. The `/oauth2/start`, `/oauth2/callback`, and `/oauth2/status` routes are for the owner; keep the callback URL private.
 - Pending email and calendar drafts are keyed by DM or channel thread, expire after 10 minutes, and run only after a clear yes.
+- Voice clips: spoken text is short (about 600 characters) and links are dropped before speech. The Slack upload uses the bot token and only sends file bytes to the `*.slack.com` upload URL that Slack returns. The bot posts the clip only in the same DM or thread. The Google Translate fallback is free and needs no key.
+- iHeartRadio links: every station address comes from iHeart's own API or redirect. Replies show `<url|Station name>` links, never a bare URL. Station names are cleaned of `<`, `>`, and `|` before they go into a Slack link.
 - The web page reader loads only public http and https URLs. It refuses localhost, private and loopback addresses, link-local and cloud metadata addresses, and redirects to them. It uses a 15 second timeout and reads at most 300 KB per page. Page text and link lists stay in memory per Slack user and conversation, up to 10 pages, and are lost on restart.
 
 ## Reference links
@@ -425,3 +446,6 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 - [Dialogflow ES: Agent export and import](https://cloud.google.com/dialogflow/es/docs/agents-settings)
 - [Gemini API: Get an API key](https://aistudio.google.com/apikey)
 - [Gemini API: Generating content reference](https://ai.google.dev/api/rest/v1beta/models/generateContent)
+- [Gemini API: Text-to-speech generation](https://ai.google.dev/gemini-api/docs/generate-content/speech-generation)
+- [Slack: Uploading files](https://docs.slack.dev/messaging/working-with-files)
+- [Slack: `files.completeUploadExternal`](https://docs.slack.dev/reference/methods/files.completeUploadExternal)
