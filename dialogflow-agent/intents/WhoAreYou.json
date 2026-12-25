@@ -1,0 +1,35 @@
+{
+  "id": "c8b3e4f2-5a1d-4f6c-9e7b-2a3c4d5e6f73",
+  "name": "WhoAreYou",
+  "auto": false,
+  "contexts": [],
+  "responses": [
+    {
+      "resetContexts": false,
+      "action": "",
+      "affectedContexts": [],
+      "parameters": [],
+      "messages": [
+        {
+          "type": 0,
+          "lang": "en",
+          "condition": "",
+          "speech": [
+            "I'm the CASE11 Slack bot. I answer common questions and can help with Gmail, Calendar, Drive, Sheets, a to-do list, Chicago time, and web lookups.",
+            "I'm a Slack helper bot for CASE11. Ask me a question, or say help to see what I can do."
+          ]
+        }
+      ],
+      "defaultResponsePlatforms": {},
+      "speech": []
+    }
+  ],
+  "priority": 500000,
+  "webhookUsed": false,
+  "webhookForSlotFilling": false,
+  "fallbackIntent": false,
+  "events": [],
+  "conditionalResponses": [],
+  "condition": "",
+  "conditionalFollowupEvents": []
+}

@@ -1,5 +1,5 @@
 {
-  "description": "Starter Dialogflow ES agent for the Slack bot. It can greet users, explain how to get help, and answer unmatched messages with a fallback.",
+  "description": "Starter Dialogflow ES agent for the Slack bot. It handles small talk (greeting, thanks, goodbye, how are you, who are you, help). Other requests fall to the fallback so the bot can call Gemini and its tools.",
   "language": "en",
   "shortDescription": "Starter agent for the Slack-Dialogflow bot",
   "examples": "",

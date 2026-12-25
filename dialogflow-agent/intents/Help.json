@@ -15,8 +15,8 @@
           "lang": "en",
           "condition": "",
           "speech": [
-            "I can greet you and answer simple questions. Try saying \"hello\" or ask me for help. To teach me more, add intents to this agent in Dialogflow.",
-            "Send me a direct message or mention me in a channel. I can say hello and answer questions from my Dialogflow agent."
+            "I can help with Gmail, Calendar, Drive, Sheets, a to-do list, Chicago time, and web lookups. I also answer common questions. Say \"hello\" or just ask me something.",
+            "Send me a direct message or mention me in a channel. Ask me for mail, calendar, files, sheets, a to-do list, the time, or a web lookup."
           ]
         }
       ],
