@@ -1,4 +1,5 @@
 import { GOOGLE_NOT_CONNECTED_REPLY } from './google.js';
+import { createWebBrowser } from './web.js';
 
 export const CHICAGO_TIME_ZONE = 'America/Chicago';
 
@@ -590,6 +591,32 @@ const TOOL_DECLARATIONS = [
       'Get the current date and time in America/Chicago (Chicago time).',
     parameters: { type: 'OBJECT', properties: {} },
   },
+  {
+    name: 'web_open',
+    description:
+      'Open a web page and return its title, a short summary, and a numbered list of links. Use for "open example.com" or "go to news.ycombinator.com" with url. Use for "open link 3" with link_number. The page history is kept in memory per Slack conversation.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        url: {
+          type: 'STRING',
+          description:
+            'Web address to open, for example example.com or https://example.com/page.',
+        },
+        link_number: {
+          type: 'NUMBER',
+          description:
+            'Number from the link list on the current page, for example 3.',
+        },
+      },
+    },
+  },
+  {
+    name: 'web_back',
+    description:
+      'Go back to the previous web page in this Slack conversation and show it again.',
+    parameters: { type: 'OBJECT', properties: {} },
+  },
 ];
 
 const GOOGLE_TOOL_DECLARATIONS = [
@@ -805,6 +832,7 @@ export function createToolbox({
   todoStore = createTodoStore(),
   pendingActions = createPendingActions(),
   lookup,
+  browser = createWebBrowser(),
   google,
   now = () => new Date(),
   timeZone = CHICAGO_TIME_ZONE,
@@ -967,6 +995,33 @@ export function createToolbox({
         return {
           result: `The current date and time in Chicago is ${formatted}.`,
         };
+      }
+
+      case 'web_open': {
+        const url = typeof args?.url === 'string' ? args.url.trim() : '';
+        const rawLink = args?.link_number ?? args?.link ?? args?.number;
+        const hasLink =
+          rawLink !== undefined && rawLink !== null && rawLink !== '';
+        if (!url && !hasLink) {
+          return {
+            result:
+              'Tell me which web address to open, or a link number from the last page.',
+            direct: true,
+          };
+        }
+        const sessionKey = `${userId || 'user'}:${context?.conversationKey || userId || 'chat'}`;
+        const result = await browser.open({
+          key: sessionKey,
+          url,
+          link: hasLink ? rawLink : undefined,
+        });
+        return { result, direct: true };
+      }
+
+      case 'web_back': {
+        const sessionKey = `${userId || 'user'}:${context?.conversationKey || userId || 'chat'}`;
+        const result = await browser.back({ key: sessionKey });
+        return { result, direct: true };
       }
 
       case 'add_todo': {
