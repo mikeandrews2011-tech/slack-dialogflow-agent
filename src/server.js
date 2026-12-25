@@ -25,9 +25,9 @@ function parseServiceAccountJson(raw) {
     throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON must be valid JSON.');
   }
 
-  // Some hosts keep the escaped newlines from the key file as literal "\\n".
+  // Some hosts keep the escaped newlines from the key file as literal "\n".
   if (typeof credentials?.private_key === 'string') {
-    credentials.private_key = credentials.private_key.replace(/\\\\n/g, '\\n');
+    credentials.private_key = credentials.private_key.replace(/\\n/g, '\n');
   }
 
   return credentials;
