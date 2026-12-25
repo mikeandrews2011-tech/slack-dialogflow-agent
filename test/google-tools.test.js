@@ -73,7 +73,7 @@ test('all Google tools answer with the setup line when Google is not connected',
     logger: silentLogger,
   });
 
-  assert.equal(toolbox.declarations.length, 15);
+  assert.equal(toolbox.declarations.length, 16);
   assert.deepEqual(
     toolbox.declarations.slice(5).map((item) => item.name),
     [
@@ -81,6 +81,7 @@ test('all Google tools answer with the setup line when Google is not connected',
       'mail_search',
       'mail_read',
       'mail_send',
+      'mail_delete',
       'cal_today',
       'cal_upcoming',
       'cal_add',
@@ -95,6 +96,7 @@ test('all Google tools answer with the setup line when Google is not connected',
     ['mail_search', { query: 'invoice' }],
     ['mail_read', { id: '1' }],
     ['mail_send', { to: 'bob@example.com', subject: 'Hi', body: 'Hello' }],
+    ['mail_delete', { id: '1' }],
     ['cal_today', {}],
     ['cal_upcoming', {}],
     ['cal_add', { title: 'Dentist', start: '2026-12-28T14:00' }],
@@ -371,6 +373,238 @@ test('mail_send drops the draft on no or on a new subject', async () => {
   );
 
   assert.ok(requests.every((req) => !req.url.includes('/messages/send')));
+});
+
+test('mail_delete drafts one match, waits for yes, then moves it to Trash', async () => {
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages') {
+        return jsonResponse({ messages: [{ id: 'm1' }] });
+      }
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages/m1') {
+        return jsonResponse({
+          payload: { headers: mailHeaders('m1') },
+          snippet: 'Invoice attached',
+        });
+      }
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages/m1/trash') {
+        return jsonResponse({ id: 'm1', labelIds: ['TRASH'] });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+  const context = { userId: 'U1', conversationKey: 'D1' };
+
+  const draft = await toolbox.run(
+    'mail_delete',
+    { query: 'from:alice invoice' },
+    context,
+  );
+
+  assert.equal(draft.direct, true);
+  assert.equal(
+    draft.result,
+    [
+      'Draft delete:',
+      'From: Alice Smith',
+      'Subject: Invoice',
+      'Date: Dec 25, 2:00 PM',
+      '',
+      'If this is right, say yes to move it to Trash. You can restore it from Trash.',
+    ].join('\n'),
+  );
+
+  const listRequest = requests.find(
+    (req) => req.parsed.pathname === '/gmail/v1/users/me/messages',
+  );
+  assert.equal(listRequest.parsed.searchParams.get('q'), 'from:alice invoice');
+  assert.equal(listRequest.parsed.searchParams.get('maxResults'), '5');
+
+  // Nothing is trashed before a clear yes in the same conversation.
+  assert.ok(requests.every((req) => !req.url.includes('/trash')));
+  assert.ok(requests.every((req) => req.method !== 'DELETE'));
+  assert.equal(
+    await toolbox.handleConfirmation({
+      conversationKey: 'C9',
+      userId: 'U1',
+      text: 'yes',
+    }),
+    null,
+  );
+  assert.ok(requests.every((req) => !req.url.includes('/trash')));
+
+  const trashed = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'yes',
+  });
+  assert.deepEqual(trashed, {
+    handled: true,
+    reply:
+      'Moved to Trash: "Invoice" from Alice Smith. You can restore it from Trash.',
+  });
+
+  const trashRequest = requests.find((req) => req.url.includes('/trash'));
+  assert.equal(trashRequest.method, 'POST');
+  assert.equal(trashRequest.parsed.hostname, 'gmail.googleapis.com');
+  assert.equal(
+    trashRequest.parsed.pathname,
+    '/gmail/v1/users/me/messages/m1/trash',
+  );
+  assert.equal(trashRequest.headers.Authorization, 'Bearer test-access-token');
+
+  // The draft is gone after it is trashed.
+  assert.equal(
+    await toolbox.handleConfirmation({
+      conversationKey: 'D1',
+      userId: 'U1',
+      text: 'yes',
+    }),
+    null,
+  );
+});
+
+test('mail_delete asks which one when several match, and drops the draft on no', async () => {
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages') {
+        return jsonResponse({ messages: [{ id: 'm1' }, { id: 'm2' }] });
+      }
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages/m1') {
+        return jsonResponse({
+          payload: { headers: mailHeaders('m1') },
+          snippet: 'Invoice attached',
+        });
+      }
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages/m2') {
+        return jsonResponse({
+          payload: { headers: mailHeaders('m2') },
+          snippet: 'Short note',
+        });
+      }
+      if (req.parsed.pathname.endsWith('/trash')) {
+        return jsonResponse({ id: 'm1', labelIds: ['TRASH'] });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+  const context = { userId: 'U1', conversationKey: 'D1' };
+
+  const ambiguous = await toolbox.run('mail_delete', { query: 'from:alice' }, context);
+  assert.equal(ambiguous.direct, true);
+  assert.equal(
+    ambiguous.result,
+    [
+      'I found 2 emails:',
+      '1. Alice Smith — "Invoice" — Dec 25, 2:00 PM — Invoice attached (id: m1)',
+      '2. bob@example.com — "Hello" — Dec 25, 9:00 AM — Short note (id: m2)',
+      '',
+      'Which one should I delete? Give me the number.',
+    ].join('\n'),
+  );
+  assert.ok(requests.every((req) => !req.url.includes('/trash')));
+
+  // "Delete number 2" uses the list from the question above.
+  const second = await toolbox.run('mail_delete', { id: '2' }, context);
+  assert.equal(second.direct, true);
+  assert.match(second.result, /^Draft delete:\nFrom: bob@example\.com\nSubject: Hello/);
+
+  const no = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'no',
+  });
+  assert.deepEqual(no, { handled: true, reply: 'Okay, I did not delete it.' });
+  assert.ok(requests.every((req) => !req.url.includes('/trash')));
+
+  // A new subject drops the draft.
+  await toolbox.run('mail_delete', { id: '1' }, context);
+  const changed = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'what time is it?',
+  });
+  assert.deepEqual(changed, { handled: false });
+  assert.equal(
+    await toolbox.handleConfirmation({
+      conversationKey: 'D1',
+      userId: 'U1',
+      text: 'yes',
+    }),
+    null,
+  );
+  assert.ok(requests.every((req) => !req.url.includes('/trash')));
+
+  // "The last email from X" picks only the newest match.
+  const latest = await toolbox.run(
+    'mail_delete',
+    { query: 'from:alice', latest: true },
+    context,
+  );
+  assert.match(latest.result, /^Draft delete:\nFrom: Alice Smith\nSubject: Invoice/);
+  const listRequest = requests
+    .filter((req) => req.parsed.pathname === '/gmail/v1/users/me/messages')
+    .at(-1);
+  assert.equal(listRequest.parsed.searchParams.get('q'), 'from:alice');
+
+  const trashed = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'yes delete it',
+  });
+  assert.equal(trashed.handled, true);
+  assert.match(trashed.reply, /^Moved to Trash: "Invoice" from Alice Smith\./);
+  assert.equal(
+    requests.filter(
+      (req) =>
+        req.method === 'POST' &&
+        req.parsed.pathname === '/gmail/v1/users/me/messages/m1/trash',
+    ).length,
+    1,
+  );
+});
+
+test('mail_delete with no id uses the last list, and asks when there is none', async () => {
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages') {
+        return jsonResponse({ messages: [{ id: 'm1' }] });
+      }
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages/m1') {
+        return jsonResponse({
+          payload: { headers: mailHeaders('m1') },
+          snippet: 'Invoice attached',
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+
+  const none = await toolbox.run('mail_delete', {}, {
+    userId: 'U1',
+    conversationKey: 'D2',
+  });
+  assert.equal(none.direct, true);
+  assert.equal(
+    none.result,
+    'Tell me which email to delete: the sender, the subject, or the number from the last list.',
+  );
+  assert.ok(requests.every((req) => !req.url.includes('/trash')));
+
+  // "Delete that one" after a one-item search.
+  const list = await toolbox.run('mail_search', { query: 'invoice' }, {
+    userId: 'U1',
+    conversationKey: 'D2',
+  });
+  assert.match(list.result, /Mail matches for "invoice":/);
+
+  const one = await toolbox.run('mail_delete', {}, {
+    userId: 'U1',
+    conversationKey: 'D2',
+  });
+  assert.equal(one.direct, true);
+  assert.match(one.result, /^Draft delete:\nFrom: Alice Smith\nSubject: Invoice/);
+  assert.ok(requests.every((req) => !req.url.includes('/trash')));
 });
 
 test('cal_add asks for a clear yes, then creates the event in Chicago time', async () => {
@@ -798,7 +1032,7 @@ test('Gemini returns the Google setup line as a direct reply', async () => {
   assert.equal(geminiRequests.length, 1);
   assert.equal(
     geminiRequests[0].body.tools[0].functionDeclarations.length,
-    5 + 10,
+    5 + 11,
   );
   assert.deepEqual(
     geminiRequests[0].body.tools[0].functionDeclarations.slice(5).map((item) => item.name),
@@ -807,6 +1041,7 @@ test('Gemini returns the Google setup line as a direct reply', async () => {
       'mail_search',
       'mail_read',
       'mail_send',
+      'mail_delete',
       'cal_today',
       'cal_upcoming',
       'cal_add',
