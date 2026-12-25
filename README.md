@@ -7,6 +7,7 @@ A small Node.js bot that listens for Slack messages and answers with a Google Di
 - `POST /slack/events` checks the Slack signature and timestamp, returns the `challenge` for `url_verification`, and acknowledges other events before slow work starts.
 - The message text goes to Dialogflow ES `detectIntent` first. The fulfillment text goes back to Slack through `chat.postMessage`.
 - When Dialogflow returns the `Default Fallback Intent` or a low-confidence match, the bot asks Gemini when `GEMINI_API_KEY` is set. If the key is missing or the Gemini call fails, the Dialogflow fallback reply is posted as before.
+- Gemini can call a small set of free built-in tools with function calling: web lookup with Google Search grounding, a per-user to-do list in memory, and the current date and time in Chicago (America/Chicago). No new keys or paid APIs are needed.
 - A starter agent is stored in `dialogflow-agent/` and packaged as `dialogflow-agent.zip` for import.
 
 ## Before you start
@@ -26,7 +27,8 @@ You need:
 | `src/app.js` | Express app with `/healthz` and `/slack/events`. |
 | `src/slack.js` | Slack signature check and `chat.postMessage` client. |
 | `src/dialogflow.js` | Dialogflow ES `detectIntent` wrapper and fallback detection. |
-| `src/gemini.js` | Optional Gemini REST client for fallback answers. |
+| `src/gemini.js` | Optional Gemini REST client for fallback answers, function calling, and Google Search grounding. |
+| `src/tools.js` | Tool declarations and runners: web lookup, to-do list, and Chicago time. |
 | `src/bot.js` | Slack event filtering, session IDs, Dialogflow call, Gemini fallback, short thread memory, and Slack reply. |
 | `dialogflow-agent/` | Editable Dialogflow ES agent files. |
 | `dialogflow-agent.zip` | Import package made from `dialogflow-agent/`. |
@@ -172,6 +174,14 @@ Dialogflow still answers first. Gemini is used only when Dialogflow returns the 
 
 If `GEMINI_API_KEY` is empty, the bot starts normally and uses the Dialogflow fallback reply, exactly as before. If the Gemini call fails, the bot also posts the Dialogflow fallback reply. The free tier has rate limits, and Google may use free-tier prompts to improve its products. Do not send sensitive data on the free tier.
 
+The same key turns on the built-in tools. No extra key is needed:
+
+- **Web lookup:** the model calls Gemini again with the Google Search grounding tool, then answers with short plain text and source names. It does not show long URLs.
+- **To-do list:** each Slack user has a short list. The user can add a task, list tasks, or mark a task done. The list is kept in memory only and resets when the bot restarts. The reply adds one short note about this when a task is added or listed.
+- **Date and time:** shows the current date and time in America/Chicago.
+
+Dialogflow intents still answer first. The Help intent text is stored in Dialogflow and is not changed by the code. When asked in plain words, the model describes these tools.
+
 ### 3.3 Install, test, and start
 
 ```bash
@@ -248,6 +258,8 @@ Expected results:
 - `hello` gets a greeting reply from the `Greeting` intent.
 - `help` gets the help reply from the `Help` intent.
 - `something random` gets a Gemini reply when `GEMINI_API_KEY` is set. Without the key, it gets the fallback reply from the `Default Fallback Intent`.
+- `add milk to my list`, `show my list`, and `mark milk done` use the to-do tools and show a short note that the list is in memory.
+- `what's the news on ...` or `what time is it` uses web lookup or the Chicago time tool.
 - A follow-up in the same DM or thread can use the last few messages as context.
 - A DM reply appears in the DM. A channel mention gets a reply in a thread.
 
@@ -296,6 +308,9 @@ The tests start the real Express app on a local port and use a mocked Dialogflow
 - Recent messages in the same DM or thread are sent to Gemini as history.
 - The Dialogflow service builds the correct `detectIntent` request, reads text replies, and marks fallback or low-confidence matches.
 - The Gemini service sends the correct REST request with the key in the `x-goog-api-key` header and rejects errors.
+- The Gemini service runs a function-call loop, sends tool results back, adds the memory note, and gives a plain answer when a tool fails.
+- Grounded web lookup sends `google_search`, removes URLs, and names sources in words.
+- The to-do store adds, lists, and completes tasks per Slack user, and the time tool shows Chicago time.
 
 No real Slack or Google credentials are used by the tests. A live end-to-end run needs the credentials and the imported agent described above.
 
@@ -317,6 +332,9 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 | Duplicate replies | Make sure only one server instance is running against the same Slack app, or use shared event deduplication. |
 | `GEMINI_API_KEY is not set` warning in the log | This is expected without the optional key. The bot uses Dialogflow only. Add `GEMINI_API_KEY` to turn on Gemini fallback. |
 | A Gemini fallback question gets the Dialogflow fallback text | Check the server log for a `Gemini request failed` message. Confirm `GEMINI_API_KEY` is valid and `GEMINI_MODEL` is a model your key can use. The bot keeps working with Dialogflow. |
+| Gemini replies time out | The call has a 15-second limit. Use a faster model, for example set `GEMINI_MODEL=gemini-3.5-flash-lite`. |
+| A tool does not work or says it failed | Check the server log for a `Tool ... failed` or `Gemini search` message. The bot still gives a short plain reply or the Dialogflow fallback. |
+| To-do tasks are gone after a deploy or restart | The to-do list is kept in memory only. This is expected. Web lookup and time keep working. |
 
 ## Security notes
 
@@ -327,6 +345,7 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 - Error replies to Slack do not include internal error details. Details go to the server log only.
 - Keep `.env` and `secrets/` private. Use the smallest Google role, **Dialogflow API Client**, for the runtime service account.
 - The Gemini API key is sent only in the `x-goog-api-key` header to `generativelanguage.googleapis.com`. It is not put in URLs, Slack messages, or logs.
+- Tool results and the to-do list stay in the server process. The to-do list is keyed by Slack user ID and is not shared across users. It is lost on restart.
 
 ## Reference links
 
