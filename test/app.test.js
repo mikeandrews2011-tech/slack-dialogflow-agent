@@ -30,9 +30,16 @@ async function startTestServer({
   detectIntent,
   detectIntentDetailed,
   ai,
+  handleConfirmation,
   postMessage,
 } = {}) {
-  const calls = { detectIntent: [], detectIntentDetailed: [], ai: [], postMessage: [] };
+  const calls = {
+    detectIntent: [],
+    detectIntentDetailed: [],
+    ai: [],
+    handleConfirmation: [],
+    postMessage: [],
+  };
 
   const dialogflow = {
     async detectIntent(input) {
@@ -47,17 +54,26 @@ async function startTestServer({
     };
   }
 
+  let aiService;
+  if (ai || handleConfirmation) {
+    aiService = {
+      async generateReply(input) {
+        calls.ai.push(input);
+        return ai ? ai(input) : MODEL_REPLY;
+      },
+    };
+    if (handleConfirmation) {
+      aiService.handleConfirmation = async (input) => {
+        calls.handleConfirmation.push(input);
+        return handleConfirmation(input);
+      };
+    }
+  }
+
   const app = createApp({
     signingSecret: SIGNING_SECRET,
     dialogflow,
-    ai: ai
-      ? {
-          async generateReply(input) {
-            calls.ai.push(input);
-            return ai(input);
-          },
-        }
-      : undefined,
+    ai: aiService,
     postMessage: async (message) => {
       calls.postMessage.push(message);
       if (postMessage) {
@@ -373,6 +389,78 @@ test('keeps the Dialogflow fallback reply when no model key is set', async (t) =
       text: FALLBACK_REPLY,
       threadTs: undefined,
     },
+  ]);
+});
+
+test('a pending draft is handled before Dialogflow even when an intent matches', async (t) => {
+  const ctx = await startTestServer({
+    detectIntent: async () => AGENT_REPLY,
+    detectIntentDetailed: async () => ({
+      reply: AGENT_REPLY,
+      isFallback: false,
+    }),
+    ai: async () => MODEL_REPLY,
+    handleConfirmation: async ({ text }) => {
+      assert.equal(text, 'yes');
+      return { handled: true, reply: 'Email sent to bob@example.com.' };
+    },
+  });
+  t.after(ctx.close);
+
+  const response = await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-confirm-1', text: 'yes' }),
+  );
+  assert.equal(response.status, 200);
+  await ctx.app.locals.waitForIdle();
+
+  assert.deepEqual(ctx.calls.handleConfirmation, [
+    { conversationKey: 'D1', userId: 'U1', text: 'yes' },
+  ]);
+  assert.equal(ctx.calls.detectIntent.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.deepEqual(ctx.calls.postMessage, [
+    {
+      channel: 'D1',
+      text: 'Email sent to bob@example.com.',
+      threadTs: undefined,
+    },
+  ]);
+
+  // The next message goes to Dialogflow as usual once the draft is handled.
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-confirm-2', text: 'hello' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(ctx.calls.handleConfirmation.length, 2);
+});
+
+test('a reply that is not yes or no drops the draft and goes to Dialogflow', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: AGENT_REPLY,
+      isFallback: false,
+    }),
+    ai: async () => MODEL_REPLY,
+    handleConfirmation: async () => ({ handled: false }),
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-drop-1', text: 'what time is it?' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.handleConfirmation.length, 1);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.deepEqual(ctx.calls.postMessage, [
+    { channel: 'D1', text: AGENT_REPLY, threadTs: undefined },
   ]);
 });
 
