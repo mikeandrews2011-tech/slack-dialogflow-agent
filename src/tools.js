@@ -1134,7 +1134,7 @@ export function createToolbox({
           headerValue(headers, 'Subject') || '(no subject)';
         const dateRaw = headerValue(headers, 'Date');
         const bodyText =
-          extractGmailBody(data?.payload) ??
+          extractGmailBody(data?.payload) ||
           collapse(data?.snippet ?? '', 500);
         const trimmed =
           bodyText.length > 1500
