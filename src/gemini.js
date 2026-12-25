@@ -15,6 +15,7 @@ export const GEMINI_SYSTEM_PROMPT = [
 
 const GEMINI_TOOLS_PROMPT = [
   'You can use tools to look up current facts on the web with Google Search,',
+  'open a web page to read its title, summary, and numbered links (web_open) and go back with web_back,',
   'keep a short to-do list for each Slack user, tell the current date and time in Chicago,',
   'and work with Gmail, Google Calendar, Google Drive, and Google Sheets.',
   'Use a tool only when it helps answer the user.',

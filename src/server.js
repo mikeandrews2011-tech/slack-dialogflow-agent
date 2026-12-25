@@ -149,7 +149,7 @@ function main() {
     );
     if (ai) {
       console.log(
-        'Tools on: web lookup, to-do list (in memory), Chicago time.',
+        'Tools on: web lookup, web pages (in memory), to-do list (in memory), Chicago time.',
       );
     }
     console.log(
