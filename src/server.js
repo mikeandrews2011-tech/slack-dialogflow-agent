@@ -9,6 +9,11 @@ import {
   createGroundedSearch,
   DEFAULT_GEMINI_MODEL,
 } from './gemini.js';
+import {
+  createGoogleClient,
+  DEFAULT_GOOGLE_REDIRECT_URI,
+  GOOGLE_OAUTH_START_URL,
+} from './google.js';
 import { postSlackMessage } from './slack.js';
 import { createToolbox, createTodoStore } from './tools.js';
 
@@ -67,6 +72,11 @@ function loadConfig(env = process.env) {
     credentials: inlineJson ? parseServiceAccountJson(inlineJson) : undefined,
     geminiApiKey: env.GEMINI_API_KEY?.trim() || undefined,
     geminiModel: env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL,
+    googleClientId: env.GOOGLE_CLIENT_ID?.trim() || undefined,
+    googleClientSecret: env.GOOGLE_CLIENT_SECRET?.trim() || undefined,
+    googleRefreshToken: env.GOOGLE_REFRESH_TOKEN?.trim() || undefined,
+    googleRedirectUri:
+      env.GOOGLE_REDIRECT_URI?.trim() || DEFAULT_GOOGLE_REDIRECT_URI,
   };
 }
 
@@ -80,10 +90,18 @@ function main() {
     credentials: config.credentials,
   });
 
+  const google = createGoogleClient({
+    clientId: config.googleClientId,
+    clientSecret: config.googleClientSecret,
+    refreshToken: config.googleRefreshToken,
+    redirectUri: config.googleRedirectUri,
+  });
+
   let ai;
   if (config.geminiApiKey) {
     const toolbox = createToolbox({
       todoStore: createTodoStore(),
+      google,
       lookup: createGroundedSearch({
         apiKey: config.geminiApiKey,
         model: config.geminiModel,
@@ -104,6 +122,12 @@ function main() {
     signingSecret: config.slackSigningSecret,
     dialogflow,
     ai,
+    googleAuth: {
+      clientId: config.googleClientId,
+      clientSecret: config.googleClientSecret,
+      refreshToken: config.googleRefreshToken,
+      redirectUri: config.googleRedirectUri,
+    },
     postMessage: (message) =>
       postSlackMessage({
         token: config.slackBotToken,
@@ -128,6 +152,11 @@ function main() {
         'Tools on: web lookup, to-do list (in memory), Chicago time.',
       );
     }
+    console.log(
+      google.configured
+        ? 'Google tools on: Gmail, Calendar, Drive, Sheets.'
+        : `Google tools are off. Open ${GOOGLE_OAUTH_START_URL} once to connect.`,
+    );
   });
 
   const shutdown = () => {

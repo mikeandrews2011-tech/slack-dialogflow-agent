@@ -15,9 +15,11 @@ export const GEMINI_SYSTEM_PROMPT = [
 
 const GEMINI_TOOLS_PROMPT = [
   'You can use tools to look up current facts on the web with Google Search,',
-  'keep a short to-do list for each Slack user, and tell the current date and time in Chicago.',
+  'keep a short to-do list for each Slack user, tell the current date and time in Chicago,',
+  'and work with Gmail, Google Calendar, Google Drive, and Google Sheets.',
   'Use a tool only when it helps answer the user.',
   'After a tool result, give a short plain answer.',
+  'Never show tokens, secrets, links, or long IDs in Slack replies.',
   'If a tool fails, say plainly that you could not do that right now.',
 ].join(' ');
 
@@ -156,15 +158,21 @@ async function runTool(toolbox, name, args, context, notices, logger) {
   try {
     const outcome = await toolbox.run(name, args ?? {}, context);
     if (typeof outcome === 'string') {
-      return outcome;
+      return { text: outcome, direct: false };
     }
     if (outcome?.notice) {
       notices.add(outcome.notice);
     }
-    return String(outcome?.result ?? '').trim();
+    return {
+      text: String(outcome?.result ?? '').trim(),
+      direct: outcome?.direct === true,
+    };
   } catch (error) {
     logger?.error?.('Tool %s failed: %s', name, error?.message ?? error);
-    return 'The tool failed. Tell the user plainly that you could not do that right now.';
+    return {
+      text: 'The tool failed. Tell the user plainly that you could not do that right now.',
+      direct: false,
+    };
   }
 }
 
@@ -186,10 +194,24 @@ export function createGeminiService({
   return {
     model: modelName,
 
-    async generateReply({ text, history = [], userId }) {
+    async generateReply({ text, history = [], userId, conversationKey }) {
       const message = typeof text === 'string' ? text.trim() : '';
       if (!message) {
         throw new Error('Message text must not be empty.');
+      }
+
+      const toolContext = { userId, conversationKey, text: message };
+
+      // A pending draft (email or calendar event) needs a clear yes first.
+      if (typeof toolbox?.handleConfirmation === 'function') {
+        const confirmation = await toolbox.handleConfirmation({
+          conversationKey,
+          userId,
+          text: message,
+        });
+        if (confirmation?.handled) {
+          return truncateReply(confirmation.reply ?? '');
+        }
       }
 
       const previous = (Array.isArray(history) ? history : [])
@@ -246,24 +268,37 @@ export function createGeminiService({
           contents.push({ role: 'model', parts });
 
           const responseParts = [];
+          let directReply = null;
           for (const part of calls) {
             const { name, args, id } = part.functionCall;
-            const result = await runTool(
+            const outcome = await runTool(
               toolbox,
               name,
               args,
-              { userId },
+              toolContext,
               notices,
               logger,
             );
+            if (outcome.direct) {
+              if (directReply === null) {
+                directReply = outcome.text;
+              }
+              continue;
+            }
             responseParts.push({
               functionResponse: {
                 name,
                 ...(id ? { id } : {}),
-                response: { result },
+                response: { result: outcome.text },
               },
             });
           }
+
+          // Exact drafts, setup lines, and Google errors go to Slack as-is.
+          if (directReply !== null) {
+            return truncateReply(directReply);
+          }
+
           contents.push({ role: 'user', parts: responseParts });
           continue;
         }

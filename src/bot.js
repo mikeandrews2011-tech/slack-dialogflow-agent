@@ -128,6 +128,7 @@ export async function processSlackEvent(
         text: message.text,
         history: memory?.get(message.conversationKey) ?? [],
         userId: message.userId,
+        conversationKey: message.conversationKey,
       });
     } catch (error) {
       logger.error('Gemini request failed: %s', error?.message ?? error);
