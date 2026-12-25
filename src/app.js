@@ -54,6 +54,8 @@ export function createApp({
   dialogflow,
   ai,
   postMessage,
+  speech,
+  uploadFile,
   googleAuth = {},
   logger = console,
 }) {
@@ -282,6 +284,8 @@ export function createApp({
         ai,
         memory,
         postMessage,
+        speech,
+        uploadFile,
         logger,
       }).catch((error) => {
         logger.error('Unhandled Slack event error: %s', error?.message ?? error);

@@ -14,7 +14,8 @@ import {
   DEFAULT_GOOGLE_REDIRECT_URI,
   GOOGLE_OAUTH_START_URL,
 } from './google.js';
-import { postSlackMessage } from './slack.js';
+import { postSlackMessage, uploadSlackFile } from './slack.js';
+import { createSpeech } from './speech.js';
 import { createToolbox, createTodoStore } from './tools.js';
 
 function requireEnv(env, name) {
@@ -72,6 +73,7 @@ function loadConfig(env = process.env) {
     credentials: inlineJson ? parseServiceAccountJson(inlineJson) : undefined,
     geminiApiKey: env.GEMINI_API_KEY?.trim() || undefined,
     geminiModel: env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL,
+    geminiTtsModel: env.GEMINI_TTS_MODEL?.trim() || undefined,
     googleClientId: env.GOOGLE_CLIENT_ID?.trim() || undefined,
     googleClientSecret: env.GOOGLE_CLIENT_SECRET?.trim() || undefined,
     googleRefreshToken: env.GOOGLE_REFRESH_TOKEN?.trim() || undefined,
@@ -95,6 +97,13 @@ function main() {
     clientSecret: config.googleClientSecret,
     refreshToken: config.googleRefreshToken,
     redirectUri: config.googleRedirectUri,
+  });
+
+  // Voice clips need no extra key. Gemini TTS is tried first when a Gemini key
+  // is set; Google Translate's spoken audio endpoint is the free fallback.
+  const speech = createSpeech({
+    geminiApiKey: config.geminiApiKey,
+    geminiTtsModel: config.geminiTtsModel,
   });
 
   let ai;
@@ -133,6 +142,12 @@ function main() {
         token: config.slackBotToken,
         ...message,
       }),
+    speech,
+    uploadFile: (file) =>
+      uploadSlackFile({
+        token: config.slackBotToken,
+        ...file,
+      }),
   });
 
   const server = app.listen(config.port, '0.0.0.0', () => {
@@ -149,9 +164,14 @@ function main() {
     );
     if (ai) {
       console.log(
-        'Tools on: web lookup, web pages (in memory), to-do list (in memory), Chicago time.',
+        'Tools on: web lookup, web pages (in memory), iHeartRadio links, to-do list (in memory), Chicago time.',
       );
     }
+    console.log(
+      speech.geminiTtsModel
+        ? `Voice clips on: Gemini TTS (${speech.geminiTtsModel}) first, Google Translate as fallback.`
+        : 'Voice clips on: Google Translate TTS (no GEMINI_API_KEY for Gemini TTS).',
+    );
     console.log(
       google.configured
         ? 'Google tools on: Gmail, Calendar, Drive, Sheets.'

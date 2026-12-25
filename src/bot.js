@@ -1,5 +1,12 @@
 import { createHash } from 'node:crypto';
 
+import {
+  parseVoiceRequest,
+  sendVoiceClip,
+  stripVoiceSuffix,
+  VOICE_NO_REPLY_TO_READ,
+} from './voice.js';
+
 export const DIALOGFLOW_ERROR_REPLY =
   'Sorry, I could not get a reply from Dialogflow right now. Please try again later.';
 
@@ -85,17 +92,88 @@ export function extractSlackMessage(payload) {
 
 /**
  * Send one Slack message to Dialogflow and post the reply back to Slack.
- * A pending email or calendar draft is confirmed or cancelled first, before
- * Dialogflow. A Dialogflow fallback or low-confidence match goes to the AI
- * model when one is configured. A failure gets a short, user-safe reply.
+ * A Dialogflow fallback or low-confidence match goes to the AI model when one
+ * is configured. A failure gets a short, user-safe reply instead of silence.
  */
 export async function processSlackEvent(
   payload,
-  { dialogflow, ai, memory, postMessage, logger = console },
+  { dialogflow, ai, memory, postMessage, speech, uploadFile, logger = console },
 ) {
   const message = extractSlackMessage(payload);
   if (!message) {
     return false;
+  }
+
+  // Voice clip commands are handled here, before Dialogflow.
+  const voiceRequest = parseVoiceRequest(message.text);
+  if (voiceRequest) {
+    if (voiceRequest.mode === 'last') {
+      const history = memory?.get(message.conversationKey) ?? [];
+      const lastReply =
+        [...history]
+          .reverse()
+          .find((entry) => entry.role === 'model')?.text ?? '';
+      if (!lastReply) {
+        try {
+          await postMessage({
+            channel: message.channel,
+            text: VOICE_NO_REPLY_TO_READ,
+            threadTs: message.threadTs,
+          });
+        } catch (error) {
+          logger.error('Slack reply failed: %s', error?.message ?? error);
+        }
+        return true;
+      }
+      await sendVoiceClip({
+        speech,
+        uploadFile,
+        postMessage,
+        channel: message.channel,
+        threadTs: message.threadTs,
+        text: lastReply,
+        comment: 'Voice clip of my last reply.',
+        logger,
+      });
+      return true;
+    }
+    await sendVoiceClip({
+      speech,
+      uploadFile,
+      postMessage,
+      channel: message.channel,
+      threadTs: message.threadTs,
+      text: voiceRequest.text,
+      comment: 'Voice clip.',
+      logger,
+    });
+    return true;
+  }
+
+  // "what time is it out loud" adds a voice clip to the normal reply.
+  const strippedVoice = stripVoiceSuffix(message.text);
+  const voiceAnswer = strippedVoice.voice && Boolean(strippedVoice.text);
+  const inputText = voiceAnswer ? strippedVoice.text : message.text;
+
+  async function replyToSlack(replyText, comment) {
+    if (voiceAnswer) {
+      await sendVoiceClip({
+        speech,
+        uploadFile,
+        postMessage,
+        channel: message.channel,
+        threadTs: message.threadTs,
+        text: replyText,
+        comment: comment ?? replyText,
+        logger,
+      });
+      return;
+    }
+    await postMessage({
+      channel: message.channel,
+      text: replyText,
+      threadTs: message.threadTs,
+    });
   }
 
   // A pending draft needs a clear yes or no before Dialogflow sees the message.
@@ -104,22 +182,18 @@ export async function processSlackEvent(
       const confirmation = await ai.handleConfirmation({
         conversationKey: message.conversationKey,
         userId: message.userId,
-        text: message.text,
+        text: inputText,
       });
       if (confirmation?.handled) {
         const confirmationReply = confirmation.reply ?? '';
         try {
-          await postMessage({
-            channel: message.channel,
-            text: confirmationReply,
-            threadTs: message.threadTs,
-          });
+          await replyToSlack(confirmationReply);
         } catch (error) {
           logger.error('Slack reply failed: %s', error?.message ?? error);
         }
 
         if (memory) {
-          memory.add(message.conversationKey, 'user', message.text);
+          memory.add(message.conversationKey, 'user', inputText);
           memory.add(message.conversationKey, 'model', confirmationReply);
         }
 
@@ -137,12 +211,12 @@ export async function processSlackEvent(
       typeof dialogflow.detectIntentDetailed === 'function'
         ? await dialogflow.detectIntentDetailed({
             sessionId: message.sessionId,
-            text: message.text,
+            text: inputText,
           })
         : {
             reply: await dialogflow.detectIntent({
               sessionId: message.sessionId,
-              text: message.text,
+              text: inputText,
             }),
             isFallback: false,
           };
@@ -158,7 +232,7 @@ export async function processSlackEvent(
   if (!dialogflowFailed && result?.isFallback && ai) {
     try {
       reply = await ai.generateReply({
-        text: message.text,
+        text: inputText,
         history: memory?.get(message.conversationKey) ?? [],
         userId: message.userId,
         conversationKey: message.conversationKey,
@@ -171,17 +245,13 @@ export async function processSlackEvent(
   }
 
   try {
-    await postMessage({
-      channel: message.channel,
-      text: reply,
-      threadTs: message.threadTs,
-    });
+    await replyToSlack(reply);
   } catch (error) {
     logger.error('Slack reply failed: %s', error?.message ?? error);
   }
 
   if (memory && !dialogflowFailed && !modelFailed) {
-    memory.add(message.conversationKey, 'user', message.text);
+    memory.add(message.conversationKey, 'user', inputText);
     memory.add(message.conversationKey, 'model', reply);
   }
 
