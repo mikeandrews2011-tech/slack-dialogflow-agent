@@ -1,0 +1,780 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { createGeminiService } from '../src/gemini.js';
+import {
+  createGoogleClient,
+  GOOGLE_NOT_CONNECTED_REPLY,
+  GOOGLE_OAUTH_SCOPES,
+} from '../src/google.js';
+import { createToolbox } from '../src/tools.js';
+
+const silentLogger = { error() {}, warn() {} };
+const FIXED_NOW = () => new Date('2026-12-25T20:05:00Z');
+
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function makeGoogleFetch(handler) {
+  const requests = [];
+  const fetchImpl = async (url, init = {}) => {
+    const record = {
+      url,
+      method: init.method ?? 'GET',
+      headers: init.headers ?? {},
+      body: init.body,
+      parsed: new URL(url),
+    };
+    requests.push(record);
+
+    if (record.parsed.origin === 'https://oauth2.googleapis.com') {
+      return jsonResponse({ access_token: 'test-access-token', expires_in: 3600 });
+    }
+
+    return handler(record);
+  };
+  return { fetchImpl, requests };
+}
+
+function createGoogleToolbox({ handler, now = FIXED_NOW } = {}) {
+  const { fetchImpl, requests } = makeGoogleFetch(handler);
+  const google = createGoogleClient({
+    clientId: 'client-id',
+    clientSecret: 'client-secret',
+    refreshToken: 'refresh-token',
+    fetchImpl,
+  });
+  const toolbox = createToolbox({ google, now, logger: silentLogger });
+  return { toolbox, requests, google };
+}
+
+function mailHeaders(id) {
+  if (id === 'm1') {
+    return [
+      { name: 'From', value: 'Alice Smith <alice@example.com>' },
+      { name: 'Subject', value: 'Invoice' },
+      { name: 'Date', value: 'Fri, 25 Dec 2026 14:00:00 -0600' },
+    ];
+  }
+  return [
+    { name: 'From', value: 'bob@example.com' },
+    { name: 'Subject', value: 'Hello' },
+    { name: 'Date', value: 'Fri, 25 Dec 2026 09:00:00 -0600' },
+  ];
+}
+
+test('all Google tools answer with the setup line when Google is not connected', async () => {
+  const toolbox = createToolbox({
+    google: createGoogleClient({}),
+    logger: silentLogger,
+  });
+
+  assert.equal(toolbox.declarations.length, 15);
+  assert.deepEqual(
+    toolbox.declarations.slice(5).map((item) => item.name),
+    [
+      'mail_unread',
+      'mail_search',
+      'mail_read',
+      'mail_send',
+      'cal_today',
+      'cal_upcoming',
+      'cal_add',
+      'drive_search',
+      'sheet_read',
+      'sheet_append',
+    ],
+  );
+
+  const calls = [
+    ['mail_unread', {}],
+    ['mail_search', { query: 'invoice' }],
+    ['mail_read', { id: '1' }],
+    ['mail_send', { to: 'bob@example.com', subject: 'Hi', body: 'Hello' }],
+    ['cal_today', {}],
+    ['cal_upcoming', {}],
+    ['cal_add', { title: 'Dentist', start: '2026-12-28T14:00' }],
+    ['drive_search', { query: 'budget' }],
+    ['sheet_read', {}],
+    ['sheet_append', { row: ['Milk', '2'] }],
+  ];
+
+  for (const [name, args] of calls) {
+    const outcome = await toolbox.run(name, args, {
+      userId: 'U1',
+      conversationKey: 'D1',
+    });
+    assert.equal(outcome.result, GOOGLE_NOT_CONNECTED_REPLY, name);
+    assert.equal(outcome.direct, true, name);
+    assert.match(outcome.result, /https:\/\/slack-bot-luu5\.onrender\.com\/oauth2\/start/);
+  }
+
+  // No draft was kept while Google is off.
+  const confirmation = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'yes',
+  });
+  assert.equal(confirmation, null);
+});
+
+test('mail_unread lists the unread count and the latest 5 with request shape', async () => {
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages') {
+        return jsonResponse({
+          resultSizeEstimate: 12,
+          messages: [{ id: 'm1' }, { id: 'm2' }],
+        });
+      }
+      const match = req.parsed.pathname.match(/\/messages\/(.+)$/);
+      if (match) {
+        return jsonResponse({
+          payload: { headers: mailHeaders(match[1]) },
+          snippet: match[1] === 'm1' ? 'Please send\nthe report by Friday.' : 'Short note',
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+
+  const outcome = await toolbox.run('mail_unread', {}, { userId: 'U1', conversationKey: 'D1' });
+
+  assert.equal(
+    outcome.result,
+    [
+      'Unread: 12',
+      '1. Alice Smith — "Invoice" — Dec 25, 2:00 PM — Please send the report by Friday. (id: m1)',
+      '2. bob@example.com — "Hello" — Dec 25, 9:00 AM — Short note (id: m2)',
+    ].join('\n'),
+  );
+
+  const listRequest = requests.find(
+    (req) => req.parsed.pathname === '/gmail/v1/users/me/messages',
+  );
+  assert.equal(listRequest.method, 'GET');
+  assert.equal(listRequest.parsed.hostname, 'gmail.googleapis.com');
+  assert.equal(listRequest.parsed.searchParams.get('q'), 'is:unread');
+  assert.equal(listRequest.parsed.searchParams.get('maxResults'), '5');
+  assert.equal(listRequest.parsed.searchParams.get('fields'), 'resultSizeEstimate,messages(id)');
+  assert.equal(listRequest.headers.Authorization, 'Bearer test-access-token');
+
+  const metadataRequest = requests.find(
+    (req) => req.parsed.pathname === '/gmail/v1/users/me/messages/m1',
+  );
+  assert.equal(metadataRequest.parsed.searchParams.get('format'), 'metadata');
+  assert.deepEqual(metadataRequest.parsed.searchParams.getAll('metadataHeaders'), [
+    'From',
+    'Subject',
+    'Date',
+  ]);
+});
+
+test('mail_search then mail_read uses the list id and trims the body', async () => {
+  const longBody = 'x'.repeat(1800);
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages') {
+        return jsonResponse({ messages: [{ id: 'm1' }, { id: 'm9' }] });
+      }
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages/m1') {
+        return jsonResponse({
+          payload: { headers: mailHeaders('m1') },
+          snippet: 'Invoice attached',
+        });
+      }
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages/m9') {
+        return jsonResponse({
+          payload: {
+            headers: mailHeaders('m9'),
+            parts: [
+              {
+                mimeType: 'text/plain',
+                body: {
+                  data: Buffer.from('Hello there.\nThis is the body.', 'utf8').toString(
+                    'base64url',
+                  ),
+                },
+              },
+            ],
+          },
+          snippet: 'Hello',
+        });
+      }
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages/long') {
+        return jsonResponse({
+          payload: {
+            mimeType: 'text/plain',
+            headers: mailHeaders('m1'),
+            body: {
+              data: Buffer.from(longBody, 'utf8').toString('base64url'),
+            },
+          },
+          snippet: 'long',
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+
+  const context = { userId: 'U1', conversationKey: 'D1' };
+  const search = await toolbox.run('mail_search', { query: 'from:alice invoice' }, context);
+  assert.match(search.result, /^Mail matches for "from:alice invoice":/);
+  assert.match(search.result, /1\. Alice Smith — "Invoice"/);
+
+  const searchRequest = requests.find(
+    (req) => req.parsed.pathname === '/gmail/v1/users/me/messages',
+  );
+  assert.equal(searchRequest.parsed.searchParams.get('q'), 'from:alice invoice');
+  assert.equal(searchRequest.parsed.searchParams.get('maxResults'), '5');
+
+  const read = await toolbox.run('mail_read', { id: '2' }, context);
+  assert.equal(
+    read.result,
+    [
+      'From: bob@example.com',
+      'Subject: Hello',
+      'Date: Dec 25, 9:00 AM',
+      '',
+      'Hello there.\nThis is the body.',
+    ].join('\n'),
+  );
+
+  const fullRequest = requests
+    .filter(
+      (req) =>
+        req.parsed.pathname === '/gmail/v1/users/me/messages/m9' &&
+        req.parsed.searchParams.get('format') === 'full',
+    )
+    .at(-1);
+  assert.ok(fullRequest);
+
+  const long = await toolbox.run('mail_read', { id: 'long' }, context);
+  const longText = long.result.split('\n\n')[1];
+  assert.equal(longText.length, 1501);
+  assert.ok(longText.endsWith('…'));
+});
+
+test('mail_send asks for a clear yes, then sends the saved draft', async () => {
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages/send') {
+        return jsonResponse({ id: 'sent-1' });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+  const context = { userId: 'U1', conversationKey: 'D1' };
+
+  const draft = await toolbox.run(
+    'mail_send',
+    { to: 'bob@example.com', subject: 'Lunch', body: 'Want lunch at noon?' },
+    context,
+  );
+
+  assert.equal(draft.direct, true);
+  assert.equal(
+    draft.result,
+    [
+      'Draft email:',
+      'To: bob@example.com',
+      'Subject: Lunch',
+      'Body: Want lunch at noon?',
+      '',
+      'If this is right, say yes to send.',
+    ].join('\n'),
+  );
+  assert.ok(requests.every((req) => !req.url.includes('/messages/send')));
+
+  // A different thread cannot confirm this draft.
+  assert.equal(
+    await toolbox.handleConfirmation({
+      conversationKey: 'C9',
+      userId: 'U1',
+      text: 'yes',
+    }),
+    null,
+  );
+  assert.ok(requests.every((req) => !req.url.includes('/messages/send')));
+
+  const sent = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'Yes!',
+  });
+  assert.deepEqual(sent, { handled: true, reply: 'Email sent to bob@example.com.' });
+
+  const sendRequest = requests.find((req) =>
+    req.url.includes('/messages/send'),
+  );
+  assert.equal(sendRequest.method, 'POST');
+  assert.equal(sendRequest.parsed.hostname, 'gmail.googleapis.com');
+  assert.equal(sendRequest.headers['Content-Type'], 'application/json');
+  const raw = Buffer.from(JSON.parse(sendRequest.body).raw, 'base64url').toString('utf8');
+  assert.match(raw, /^To: bob@example\.com\r\nSubject: Lunch\r\n/);
+  assert.match(raw, /Content-Type: text\/plain; charset="UTF-8"/);
+  assert.match(raw, /\r\n\r\nWant lunch at noon\?$/);
+
+  // The draft is gone after it is sent.
+  assert.equal(
+    await toolbox.handleConfirmation({
+      conversationKey: 'D1',
+      userId: 'U1',
+      text: 'yes',
+    }),
+    null,
+  );
+});
+
+test('mail_send drops the draft on no or on a new subject', async () => {
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: () =>
+      jsonResponse({ id: 'sent-1' }),
+  });
+  const context = { userId: 'U1', conversationKey: 'D1' };
+  const draftArgs = { to: 'bob@example.com', subject: 'Lunch', body: 'Noon?' };
+
+  await toolbox.run('mail_send', draftArgs, context);
+  const no = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'no',
+  });
+  assert.deepEqual(no, { handled: true, reply: 'Okay, I did not send it.' });
+  assert.equal(
+    await toolbox.handleConfirmation({
+      conversationKey: 'D1',
+      userId: 'U1',
+      text: 'yes',
+    }),
+    null,
+  );
+
+  await toolbox.run('mail_send', draftArgs, context);
+  const changed = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'what time is it?',
+  });
+  assert.deepEqual(changed, { handled: false });
+  assert.equal(
+    await toolbox.handleConfirmation({
+      conversationKey: 'D1',
+      userId: 'U1',
+      text: 'yes',
+    }),
+    null,
+  );
+
+  assert.ok(requests.every((req) => !req.url.includes('/messages/send')));
+});
+
+test('cal_add asks for a clear yes, then creates the event in Chicago time', async () => {
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/calendar/v3/calendars/primary/events') {
+        return jsonResponse({ id: 'event-1' });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+  const context = { userId: 'U1', conversationKey: 'D1' };
+
+  const draft = await toolbox.run(
+    'cal_add',
+    {
+      title: 'Dentist',
+      start: '2026-12-28T14:00',
+      duration_minutes: 30,
+      description: 'Bring insurance card',
+    },
+    context,
+  );
+
+  assert.equal(draft.direct, true);
+  assert.equal(
+    draft.result,
+    [
+      'Draft event:',
+      'Title: Dentist',
+      'Start: Monday, December 28, 2026 at 2:00 PM CST',
+      'End: Monday, December 28, 2026 at 2:30 PM CST',
+      'Description: Bring insurance card',
+      '',
+      'If this is right, say yes to add.',
+    ].join('\n'),
+  );
+  assert.ok(
+    requests.every(
+      (req) =>
+        !(req.method === 'POST' && req.url.includes('/calendar/v3/')),
+    ),
+  );
+
+  const added = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'yes',
+  });
+  assert.deepEqual(added, {
+    handled: true,
+    reply: 'Added to calendar: Dentist, Dec 28, 2:00 PM.',
+  });
+
+  const createRequest = requests.find(
+    (req) => req.method === 'POST' && req.parsed.pathname === '/calendar/v3/calendars/primary/events',
+  );
+  const body = JSON.parse(createRequest.body);
+  assert.equal(body.summary, 'Dentist');
+  assert.equal(body.description, 'Bring insurance card');
+  assert.equal(body.start.dateTime, '2026-12-28T20:00:00.000Z');
+  assert.equal(body.end.dateTime, '2026-12-28T20:30:00.000Z');
+  assert.equal(body.start.timeZone, 'America/Chicago');
+  assert.equal(body.end.timeZone, 'America/Chicago');
+
+  // A second draft, then no, must not create anything.
+  await toolbox.run('cal_add', { title: 'Call', start: '2026-12-29T09:00' }, context);
+  const no = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'nope',
+  });
+  assert.deepEqual(no, { handled: true, reply: 'Okay, I did not add it.' });
+  assert.equal(
+    requests.filter(
+      (req) => req.method === 'POST' && req.url.includes('/calendar/v3/'),
+    ).length,
+    1,
+  );
+});
+
+test('cal_today and cal_upcoming list events with Chicago times', async () => {
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/calendar/v3/calendars/primary/events') {
+        return jsonResponse({
+          items: [
+            {
+              summary: 'Team sync',
+              start: { dateTime: '2026-12-25T21:00:00Z' },
+              end: { dateTime: '2026-12-25T22:00:00Z' },
+            },
+            {
+              summary: 'Holiday',
+              start: { date: '2026-12-25' },
+              end: { date: '2026-12-26' },
+            },
+          ],
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+
+  const today = await toolbox.run('cal_today', {}, { userId: 'U1' });
+  assert.equal(
+    today.result,
+    [
+      'Today in Chicago:',
+      '- Dec 25, 3:00 PM to 4:00 PM: Team sync',
+      '- 2026-12-25 (all day): Holiday',
+    ].join('\n'),
+  );
+
+  const todayRequest = requests.find(
+    (req) => req.parsed.pathname === '/calendar/v3/calendars/primary/events',
+  );
+  assert.equal(todayRequest.parsed.searchParams.get('timeMin'), '2026-12-25T06:00:00.000Z');
+  assert.equal(todayRequest.parsed.searchParams.get('timeMax'), '2026-12-26T06:00:00.000Z');
+  assert.equal(todayRequest.parsed.searchParams.get('singleEvents'), 'true');
+  assert.equal(todayRequest.parsed.searchParams.get('orderBy'), 'startTime');
+
+  const upcoming = await toolbox.run('cal_upcoming', {}, { userId: 'U1' });
+  assert.match(upcoming.result, /^Next 7 days in Chicago:/);
+  const upcomingRequest = requests.filter(
+    (req) => req.parsed.pathname === '/calendar/v3/calendars/primary/events',
+  )[1];
+  assert.equal(upcomingRequest.parsed.searchParams.get('timeMin'), '2026-12-25T20:05:00.000Z');
+  assert.equal(upcomingRequest.parsed.searchParams.get('timeMax'), '2027-01-01T06:00:00.000Z');
+});
+
+test('drive_search returns up to 5 files with type and date', async () => {
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/drive/v3/files') {
+        return jsonResponse({
+          files: [
+            {
+              id: 'file-1',
+              name: 'Budget 2027',
+              mimeType: 'application/vnd.google-apps.spreadsheet',
+              modifiedTime: '2026-12-20T15:00:00Z',
+            },
+            {
+              id: 'file-2',
+              name: 'Budget notes.pdf',
+              mimeType: 'application/pdf',
+              modifiedTime: '2026-12-19T15:00:00Z',
+            },
+          ],
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+
+  const outcome = await toolbox.run(
+    'drive_search',
+    { query: "Budget 2027's plan" },
+    { userId: 'U1' },
+  );
+
+  assert.equal(
+    outcome.result,
+    [
+      'Drive files:',
+      '1. Budget 2027 — Google Sheet — modified Dec 20, 2026 — id: file-1',
+      '2. Budget notes.pdf — PDF — modified Dec 19, 2026 — id: file-2',
+    ].join('\n'),
+  );
+
+  const driveRequest = requests.find(
+    (req) => req.parsed.pathname === '/drive/v3/files',
+  );
+  assert.equal(
+    driveRequest.parsed.searchParams.get('q'),
+    "trashed = false and (name contains 'Budget 2027\\'s plan' or fullText contains 'Budget 2027\\'s plan')",
+  );
+  assert.equal(driveRequest.parsed.searchParams.get('pageSize'), '5');
+  assert.equal(
+    driveRequest.parsed.searchParams.get('fields'),
+    'files(id,name,mimeType,modifiedTime)',
+  );
+  assert.equal(driveRequest.parsed.searchParams.get('orderBy'), 'modifiedTime desc');
+});
+
+test('sheet_append and sheet_read ask once, then remember the spreadsheet', async () => {
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      const path = decodeURIComponent(req.parsed.pathname);
+      if (req.parsed.pathname === '/drive/v3/files') {
+        if (req.parsed.searchParams.get('q')?.includes('Missing Sheet')) {
+          return jsonResponse({ files: [] });
+        }
+        return jsonResponse({
+          files: [
+            {
+              id: 'sheet-1',
+              name: 'Tracker',
+              mimeType: 'application/vnd.google-apps.spreadsheet',
+              modifiedTime: '2026-12-20T15:00:00Z',
+            },
+          ],
+        });
+      }
+      if (
+        req.method === 'POST' &&
+        path === '/v4/spreadsheets/sheet-1/values/A1:append'
+      ) {
+        return jsonResponse({ updates: { updatedRows: 1 } });
+      }
+      if (
+        req.method === 'GET' &&
+        path === '/v4/spreadsheets/sheet-1/values/A1:Z20'
+      ) {
+        return jsonResponse({
+          values: [
+            ['Item', 'Qty'],
+            ['Milk', '2'],
+          ],
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+  const context = { userId: 'U1', conversationKey: 'D1' };
+
+  const ask = await toolbox.run('sheet_append', { row: ['Milk', '2'] }, context);
+  assert.equal(ask.direct, true);
+  assert.equal(ask.result, 'Which spreadsheet should I use? Give me its name or ID.');
+  assert.ok(requests.every((req) => !req.url.includes('/spreadsheets/')));
+
+  const appended = await toolbox.run(
+    'sheet_append',
+    { spreadsheet: 'Tracker', row: ['Milk', '2'] },
+    context,
+  );
+  assert.equal(appended.result, 'Added a row to "Tracker": Milk, 2');
+  assert.equal(appended.direct, undefined);
+
+  const driveRequest = requests.find(
+    (req) => req.parsed.pathname === '/drive/v3/files',
+  );
+  const driveQuery = driveRequest.parsed.searchParams.get('q');
+  assert.match(driveQuery, /mimeType = 'application\/vnd\.google-apps\.spreadsheet'/);
+  assert.match(driveQuery, /name contains 'Tracker'/);
+
+  const appendRequest = requests.find(
+    (req) => req.method === 'POST' && req.url.includes('/spreadsheets/'),
+  );
+  assert.equal(appendRequest.parsed.hostname, 'sheets.googleapis.com');
+  assert.equal(
+    decodeURIComponent(appendRequest.parsed.pathname),
+    '/v4/spreadsheets/sheet-1/values/A1:append',
+  );
+  assert.equal(appendRequest.parsed.searchParams.get('valueInputOption'), 'USER_ENTERED');
+  assert.equal(appendRequest.parsed.searchParams.get('insertDataOption'), 'INSERT_ROWS');
+  assert.deepEqual(JSON.parse(appendRequest.body), {
+    values: [['Milk', '2']],
+  });
+
+  // No name given: the remembered spreadsheet is used and Drive is not searched.
+  const driveCount = requests.filter(
+    (req) => req.parsed.pathname === '/drive/v3/files',
+  ).length;
+  const read = await toolbox.run('sheet_read', {}, context);
+  assert.equal(
+    read.result,
+    ['Sheet: Tracker', '1. Item | Qty', '2. Milk | 2'].join('\n'),
+  );
+  assert.equal(
+    requests.filter((req) => req.parsed.pathname === '/drive/v3/files').length,
+    driveCount,
+  );
+
+  const readRequest = requests.find(
+    (req) => req.method === 'GET' && req.url.includes('/spreadsheets/'),
+  );
+  assert.equal(
+    decodeURIComponent(readRequest.parsed.pathname),
+    '/v4/spreadsheets/sheet-1/values/A1:Z20',
+  );
+  assert.equal(readRequest.parsed.searchParams.get('majorDimension'), 'ROWS');
+
+  // A named spreadsheet that is not found asks for the name again.
+  const missing = await toolbox.run(
+    'sheet_read',
+    { spreadsheet: 'Missing Sheet' },
+    { userId: 'U2' },
+  );
+  assert.equal(missing.direct, true);
+  assert.match(missing.result, /could not find a spreadsheet named "Missing Sheet"/);
+});
+
+test('a Google API error becomes a plain direct answer', async () => {
+  const { toolbox } = createGoogleToolbox({
+    handler: () => new Response('denied', { status: 500 }),
+  });
+
+  const outcome = await toolbox.run('mail_unread', {}, { userId: 'U1' });
+  assert.equal(outcome.direct, true);
+  assert.equal(
+    outcome.result,
+    'Google returned an error (HTTP 500). I could not do that right now.',
+  );
+});
+
+test('Gemini sends a yes to the saved draft without calling the model again', async () => {
+  const { fetchImpl, requests } = makeGoogleFetch((req) => {
+    if (req.parsed.pathname === '/gmail/v1/users/me/messages/send') {
+      return jsonResponse({ id: 'sent-1' });
+    }
+    return new Response('not found', { status: 404 });
+  });
+  const google = createGoogleClient({
+    clientId: 'client-id',
+    clientSecret: 'client-secret',
+    refreshToken: 'refresh-token',
+    fetchImpl,
+  });
+  const toolbox = createToolbox({ google, logger: silentLogger });
+  const service = createGeminiService({
+    apiKey: 'test-gemini-key',
+    toolbox,
+    fetchImpl,
+    logger: silentLogger,
+  });
+  const context = { userId: 'U1', conversationKey: 'D1' };
+
+  await toolbox.run(
+    'mail_send',
+    { to: 'bob@example.com', subject: 'Lunch', body: 'Noon?' },
+    context,
+  );
+
+  const reply = await service.generateReply({
+    text: 'yes',
+    userId: 'U1',
+    conversationKey: 'D1',
+  });
+
+  assert.equal(reply, 'Email sent to bob@example.com.');
+  assert.equal(
+    requests.filter((req) => req.parsed.hostname === 'generativelanguage.googleapis.com').length,
+    0,
+  );
+  assert.equal(
+    requests.filter((req) => req.url.includes('/messages/send')).length,
+    1,
+  );
+});
+
+test('Gemini returns the Google setup line as a direct reply', async () => {
+  const toolbox = createToolbox({
+    google: createGoogleClient({}),
+    logger: silentLogger,
+  });
+  const geminiRequests = [];
+  const service = createGeminiService({
+    apiKey: 'test-gemini-key',
+    toolbox,
+    logger: silentLogger,
+    fetchImpl: async (url, init) => {
+      geminiRequests.push({ url, body: JSON.parse(init.body) });
+      return jsonResponse({
+        candidates: [
+          {
+            content: {
+              parts: [
+                { functionCall: { name: 'mail_unread', args: {} } },
+              ],
+            },
+          },
+        ],
+      });
+    },
+  });
+
+  const reply = await service.generateReply({
+    text: 'any unread mail?',
+    userId: 'U1',
+    conversationKey: 'D1',
+  });
+
+  assert.equal(reply, GOOGLE_NOT_CONNECTED_REPLY);
+  assert.equal(geminiRequests.length, 1);
+  assert.equal(
+    geminiRequests[0].body.tools[0].functionDeclarations.length,
+    5 + 10,
+  );
+  assert.deepEqual(
+    geminiRequests[0].body.tools[0].functionDeclarations.slice(5).map((item) => item.name),
+    [
+      'mail_unread',
+      'mail_search',
+      'mail_read',
+      'mail_send',
+      'cal_today',
+      'cal_upcoming',
+      'cal_add',
+      'drive_search',
+      'sheet_read',
+      'sheet_append',
+    ],
+  );
+  assert.equal(GOOGLE_OAUTH_SCOPES.length, 5);
+});
