@@ -723,6 +723,45 @@ test('Gemini sends a yes to the saved draft without calling the model again', as
   );
 });
 
+test('Gemini service exposes handleConfirmation for the bot to call before Dialogflow', async () => {
+  const { fetchImpl, requests } = makeGoogleFetch((req) => {
+    if (req.parsed.pathname === '/gmail/v1/users/me/messages/send') {
+      return jsonResponse({ id: 'sent-1' });
+    }
+    return new Response('not found', { status: 404 });
+  });
+  const google = createGoogleClient({
+    clientId: 'client-id',
+    clientSecret: 'client-secret',
+    refreshToken: 'refresh-token',
+    fetchImpl,
+  });
+  const toolbox = createToolbox({ google, logger: silentLogger });
+  const service = createGeminiService({
+    apiKey: 'test-gemini-key',
+    toolbox,
+    fetchImpl,
+    logger: silentLogger,
+  });
+
+  assert.equal(await service.handleConfirmation({ conversationKey: 'D1', text: 'yes' }), null);
+
+  await toolbox.run(
+    'mail_send',
+    { to: 'bob@example.com', subject: 'Lunch', body: 'Noon?' },
+    { userId: 'U1', conversationKey: 'D1' },
+  );
+
+  const reply = await service.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'yes',
+  });
+
+  assert.deepEqual(reply, { handled: true, reply: 'Email sent to bob@example.com.' });
+  assert.equal(requests.filter((req) => req.url.includes('/messages/send')).length, 1);
+});
+
 test('Gemini returns the Google setup line as a direct reply', async () => {
   const toolbox = createToolbox({
     google: createGoogleClient({}),
