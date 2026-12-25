@@ -63,7 +63,7 @@ The agent is imported in the Dialogflow console. The import API needs Google Clo
 3. Select **Import from ZIP**.
 4. Select `dialogflow-agent.zip` from this repo and import it. Wait for agent training to finish.
 
-Use **Import from ZIP**. It adds the `Greeting` and `Help` intents and replaces intents with the same names. **Restore from ZIP** would overwrite everything in the agent.
+Use **Import from ZIP**. It adds the starter intents listed below and replaces intents with the same names. **Restore from ZIP** would overwrite everything in the agent.
 
 The starter agent has these intents:
 
@@ -71,8 +71,14 @@ The starter agent has these intents:
 | --- | --- | --- |
 | `Greeting` | `hello`, `hi`, `good morning` | "Hello! How can I help you today?" or "Hi there! What can I do for you?" |
 | `Help` | `help`, `what can you do` | Explains what the bot can do |
+| `HowAreYou` | `how are you`, `how's it going` | "I'm doing well, thanks for asking. How can I help you?" |
+| `Thanks` | `thanks`, `thank you` | "You're welcome!" |
+| `Goodbye` | `bye`, `goodbye`, `see you later` | "Goodbye! Talk to you later." |
+| `WhoAreYou` | `who are you`, `what is your name` | Short description of the bot |
 | `Default Welcome Intent` | `WELCOME` event | Short introduction |
 | `Default Fallback Intent` | Anything not matched | "I'm not sure how to help with that yet. Try saying hello or ask for help." |
+
+Do not add intents for mail, calendar, Drive, Sheets, the to-do list, the Chicago time, or web lookup. Those messages must reach the `Default Fallback Intent` so the bot can call the Gemini tools. A matching intent reply skips those tools. Pending email and calendar drafts are checked before Dialogflow, so `yes` and `no` replies still work.
 
 The agent name is not part of a Dialogflow export. The name you entered in the console stays the same after import.
 
@@ -186,7 +192,7 @@ The same key turns on the built-in tools. No extra key is needed:
 - **To-do list:** each Slack user has a short list. The user can add a task, list tasks, or mark a task done. The list is kept in memory only and resets when the bot restarts. The reply adds one short note about this when a task is added or listed.
 - **Date and time:** shows the current date and time in America/Chicago.
 
-Dialogflow intents still answer first. The Help intent text is stored in Dialogflow and is not changed by the code. When asked in plain words, the model describes these tools.
+Dialogflow intents still answer first. Intent replies are stored in Dialogflow and are not changed by the code. Re-import `dialogflow-agent.zip` in the Dialogflow console after the agent files in this repo change. When asked in plain words, the model describes these tools.
 
 ### 3.3 Optional: connect your Google account
 
@@ -290,6 +296,7 @@ Expected results:
 
 - `hello` gets a greeting reply from the `Greeting` intent.
 - `help` gets the help reply from the `Help` intent.
+- `thanks`, `how are you`, `who are you`, and `bye` get fixed replies from their intents.
 - `something random` gets a Gemini reply when `GEMINI_API_KEY` is set. Without the key, it gets the fallback reply from the `Default Fallback Intent`.
 - `add milk to my list`, `show my list`, and `mark milk done` use the to-do tools and show a short note that the list is in memory.
 - `what's the news on ...` or `what time is it` uses web lookup or the Chicago time tool.
@@ -350,6 +357,7 @@ The tests start the real Express app on a local port and use a mocked Dialogflow
 - The Google client caches the access token, refreshes near expiry, and gives a plain setup line without credentials.
 - Each Google tool sends the correct REST request shape, and a Google API error becomes a plain answer.
 - `mail_send` and `cal_add` do nothing until a clear yes, and a no or a new subject drops the draft.
+- A pending draft is handled before Dialogflow even when a Dialogflow intent matches.
 
 No real Slack or Google credentials are used by the tests. A live end-to-end run needs the credentials and the imported agent described above.
 
@@ -379,6 +387,7 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 | The callback shows `redirect_uri_mismatch` or `Google did not return a refresh token` | The redirect URI must match the OAuth client exactly. Remove the old app access at myaccount.google.com/permissions and open `/oauth2/start` again. |
 | `/oauth2/status` says `Token refresh: failed` | The refresh token is wrong or revoked. Open `/oauth2/start` once, copy the new `GOOGLE_REFRESH_TOKEN`, and redeploy. |
 | A Google tool says HTTP 403 | Enable the Gmail, Calendar, Drive, and Sheets APIs for the Google Cloud project, or approve all scopes again at `/oauth2/start`. |
+| A new intent does not work in Slack | Import from ZIP in the Dialogflow console with the latest `dialogflow-agent.zip`, then wait for training to finish. |
 
 ## Security notes
 
