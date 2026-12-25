@@ -7,7 +7,7 @@ A small Node.js bot that listens for Slack messages and answers with a Google Di
 - `POST /slack/events` checks the Slack signature and timestamp, returns the `challenge` for `url_verification`, and acknowledges other events before slow work starts.
 - The message text goes to Dialogflow ES `detectIntent` first. The fulfillment text goes back to Slack through `chat.postMessage`.
 - When Dialogflow returns the `Default Fallback Intent` or a low-confidence match, the bot asks Gemini when `GEMINI_API_KEY` is set. If the key is missing or the Gemini call fails, the Dialogflow fallback reply is posted as before.
-- Gemini can call a small set of free built-in tools with function calling: web lookup with Google Search grounding, a per-user to-do list in memory, and the current date and time in Chicago (America/Chicago). No new keys or paid APIs are needed.
+- Gemini can call a small set of free built-in tools with function calling: web lookup with Google Search grounding, a web page reader (title, short summary, up to 10 numbered links, "open link N", and "back"), a per-user to-do list in memory, and the current date and time in Chicago (America/Chicago). No new keys or paid APIs are needed.
 - Optional Google account tools for the owner: unread mail, mail search, mail read, a confirmed mail send, a confirmed mail move to Trash, today and upcoming calendar events, a confirmed calendar add, Drive file search, and Google Sheets read and append. These use an OAuth refresh token in `GOOGLE_REFRESH_TOKEN` and need no extra paid API.
 - A starter agent is stored in `dialogflow-agent/` and packaged as `dialogflow-agent.zip` for import.
 
@@ -29,8 +29,9 @@ You need:
 | `src/slack.js` | Slack signature check and `chat.postMessage` client. |
 | `src/dialogflow.js` | Dialogflow ES `detectIntent` wrapper and fallback detection. |
 | `src/gemini.js` | Optional Gemini REST client for fallback answers, function calling, and Google Search grounding. |
+| `src/web.js` | Guarded web page reader: public http/https only, 15 second timeout, page size cap, title and summary, numbered links, and short page history in memory. |
 | `src/google.js` | Google OAuth URL and token exchange helpers, plus the Google REST client for Gmail, Calendar, Drive, and Sheets. |
-| `src/tools.js` | Tool declarations and runners: web lookup, to-do list, Chicago time, and the Google account tools with the yes-before-action draft flow. |
+| `src/tools.js` | Tool declarations and runners: web lookup, web pages, to-do list, Chicago time, and the Google account tools with the yes-before-action draft flow. |
 | `src/bot.js` | Slack event filtering, session IDs, Dialogflow call, Gemini fallback, short thread memory, and Slack reply. |
 | `dialogflow-agent/` | Editable Dialogflow ES agent files. |
 | `dialogflow-agent.zip` | Import package made from `dialogflow-agent/`. |
@@ -78,7 +79,7 @@ The starter agent has these intents:
 | `Default Welcome Intent` | `WELCOME` event | Short introduction |
 | `Default Fallback Intent` | Anything not matched | "I'm not sure how to help with that yet. Try saying hello or ask for help." |
 
-Do not add intents for mail, calendar, Drive, Sheets, the to-do list, the Chicago time, or web lookup. Those messages must reach the `Default Fallback Intent` so the bot can call the Gemini tools. A matching intent reply skips those tools. Pending email and calendar drafts are checked before Dialogflow, so `yes` and `no` replies still work.
+Do not add intents for mail, calendar, Drive, Sheets, the to-do list, the Chicago time, or web lookup. Those messages must reach the `Default Fallback Intent` so the bot can call the Gemini tools. A matching intent reply skips those tools. Pending email and calendar drafts are checked before Dialogflow, so `yes` and `no` replies still work. Web page requests (`open example.com`, `open link 3`, `back`) also need the fallback path.
 
 The agent name is not part of a Dialogflow export. The name you entered in the console stays the same after import.
 
@@ -190,6 +191,7 @@ The same key turns on the built-in tools. No extra key is needed:
 
 - **Web lookup:** the model calls Gemini again with the Google Search grounding tool, then answers with short plain text and source names. It does not show long URLs.
 - **To-do list:** each Slack user has a short list. The user can add a task, list tasks, or mark a task done. The list is kept in memory only and resets when the bot restarts. The reply adds one short note about this when a task is added or listed.
+- **Web pages:** opens a web page and replies with the title, a short summary, and up to 10 numbered links (text and address). Say `open link 3` to follow a link and `back` to return. The bot keeps the last 10 pages for each Slack user and conversation in memory only, and the list resets when the bot restarts. The fetcher allows only public http and https addresses. It refuses localhost, private networks, and cloud metadata addresses. It uses a 15 second timeout and reads at most 300 KB of each page. It sends a normal browser user agent.
 - **Date and time:** shows the current date and time in America/Chicago.
 
 Dialogflow intents still answer first. Intent replies are stored in Dialogflow and are not changed by the code. Re-import `dialogflow-agent.zip` in the Dialogflow console after the agent files in this repo change. When asked in plain words, the model describes these tools.
@@ -208,7 +210,7 @@ This is a personal bot for one owner. One OAuth refresh token in an environment 
 
 If the bot adds a new Google permission later, open `/oauth2/start` again, copy the new refresh token into `GOOGLE_REFRESH_TOKEN`, and redeploy.
 
-If `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, or `GOOGLE_REFRESH_TOKEN` is missing, the bot still starts. Every Google tool then replies with one short line that asks the owner to open `https://slack-bot-luu5.onrender.com/oauth2/start` once. Web lookup, the to-do list, and the time tool still work.
+If `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, or `GOOGLE_REFRESH_TOKEN` is missing, the bot still starts. Every Google tool then replies with one short line that asks the owner to open `https://slack-bot-luu5.onrender.com/oauth2/start` once. Web lookup, the web page tool, the to-do list, and the time tool still work.
 
 The Google tools are:
 
@@ -303,6 +305,7 @@ Expected results:
 - `something random` gets a Gemini reply when `GEMINI_API_KEY` is set. Without the key, it gets the fallback reply from the `Default Fallback Intent`.
 - `add milk to my list`, `show my list`, and `mark milk done` use the to-do tools and show a short note that the list is in memory.
 - `what's the news on ...` or `what time is it` uses web lookup or the Chicago time tool.
+- `open example.com` or `go to news.ycombinator.com` shows the page title, a short summary, and a numbered link list. `open link 2` opens that link. `back` returns to the page before it.
 - With Google connected: `any unread mail`, `search mail for receipt`, `what's on my calendar today`, `read my sheet named Tracker`, and `add a row to Tracker: milk, 2`.
 - `email bob@example.com about lunch tomorrow at noon` shows a draft. Reply `yes` to send it. `add dentist to my calendar tomorrow at 2pm` shows a draft. Reply `yes` to add it.
 - `delete the last email from alice` shows the sender and subject. Reply `yes` to move it to Trash. Reply `no` to keep it.
@@ -334,6 +337,8 @@ docker run --rm -p 3000:3000 --env-file .env \
 
 The event deduplication store and the short thread memory are in memory. Run one instance, or move them to a shared store before you scale to many instances.
 
+The web page tool uses plain HTTP fetch only. Headless Chromium (Playwright) is not included: the browser needs about 720 MB of files and many extra system libraries, which does not fit the free Render plan (about 512 MB). Clicking buttons and typing into forms are not supported.
+
 ## Tests
 
 ```bash
@@ -356,6 +361,7 @@ The tests start the real Express app on a local port and use a mocked Dialogflow
 - The Gemini service sends the correct REST request with the key in the `x-goog-api-key` header and rejects errors.
 - The Gemini service runs a function-call loop, sends tool results back, adds the memory note, and gives a plain answer when a tool fails.
 - Grounded web lookup sends `google_search`, removes URLs, and names sources in words.
+- The web page tool blocks localhost, private, loopback, and cloud metadata addresses, checks redirect targets, sends a browser user agent, caps the page size, and reports load failures plainly. It lists clean links, opens a numbered link, and goes back through up to 10 pages per conversation.
 - The to-do store adds, lists, and completes tasks per Slack user, and the time tool shows Chicago time.
 - The OAuth start URL is correct, the callback exchanges the code and shows the refresh token, and the status route checks the token.
 - The Google client caches the access token, refreshes near expiry, and gives a plain setup line without credentials.
@@ -385,12 +391,15 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 | Gemini replies time out | The call has a 15-second limit. Use a faster model, for example set `GEMINI_MODEL=gemini-3.5-flash-lite`. |
 | A tool does not work or says it failed | Check the server log for a `Tool ... failed` or `Gemini search` message. The bot still gives a short plain reply or the Dialogflow fallback. |
 | To-do tasks are gone after a deploy or restart | The to-do list is kept in memory only. This is expected. Web lookup and time keep working. |
+| A web page does not open | The bot opens only public http and https pages. It refuses localhost, private networks, and cloud metadata addresses. Some sites block bots or need a login. |
+| Page history is gone after a deploy | The last 10 pages per conversation are kept in memory only. This is expected. |
+| A button or form on a web page does nothing | The bot uses a plain HTTP fetch. It cannot click buttons or fill forms. |
 | A Google tool says Google is not connected | Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REFRESH_TOKEN`, then redeploy. Open `https://slack-bot-luu5.onrender.com/oauth2/start` once to get the refresh token. |
+| A Gmail delete says permission denied after the update | The new Gmail permission needs a fresh sign-in. Open `/oauth2/start` again, copy the new refresh token into `GOOGLE_REFRESH_TOKEN`, and redeploy. |
 | `/oauth2/start` shows `GOOGLE_CLIENT_ID is not set` | Add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on the Render Environment page and redeploy. |
 | The callback shows `redirect_uri_mismatch` or `Google did not return a refresh token` | The redirect URI must match the OAuth client exactly. Remove the old app access at myaccount.google.com/permissions and open `/oauth2/start` again. |
 | `/oauth2/status` says `Token refresh: failed` | The refresh token is wrong or revoked. Open `/oauth2/start` once, copy the new `GOOGLE_REFRESH_TOKEN`, and redeploy. |
 | A Google tool says HTTP 403 | Enable the Gmail, Calendar, Drive, and Sheets APIs for the Google Cloud project, or approve all scopes again at `/oauth2/start`. |
-| A Gmail delete says permission denied after the update | The new Gmail permission needs a fresh sign-in. Open `/oauth2/start` again, copy the new refresh token into `GOOGLE_REFRESH_TOKEN`, and redeploy. |
 
 ## Security notes
 
@@ -403,7 +412,8 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 - The Gemini API key is sent only in the `x-goog-api-key` header to `generativelanguage.googleapis.com`. It is not put in URLs, Slack messages, or logs.
 - Tool results and the to-do list stay in the server process. The to-do list is keyed by Slack user ID and is not shared across users. It is lost on restart.
 - The Google refresh token is stored only in the server environment and sent only to `oauth2.googleapis.com`. Slack replies never include tokens, client secrets, or long URLs. The `/oauth2/start`, `/oauth2/callback`, and `/oauth2/status` routes are for the owner; keep the callback URL private.
-- Pending email, mail delete, and calendar drafts are keyed by DM or channel thread, expire after 10 minutes, and run only after a clear yes. Mail delete moves the message to Trash, so it can be restored.
+- Pending email and calendar drafts are keyed by DM or channel thread, expire after 10 minutes, and run only after a clear yes.
+- The web page reader loads only public http and https URLs. It refuses localhost, private and loopback addresses, link-local and cloud metadata addresses, and redirects to them. It uses a 15 second timeout and reads at most 300 KB per page. Page text and link lists stay in memory per Slack user and conversation, up to 10 pages, and are lost on restart.
 
 ## Reference links
 
