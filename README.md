@@ -8,7 +8,7 @@ A small Node.js bot that listens for Slack messages and answers with a Google Di
 - The message text goes to Dialogflow ES `detectIntent` first. The fulfillment text goes back to Slack through `chat.postMessage`.
 - When Dialogflow returns the `Default Fallback Intent` or a low-confidence match, the bot asks Gemini when `GEMINI_API_KEY` is set. If the key is missing or the Gemini call fails, the Dialogflow fallback reply is posted as before.
 - Gemini can call a small set of free built-in tools with function calling: web lookup with Google Search grounding, a per-user to-do list in memory, and the current date and time in Chicago (America/Chicago). No new keys or paid APIs are needed.
-- Optional Google account tools for the owner: unread mail, mail search, mail read, a confirmed mail send, today and upcoming calendar events, a confirmed calendar add, Drive file search, and Google Sheets read and append. These use an OAuth refresh token in `GOOGLE_REFRESH_TOKEN` and need no extra paid API.
+- Optional Google account tools for the owner: unread mail, mail search, mail read, a confirmed mail send, a confirmed mail move to Trash, today and upcoming calendar events, a confirmed calendar add, Drive file search, and Google Sheets read and append. These use an OAuth refresh token in `GOOGLE_REFRESH_TOKEN` and need no extra paid API.
 - A starter agent is stored in `dialogflow-agent/` and packaged as `dialogflow-agent.zip` for import.
 
 ## Before you start
@@ -206,6 +206,8 @@ This is a personal bot for one owner. One OAuth refresh token in an environment 
 6. The callback page shows the refresh token in a big monospace line. Copy it into `GOOGLE_REFRESH_TOKEN` in Render. The server log also prints `GOOGLE_REFRESH_TOKEN=...` when the callback runs.
 7. Save and redeploy. Open `https://slack-bot-luu5.onrender.com/oauth2/status` to check. It shows if the refresh token is set and if a token refresh works.
 
+If the bot adds a new Google permission later, open `/oauth2/start` again, copy the new refresh token into `GOOGLE_REFRESH_TOKEN`, and redeploy.
+
 If `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, or `GOOGLE_REFRESH_TOKEN` is missing, the bot still starts. Every Google tool then replies with one short line that asks the owner to open `https://slack-bot-luu5.onrender.com/oauth2/start` once. Web lookup, the to-do list, and the time tool still work.
 
 The Google tools are:
@@ -214,6 +216,7 @@ The Google tools are:
 - **`mail_search`**: Gmail search words or a Gmail query, up to 5 short results.
 - **`mail_read`**: read one message by its list number or message id. It shows sender, subject, date, and up to about 1500 characters of plain text.
 - **`mail_send`**: drafts a plain-text email and shows to, subject, body, and "say yes to send". It sends only when the next message in the same DM or thread is a clear yes (for example yes, yep, send it, do it, ok). A no, or a new subject, drops the draft.
+- **`mail_delete`**: drafts moving one email to Trash and shows the sender, subject, and date with "say yes to move it to Trash". It moves the email only after a clear yes in the same DM or thread. A no, or a new subject, drops the draft. If several emails match, it lists them and asks which one. The email stays in Trash and can be restored.
 - **`cal_today`** and **`cal_upcoming`**: events for today and the next 7 days with title and Chicago time.
 - **`cal_add`**: drafts an event in Chicago time and shows "say yes to add". It adds only after a clear yes in the same DM or thread.
 - **`drive_search`**: finds Drive files by name or words, up to 5, with name, type, modified date, and id.
@@ -302,6 +305,7 @@ Expected results:
 - `what's the news on ...` or `what time is it` uses web lookup or the Chicago time tool.
 - With Google connected: `any unread mail`, `search mail for receipt`, `what's on my calendar today`, `read my sheet named Tracker`, and `add a row to Tracker: milk, 2`.
 - `email bob@example.com about lunch tomorrow at noon` shows a draft. Reply `yes` to send it. `add dentist to my calendar tomorrow at 2pm` shows a draft. Reply `yes` to add it.
+- `delete the last email from alice` shows the sender and subject. Reply `yes` to move it to Trash. Reply `no` to keep it.
 - A follow-up in the same DM or thread can use the last few messages as context.
 - A DM reply appears in the DM. A channel mention gets a reply in a thread.
 
@@ -356,8 +360,7 @@ The tests start the real Express app on a local port and use a mocked Dialogflow
 - The OAuth start URL is correct, the callback exchanges the code and shows the refresh token, and the status route checks the token.
 - The Google client caches the access token, refreshes near expiry, and gives a plain setup line without credentials.
 - Each Google tool sends the correct REST request shape, and a Google API error becomes a plain answer.
-- `mail_send` and `cal_add` do nothing until a clear yes, and a no or a new subject drops the draft.
-- A pending draft is handled before Dialogflow even when a Dialogflow intent matches.
+- `mail_send`, `mail_delete`, and `cal_add` do nothing until a clear yes, and a no or a new subject drops the draft. `mail_delete` asks which one when several emails match.
 
 No real Slack or Google credentials are used by the tests. A live end-to-end run needs the credentials and the imported agent described above.
 
@@ -387,7 +390,7 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 | The callback shows `redirect_uri_mismatch` or `Google did not return a refresh token` | The redirect URI must match the OAuth client exactly. Remove the old app access at myaccount.google.com/permissions and open `/oauth2/start` again. |
 | `/oauth2/status` says `Token refresh: failed` | The refresh token is wrong or revoked. Open `/oauth2/start` once, copy the new `GOOGLE_REFRESH_TOKEN`, and redeploy. |
 | A Google tool says HTTP 403 | Enable the Gmail, Calendar, Drive, and Sheets APIs for the Google Cloud project, or approve all scopes again at `/oauth2/start`. |
-| A new intent does not work in Slack | Import from ZIP in the Dialogflow console with the latest `dialogflow-agent.zip`, then wait for training to finish. |
+| A Gmail delete says permission denied after the update | The new Gmail permission needs a fresh sign-in. Open `/oauth2/start` again, copy the new refresh token into `GOOGLE_REFRESH_TOKEN`, and redeploy. |
 
 ## Security notes
 
@@ -400,7 +403,7 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 - The Gemini API key is sent only in the `x-goog-api-key` header to `generativelanguage.googleapis.com`. It is not put in URLs, Slack messages, or logs.
 - Tool results and the to-do list stay in the server process. The to-do list is keyed by Slack user ID and is not shared across users. It is lost on restart.
 - The Google refresh token is stored only in the server environment and sent only to `oauth2.googleapis.com`. Slack replies never include tokens, client secrets, or long URLs. The `/oauth2/start`, `/oauth2/callback`, and `/oauth2/status` routes are for the owner; keep the callback URL private.
-- Pending email and calendar drafts are keyed by DM or channel thread, expire after 10 minutes, and run only after a clear yes.
+- Pending email, mail delete, and calendar drafts are keyed by DM or channel thread, expire after 10 minutes, and run only after a clear yes. Mail delete moves the message to Trash, so it can be restored.
 
 ## Reference links
 
