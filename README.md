@@ -1,11 +1,12 @@
 # Slack + Dialogflow ES bot
 
-A small Node.js bot that listens for Slack messages and answers with a Google Dialogflow ES agent.
+A small Node.js bot that listens for Slack messages and answers with a Google Dialogflow ES agent. If Dialogflow does not know the answer, it can ask Google Gemini for a short reply.
 
 - Direct messages (`message.im`) get a reply in the DM.
 - Channel mentions (`app_mention`) get a reply in the same thread.
 - `POST /slack/events` checks the Slack signature and timestamp, returns the `challenge` for `url_verification`, and acknowledges other events before slow work starts.
-- The message text goes to Dialogflow ES `detectIntent`. The fulfillment text goes back to Slack through `chat.postMessage`.
+- The message text goes to Dialogflow ES `detectIntent` first. The fulfillment text goes back to Slack through `chat.postMessage`.
+- When Dialogflow returns the `Default Fallback Intent` or a low-confidence match, the bot asks Gemini when `GEMINI_API_KEY` is set. If the key is missing or the Gemini call fails, the Dialogflow fallback reply is posted as before.
 - A starter agent is stored in `dialogflow-agent/` and packaged as `dialogflow-agent.zip` for import.
 
 ## Before you start
@@ -24,8 +25,9 @@ You need:
 | `src/server.js` | Reads environment variables, builds the app, and starts the HTTP server. |
 | `src/app.js` | Express app with `/healthz` and `/slack/events`. |
 | `src/slack.js` | Slack signature check and `chat.postMessage` client. |
-| `src/dialogflow.js` | Dialogflow ES `detectIntent` wrapper. |
-| `src/bot.js` | Slack event filtering, session IDs, Dialogflow call, and Slack reply. |
+| `src/dialogflow.js` | Dialogflow ES `detectIntent` wrapper and fallback detection. |
+| `src/gemini.js` | Optional Gemini REST client for fallback answers. |
+| `src/bot.js` | Slack event filtering, session IDs, Dialogflow call, Gemini fallback, short thread memory, and Slack reply. |
 | `dialogflow-agent/` | Editable Dialogflow ES agent files. |
 | `dialogflow-agent.zip` | Import package made from `dialogflow-agent/`. |
 | `test/` | Tests with a mocked Dialogflow reply and mocked Slack post. |
@@ -154,10 +156,23 @@ Edit `.env` and set these values:
 | `DIALOGFLOW_LANGUAGE_CODE` | No | Agent language. Default is `en`. It must match the agent language. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Yes for local use | Path to the JSON key, normally `./secrets/dialogflow-service-account.json`. |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | Alternative to the line above | The whole JSON key as one line in an environment variable. It takes precedence when set. Use this on hosts that do not accept secret files. |
+| `GEMINI_API_KEY` | No | Free Google AI Studio API key for Gemini fallback answers. Leave empty to use Dialogflow only. |
+| `GEMINI_MODEL` | No | Gemini model name. Default is `gemini-3.8-flash`. |
 
 `.env` and `secrets/` are in `.gitignore`. Keep them out of Git, chat, screenshots, and logs.
 
-### 3.2 Install, test, and start
+### 3.2 Optional: add a Gemini smart fallback
+
+Dialogflow still answers first. Gemini is used only when Dialogflow returns the `Default Fallback Intent` or a low-confidence match.
+
+1. Open [Google AI Studio API keys](https://aistudio.google.com/apikey) and create a free API key. Do not link a billing account if you want to stay on the free tier.
+2. Add the key to `.env` as `GEMINI_API_KEY`. Do not commit `.env`.
+3. Optionally set `GEMINI_MODEL` to another model your key can use. The default is `gemini-3.8-flash`.
+4. Restart the server.
+
+If `GEMINI_API_KEY` is empty, the bot starts normally and uses the Dialogflow fallback reply, exactly as before. If the Gemini call fails, the bot also posts the Dialogflow fallback reply. The free tier has rate limits, and Google may use free-tier prompts to improve its products. Do not send sensitive data on the free tier.
+
+### 3.3 Install, test, and start
 
 ```bash
 npm install
@@ -232,7 +247,8 @@ Expected results:
 
 - `hello` gets a greeting reply from the `Greeting` intent.
 - `help` gets the help reply from the `Help` intent.
-- `something random` gets the fallback reply from the `Default Fallback Intent`.
+- `something random` gets a Gemini reply when `GEMINI_API_KEY` is set. Without the key, it gets the fallback reply from the `Default Fallback Intent`.
+- A follow-up in the same DM or thread can use the last few messages as context.
 - A DM reply appears in the DM. A channel mention gets a reply in a thread.
 
 If you do not see a reply, check the server terminal for errors and see the troubleshooting table below.
@@ -254,9 +270,11 @@ docker run --rm -p 3000:3000 --env-file .env \
 - The health check path is `/healthz`.
 - Put the container behind an HTTPS reverse proxy or a platform that provides HTTPS.
 - If your host cannot mount the JSON key file, set `GOOGLE_SERVICE_ACCOUNT_JSON` as a secret environment variable and remove the `-v` mount.
+- For Gemini fallback answers, add `GEMINI_API_KEY` as a secret environment variable. Optionally add `GEMINI_MODEL`.
+- On Render, add these variables on the service **Environment** page. Render redeploys the service when you push to the connected branch on GitHub.
 - Update the Slack Request URL to `https://<your-domain>/slack/events`.
 
-The event deduplication store is in memory. Run one instance, or move deduplication to a shared store before you scale to many instances.
+The event deduplication store and the short thread memory are in memory. Run one instance, or move them to a shared store before you scale to many instances.
 
 ## Tests
 
@@ -264,7 +282,7 @@ The event deduplication store is in memory. Run one instance, or move deduplicat
 npm test
 ```
 
-The tests start the real Express app on a local port and use a mocked Dialogflow response and a mocked Slack post. They check:
+The tests start the real Express app on a local port and use a mocked Dialogflow response, a mocked AI model, and a mocked Slack post. They check:
 
 - A signed `url_verification` request returns the challenge as plain text.
 - A signed DM event calls Dialogflow with the message text and posts the reply to the DM channel.
@@ -272,7 +290,12 @@ The tests start the real Express app on a local port and use a mocked Dialogflow
 - Invalid signatures and stale timestamps get `401`.
 - Bot messages are ignored, and the same Slack event ID is answered only once.
 - A Dialogflow failure gets a short error reply in Slack.
-- The Dialogflow service builds the correct `detectIntent` request and reads text replies.
+- A Dialogflow intent reply is used even when Gemini is configured, and Gemini is not called.
+- A Dialogflow fallback or low-confidence match calls Gemini and posts its answer.
+- A Gemini failure posts the Dialogflow fallback reply, and a missing key keeps the old Dialogflow-only behavior.
+- Recent messages in the same DM or thread are sent to Gemini as history.
+- The Dialogflow service builds the correct `detectIntent` request, reads text replies, and marks fallback or low-confidence matches.
+- The Gemini service sends the correct REST request with the key in the `x-goog-api-key` header and rejects errors.
 
 No real Slack or Google credentials are used by the tests. A live end-to-end run needs the credentials and the imported agent described above.
 
@@ -292,6 +315,8 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 | No reply to a DM | Subscribe to the `message.im` bot event and confirm the `im:history` scope. |
 | Reply works after a direct test but not from Slack | The tunnel may have changed its URL. Update the Slack Request URL. |
 | Duplicate replies | Make sure only one server instance is running against the same Slack app, or use shared event deduplication. |
+| `GEMINI_API_KEY is not set` warning in the log | This is expected without the optional key. The bot uses Dialogflow only. Add `GEMINI_API_KEY` to turn on Gemini fallback. |
+| A Gemini fallback question gets the Dialogflow fallback text | Check the server log for a `Gemini request failed` message. Confirm `GEMINI_API_KEY` is valid and `GEMINI_MODEL` is a model your key can use. The bot keeps working with Dialogflow. |
 
 ## Security notes
 
@@ -301,6 +326,7 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 - Slack event IDs are deduplicated in memory.
 - Error replies to Slack do not include internal error details. Details go to the server log only.
 - Keep `.env` and `secrets/` private. Use the smallest Google role, **Dialogflow API Client**, for the runtime service account.
+- The Gemini API key is sent only in the `x-goog-api-key` header to `generativelanguage.googleapis.com`. It is not put in URLs, Slack messages, or logs.
 
 ## Reference links
 
@@ -310,3 +336,5 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 - [Dialogflow ES: Create an agent](https://cloud.google.com/dialogflow/es/docs/quick/build-agent)
 - [Dialogflow ES: Setup and authentication](https://cloud.google.com/dialogflow/es/docs/quick/setup)
 - [Dialogflow ES: Agent export and import](https://cloud.google.com/dialogflow/es/docs/agents-settings)
+- [Gemini API: Get an API key](https://aistudio.google.com/apikey)
+- [Gemini API: Generating content reference](https://ai.google.dev/api/rest/v1beta/models/generateContent)
