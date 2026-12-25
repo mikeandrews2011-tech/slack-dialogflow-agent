@@ -50,6 +50,7 @@ export function extractSlackMessage(payload) {
       channel: event.channel,
       text,
       threadTs,
+      userId: user,
       conversationKey: `${event.channel}:${threadTs}`,
       sessionId: createSessionId([
         teamId,
@@ -71,6 +72,7 @@ export function extractSlackMessage(payload) {
       channel: event.channel,
       text,
       threadTs: event.thread_ts,
+      userId: user,
       conversationKey: event.thread_ts
         ? `${event.channel}:${event.thread_ts}`
         : event.channel,
@@ -125,6 +127,7 @@ export async function processSlackEvent(
       reply = await ai.generateReply({
         text: message.text,
         history: memory?.get(message.conversationKey) ?? [],
+        userId: message.userId,
       });
     } catch (error) {
       logger.error('Gemini request failed: %s', error?.message ?? error);

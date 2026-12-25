@@ -4,8 +4,13 @@ import { existsSync } from 'node:fs';
 
 import { createApp } from './app.js';
 import { createDialogflowService } from './dialogflow.js';
-import { createGeminiService, DEFAULT_GEMINI_MODEL } from './gemini.js';
+import {
+  createGeminiService,
+  createGroundedSearch,
+  DEFAULT_GEMINI_MODEL,
+} from './gemini.js';
 import { postSlackMessage } from './slack.js';
+import { createToolbox, createTodoStore } from './tools.js';
 
 function requireEnv(env, name) {
   const value = env[name]?.trim();
@@ -77,9 +82,17 @@ function main() {
 
   let ai;
   if (config.geminiApiKey) {
+    const toolbox = createToolbox({
+      todoStore: createTodoStore(),
+      lookup: createGroundedSearch({
+        apiKey: config.geminiApiKey,
+        model: config.geminiModel,
+      }),
+    });
     ai = createGeminiService({
       apiKey: config.geminiApiKey,
       model: config.geminiModel,
+      toolbox,
     });
   } else {
     console.warn(
@@ -110,6 +123,11 @@ function main() {
         ? `Dialogflow fallback answers use Gemini model: ${ai.model}`
         : 'Gemini fallback is off. Set GEMINI_API_KEY to turn it on.',
     );
+    if (ai) {
+      console.log(
+        'Tools on: web lookup, to-do list (in memory), Chicago time.',
+      );
+    }
   });
 
   const shutdown = () => {
