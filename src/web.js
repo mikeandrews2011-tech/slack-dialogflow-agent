@@ -469,9 +469,21 @@ function extractSummary(textScope) {
   return collapseText(text, MAX_SUMMARY_CHARS);
 }
 
+function tagScope(source, tag) {
+  const open = new RegExp(`<${tag}\\b[^>]*>`, 'i').exec(source);
+  if (!open) {
+    return null;
+  }
+  const start = open.index + open[0].length;
+  const close = new RegExp(`<\\/${tag}>`, 'i').exec(source.slice(start));
+  const end = close ? start + close.index : source.length;
+  return source.slice(start, end);
+}
+
 /**
  * Read the title, main text summary, and a short numbered link list from one
- * HTML page. Navigation, header, and footer links are skipped.
+ * HTML page. Navigation, header, and footer links are skipped. A page cut off
+ * by the size limit still works: an unclosed main or body tag runs to the end.
  */
 export function extractPage(html, pageUrl) {
   const source = String(html ?? '');
@@ -486,32 +498,18 @@ export function extractPage(html, pageUrl) {
   const title =
     htmlToText(titleMatch?.[1] ?? '', 120) || fallbackTitle || 'Untitled page';
 
-  const mainMatch = source.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i);
-  const articleMatch = source.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i);
-  const bodyMatch = source.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
-  const textScope = mainMatch?.[1] ?? articleMatch?.[1] ?? bodyMatch?.[1] ?? source;
+  const mainScope = tagScope(source, 'main');
+  const articleScope = tagScope(source, 'article');
+  const bodyScope = tagScope(source, 'body');
+  const textScope = mainScope ?? articleScope ?? bodyScope ?? source;
   const summary = extractSummary(textScope);
 
-  let linkScope;
-  if (mainMatch) {
-    linkScope = mainMatch[1];
-  } else if (articleMatch) {
-    linkScope = articleMatch[1];
-  } else {
-    linkScope = stripBlockTags(bodyMatch?.[1] ?? source, [
-      'nav',
-      'header',
-      'footer',
-      'aside',
-    ]);
-  }
-  linkScope = stripBlockTags(linkScope, [
-    'script',
-    'style',
-    'noscript',
-    'svg',
-    'template',
-  ]);
+  const linkScope = stripBlockTags(
+    mainScope ??
+      articleScope ??
+      stripBlockTags(bodyScope ?? source, ['nav', 'header', 'footer', 'aside']),
+    ['script', 'style', 'noscript', 'svg', 'template'],
+  );
 
   const links = [];
   const seen = new Set();

@@ -32,6 +32,8 @@ async function startTestServer({
   ai,
   handleConfirmation,
   postMessage,
+  speech,
+  uploadFile,
 } = {}) {
   const calls = {
     detectIntent: [],
@@ -39,6 +41,7 @@ async function startTestServer({
     ai: [],
     handleConfirmation: [],
     postMessage: [],
+    uploadFile: [],
   };
 
   const dialogflow = {
@@ -78,6 +81,13 @@ async function startTestServer({
       calls.postMessage.push(message);
       if (postMessage) {
         return postMessage(message);
+      }
+    },
+    speech,
+    uploadFile: async (file) => {
+      calls.uploadFile.push(file);
+      if (uploadFile) {
+        return uploadFile(file);
       }
     },
     logger: silentLogger,
@@ -462,6 +472,52 @@ test('a reply that is not yes or no drops the draft and goes to Dialogflow', asy
   assert.deepEqual(ctx.calls.postMessage, [
     { channel: 'D1', text: AGENT_REPLY, threadTs: undefined },
   ]);
+});
+
+test('say that out loud uploads a voice clip in the same DM after a reply', async (t) => {
+  const spoken = [];
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: FALLBACK_REPLY,
+      isFallback: true,
+    }),
+    ai: async () => MODEL_REPLY,
+    speech: {
+      async speak(text) {
+        spoken.push(text);
+        return {
+          audio: Buffer.from('RIFF....WAVEaudio'),
+          mimeType: 'audio/wav',
+          filename: 'reply.wav',
+          provider: 'gemini',
+        };
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-voice-1', text: 'how do I reset my password?' }),
+  );
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-voice-2', text: 'say that out loud' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.deepEqual(spoken, [MODEL_REPLY]);
+  assert.equal(ctx.calls.uploadFile.length, 1);
+  assert.equal(ctx.calls.uploadFile[0].channel, 'D1');
+  assert.equal(ctx.calls.uploadFile[0].threadTs, undefined);
+  assert.equal(ctx.calls.uploadFile[0].filename, 'reply.wav');
+  assert.equal(ctx.calls.uploadFile[0].contentType, 'audio/wav');
+  assert.equal(
+    ctx.calls.uploadFile[0].initialComment,
+    'Voice clip of my last reply.',
+  );
+  assert.equal(ctx.calls.postMessage.length, 1);
+  assert.equal(ctx.calls.postMessage[0].text, MODEL_REPLY);
 });
 
 test('passes recent thread messages to the model for follow-ups', async (t) => {

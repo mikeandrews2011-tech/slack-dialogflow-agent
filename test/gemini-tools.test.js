@@ -99,7 +99,6 @@ test('generateReply runs the function-call loop and sends tool results back', as
 
 test('generateReply adds the memory notice after a to-do tool call', async () => {
   const store = createTodoStore();
-  const工具箱 = { placeholder: false };
   const toolbox = createToolbox({ todoStore: store, logger: silentLogger });
   let callCount = 0;
 
