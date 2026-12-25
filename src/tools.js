@@ -1,4 +1,11 @@
 import { GOOGLE_NOT_CONNECTED_REPLY } from './google.js';
+import {
+  formatStationResults,
+  IHEART_HOME_URL,
+  lookupIheartStations,
+  STATION_EMPTY_QUERY_REPLY,
+  STATION_SEARCH_FAILED_REPLY,
+} from './radio.js';
 import { createWebBrowser } from './web.js';
 
 export const CHICAGO_TIME_ZONE = 'America/Chicago';
@@ -594,7 +601,7 @@ const TOOL_DECLARATIONS = [
   {
     name: 'web_open',
     description:
-      'Open a web page and return its title, a short summary, and a numbered list of links. Use for "open example.com" or "go to news.ycombinator.com" with url. Use for "open link 3" with link_number. The page history is kept in memory per Slack conversation.',
+      'Open a web page and return its title, a short summary, and a numbered list of links. Use for "open example.com" or "go to news.ycombinator.com" with url. Use for "open link 3" with link_number. When the user says "open a website" with no address, call it with no url to open https://www.iheart.com. The page history is kept in memory per Slack conversation.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -616,6 +623,22 @@ const TOOL_DECLARATIONS = [
     description:
       'Go back to the previous web page in this Slack conversation and show it again.',
     parameters: { type: 'OBJECT', properties: {} },
+  },
+  {
+    name: 'iheart_station',
+    description:
+      'Find iHeartRadio stations and return tappable Slack links with the station name, city, and frequency. Use for "play z100 chicago" or "iheart z100". Pass the station name, call sign, or city as the query.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: {
+          type: 'STRING',
+          description:
+            'Station name, call sign, or city, for example z100 chicago or WHTZ.',
+        },
+      },
+      required: ['query'],
+    },
   },
 ];
 
@@ -833,6 +856,7 @@ export function createToolbox({
   pendingActions = createPendingActions(),
   lookup,
   browser = createWebBrowser(),
+  iheartSearch = lookupIheartStations,
   google,
   now = () => new Date(),
   timeZone = CHICAGO_TIME_ZONE,
@@ -1002,17 +1026,12 @@ export function createToolbox({
         const rawLink = args?.link_number ?? args?.link ?? args?.number;
         const hasLink =
           rawLink !== undefined && rawLink !== null && rawLink !== '';
-        if (!url && !hasLink) {
-          return {
-            result:
-              'Tell me which web address to open, or a link number from the last page.',
-            direct: true,
-          };
-        }
+        // "open a website" with no address opens iHeartRadio by default.
+        const targetUrl = url || (hasLink ? '' : IHEART_HOME_URL);
         const sessionKey = `${userId || 'user'}:${context?.conversationKey || userId || 'chat'}`;
         const result = await browser.open({
           key: sessionKey,
-          url,
+          url: targetUrl,
           link: hasLink ? rawLink : undefined,
         });
         return { result, direct: true };
@@ -1022,6 +1041,24 @@ export function createToolbox({
         const sessionKey = `${userId || 'user'}:${context?.conversationKey || userId || 'chat'}`;
         const result = await browser.back({ key: sessionKey });
         return { result, direct: true };
+      }
+
+      case 'iheart_station': {
+        const query = String(args?.query ?? '').trim();
+        if (!query) {
+          return { result: STATION_EMPTY_QUERY_REPLY, direct: true };
+        }
+        let stations;
+        try {
+          stations = await iheartSearch(query);
+        } catch (error) {
+          logger.warn?.(
+            'iHeart station lookup failed: %s',
+            error?.message ?? error,
+          );
+          return { result: STATION_SEARCH_FAILED_REPLY, direct: true };
+        }
+        return { result: formatStationResults(stations), direct: true };
       }
 
       case 'add_todo': {
