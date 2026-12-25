@@ -1,0 +1,20 @@
+{
+  "name": "slack-dialogflow-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Slack Events API bot that replies with a Google Dialogflow ES agent.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@google-cloud/dialogflow": "^8.5.1",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0"
+  }
+}

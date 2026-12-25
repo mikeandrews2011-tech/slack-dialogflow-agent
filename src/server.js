@@ -1,0 +1,107 @@
+import 'dotenv/config';
+
+import { existsSync } from 'node:fs';
+
+import { createApp } from './app.js';
+import { createDialogflowService } from './dialogflow.js';
+import { postSlackMessage } from './slack.js';
+
+function requireEnv(env, name) {
+  const value = env[name]?.trim();
+  if (!value) {
+    throw new Error(
+      `Missing required environment variable ${name}. Copy .env.example to .env and fill it in.`,
+    );
+  }
+  return value;
+}
+
+function parseServiceAccountJson(raw) {
+  let credentials;
+  try {
+    credentials = JSON.parse(raw);
+  } catch {
+    throw new Error('GOOGLE_SERVICE_ACCOUNT_JSON must be valid JSON.');
+  }
+
+  // Some hosts keep the escaped newlines from the key file as literal "\n".
+  if (typeof credentials?.private_key === 'string') {
+    credentials.private_key = credentials.private_key.replace(/\\n/g, '\n');
+  }
+
+  return credentials;
+}
+
+function loadConfig(env = process.env) {
+  const slackSigningSecret = requireEnv(env, 'SLACK_SIGNING_SECRET');
+  const slackBotToken = requireEnv(env, 'SLACK_BOT_TOKEN');
+  const dialogflowProjectId = requireEnv(env, 'DIALOGFLOW_PROJECT_ID');
+
+  const port = Number(env.PORT?.trim() || '3000');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('PORT must be an integer from 1 to 65535.');
+  }
+
+  const keyFilename = env.GOOGLE_APPLICATION_CREDENTIALS?.trim() || undefined;
+  const inlineJson = env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim() || undefined;
+
+  if (keyFilename && !inlineJson && !existsSync(keyFilename)) {
+    throw new Error(
+      `GOOGLE_APPLICATION_CREDENTIALS points to a file that does not exist: ${keyFilename}`,
+    );
+  }
+
+  return {
+    port,
+    slackSigningSecret,
+    slackBotToken,
+    dialogflowProjectId,
+    dialogflowLanguageCode: env.DIALOGFLOW_LANGUAGE_CODE?.trim() || 'en',
+    keyFilename: inlineJson ? undefined : keyFilename,
+    credentials: inlineJson ? parseServiceAccountJson(inlineJson) : undefined,
+  };
+}
+
+function main() {
+  const config = loadConfig();
+
+  const dialogflow = createDialogflowService({
+    projectId: config.dialogflowProjectId,
+    languageCode: config.dialogflowLanguageCode,
+    keyFilename: config.keyFilename,
+    credentials: config.credentials,
+  });
+
+  const app = createApp({
+    signingSecret: config.slackSigningSecret,
+    dialogflow,
+    postMessage: (message) =>
+      postSlackMessage({
+        token: config.slackBotToken,
+        ...message,
+      }),
+  });
+
+  const server = app.listen(config.port, '0.0.0.0', () => {
+    console.log(
+      `Slack-Dialogflow bot listening on http://0.0.0.0:${config.port}`,
+    );
+    console.log(
+      `Slack Events URL: https://<your-public-host>/slack/events`,
+    );
+  });
+
+  const shutdown = () => {
+    server.close(() => process.exit(0));
+  };
+
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}
+
+try {
+  main();
+} catch (error) {
+  console.error(`Startup failed: ${error.message}`);
+  process.exit(1);
+}

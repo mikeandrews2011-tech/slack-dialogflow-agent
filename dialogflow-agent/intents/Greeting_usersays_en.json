@@ -1,0 +1,92 @@
+[
+  {
+    "id": "af55e3a7-71dc-4be8-b662-87885ff1c558",
+    "data": [
+      { "text": "hi", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "e90fbcc0-2a1e-411e-9bfc-d7bd8b423a8c",
+    "data": [
+      { "text": "hello", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "be0fd553-ee43-4aaa-9d9f-52023f98d804",
+    "data": [
+      { "text": "hey", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "2ec0cba7-3526-4cde-bc53-5ea3535d054e",
+    "data": [
+      { "text": "hi there", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "76cfdddf-f549-46be-9325-c515d72bb5c3",
+    "data": [
+      { "text": "hello there", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "72cef34d-1e70-4894-acc5-077dfe7cc9fe",
+    "data": [
+      { "text": "hey there", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "f4e5ddba-23ba-4826-b96c-c63cacfd223b",
+    "data": [
+      { "text": "good morning", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "936ad832-debf-491b-a5f6-b5a1142314a6",
+    "data": [
+      { "text": "good afternoon", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "0b3cf8f2-c035-4cd2-b460-0cae08280398",
+    "data": [
+      { "text": "good evening", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "9d852838-d558-4ce9-b9a0-5b907aad3081",
+    "data": [
+      { "text": "greetings", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  }
+]

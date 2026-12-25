@@ -1,0 +1,35 @@
+{
+  "id": "b394ccc9-d33a-45f1-8963-cf1ab5425b1e",
+  "name": "Help",
+  "auto": false,
+  "contexts": [],
+  "responses": [
+    {
+      "resetContexts": false,
+      "action": "",
+      "affectedContexts": [],
+      "parameters": [],
+      "messages": [
+        {
+          "type": 0,
+          "lang": "en",
+          "condition": "",
+          "speech": [
+            "I can greet you and answer simple questions. Try saying \"hello\" or ask me for help. To teach me more, add intents to this agent in Dialogflow.",
+            "Send me a direct message or mention me in a channel. I can say hello and answer questions from my Dialogflow agent."
+          ]
+        }
+      ],
+      "defaultResponsePlatforms": {},
+      "speech": []
+    }
+  ],
+  "priority": 500000,
+  "webhookUsed": false,
+  "webhookForSlotFilling": false,
+  "fallbackIntent": false,
+  "events": [],
+  "conditionalResponses": [],
+  "condition": "",
+  "conditionalFollowupEvents": []
+}

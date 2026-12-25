@@ -1,0 +1,14 @@
+node_modules
+npm-debug.log*
+.env
+.env.*
+secrets
+.git
+.gitignore
+dialogflow-agent
+dialogflow-agent.zip
+test
+README.md
+slack-app-manifest.yaml
+Dockerfile
+.dockerignore

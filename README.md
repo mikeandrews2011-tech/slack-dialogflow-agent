@@ -1,0 +1,312 @@
+# Slack + Dialogflow ES bot
+
+A small Node.js bot that listens for Slack messages and answers with a Google Dialogflow ES agent.
+
+- Direct messages (`message.im`) get a reply in the DM.
+- Channel mentions (`app_mention`) get a reply in the same thread.
+- `POST /slack/events` checks the Slack signature and timestamp, returns the `challenge` for `url_verification`, and acknowledges other events before slow work starts.
+- The message text goes to Dialogflow ES `detectIntent`. The fulfillment text goes back to Slack through `chat.postMessage`.
+- A starter agent is stored in `dialogflow-agent/` and packaged as `dialogflow-agent.zip` for import.
+
+## Before you start
+
+You need:
+
+- Node.js 20 or newer.
+- A Google Cloud project where you can create a Dialogflow ES agent and a service account.
+- Permission to install an app in your Slack workspace.
+- A public HTTPS address for local development. Use a tunnel such as Cloudflare Tunnel or ngrok; Slack cannot call `localhost`.
+
+## What is in this repo
+
+| Path | Purpose |
+| --- | --- |
+| `src/server.js` | Reads environment variables, builds the app, and starts the HTTP server. |
+| `src/app.js` | Express app with `/healthz` and `/slack/events`. |
+| `src/slack.js` | Slack signature check and `chat.postMessage` client. |
+| `src/dialogflow.js` | Dialogflow ES `detectIntent` wrapper. |
+| `src/bot.js` | Slack event filtering, session IDs, Dialogflow call, and Slack reply. |
+| `dialogflow-agent/` | Editable Dialogflow ES agent files. |
+| `dialogflow-agent.zip` | Import package made from `dialogflow-agent/`. |
+| `test/` | Tests with a mocked Dialogflow reply and mocked Slack post. |
+| `slack-app-manifest.yaml` | Optional Slack app manifest. |
+| `Dockerfile` | Container image for deployment. |
+
+## 1. Create the Dialogflow agent
+
+The agent is imported in the Dialogflow console. The import API needs Google Cloud admin credentials, so this repo does not call it. The runtime service account only needs the smaller "Dialogflow API Client" role.
+
+### 1.1 Create the Google Cloud project and the agent
+
+1. Open the [Google Cloud console](https://console.cloud.google.com/) and create or select a project.
+2. Copy the **project ID**. It looks like `my-project-123456`. This ID identifies your Dialogflow ES agent. The project name and project number are not the same thing.
+3. Enable billing if your Dialogflow edition needs it.
+4. Enable the [Dialogflow API](https://console.cloud.google.com/flows/enableapi?apiid=dialogflow.googleapis.com) for the project.
+5. Open the [Dialogflow ES console](https://dialogflow.cloud.google.com/) and select **Create Agent**.
+6. Set:
+   - **Agent name:** `Slack Starter Bot` (or any name you like)
+   - **Default language:** English (`en`)
+   - **Default time zone:** UTC
+   - **Google project:** the existing project from step 1
+7. Select **Create**.
+
+### 1.2 Import the starter agent
+
+1. In your agent, select the gear icon next to the agent name.
+2. Open the **Export and Import** tab.
+3. Select **Import from ZIP**.
+4. Select `dialogflow-agent.zip` from this repo and import it. Wait for agent training to finish.
+
+Use **Import from ZIP**. It adds the `Greeting` and `Help` intents and replaces intents with the same names. **Restore from ZIP** would overwrite everything in the agent.
+
+The starter agent has these intents:
+
+| Intent | Example input | Reply |
+| --- | --- | --- |
+| `Greeting` | `hello`, `hi`, `good morning` | "Hello! How can I help you today?" or "Hi there! What can I do for you?" |
+| `Help` | `help`, `what can you do` | Explains what the bot can do |
+| `Default Welcome Intent` | `WELCOME` event | Short introduction |
+| `Default Fallback Intent` | Anything not matched | "I'm not sure how to help with that yet. Try saying hello or ask for help." |
+
+The agent name is not part of a Dialogflow export. The name you entered in the console stays the same after import.
+
+To change the agent files later, edit `dialogflow-agent/`, then rebuild the ZIP from the folder contents:
+
+```bash
+cd dialogflow-agent
+zip -r ../dialogflow-agent.zip . -x '.*'
+cd ..
+```
+
+The ZIP must have `agent.json` at its root, not inside an extra folder.
+
+### 1.3 Create the service account key
+
+1. In the Google Cloud console, open **IAM & Admin** > [Service Accounts](https://console.cloud.google.com/iam-admin/serviceaccounts).
+2. Select your project, then select **Create service account**.
+3. Enter a name such as `slack-dialogflow-bot`, then select **Create and continue**.
+4. Grant the role **Dialogflow API Client** (`roles/dialogflow.client`).
+5. Select **Continue**, then **Done**.
+6. Open the new service account, go to the **Keys** tab, and select **Add key** > **Create new key** > **JSON** > **Create**.
+7. Save the downloaded JSON file as `secrets/dialogflow-service-account.json` in this repo.
+
+The Bot User OAuth Token from Slack is the only credential sent to Slack. The Google key file stays on the server and is never sent to Slack.
+
+## 2. Create the Slack app
+
+### 2.1 Create the app
+
+1. Open [Your Apps](https://api.slack.com/apps) and select **Create New App**.
+2. Select **From scratch**.
+3. Enter an app name such as `Dialogflow Starter Bot`, choose your workspace, and select **Create App**.
+
+### 2.2 Add bot scopes
+
+1. In the app settings, open **OAuth & Permissions**.
+2. Scroll to **Scopes** > **Bot Token Scopes**.
+3. Add exactly these three scopes:
+   - `app_mentions:read` — lets the bot see channel mentions of itself.
+   - `chat:write` — lets the bot post replies.
+   - `im:history` — lets the bot see direct messages sent to it.
+
+Do not add a User Token scope. You do not need Socket Mode or an app-level token.
+
+### 2.3 Copy the signing secret and bot token
+
+1. Open **Basic Information** > **App Credentials** and copy **Signing Secret**. This goes in `SLACK_SIGNING_SECRET`.
+2. Open **OAuth & Permissions**, select **Install to Workspace** (or **Install App**), and approve the request.
+3. Copy **Bot User OAuth Token**. It starts with `xoxb-`. This goes in `SLACK_BOT_TOKEN`.
+
+If you change scopes later, reinstall the app and copy the token again.
+
+The slash command `/invite @Dialogflow Bot` adds the bot to a channel. Mentions only reach the bot in channels that contain the bot.
+
+### 2.4 Optional: create the app from a manifest
+
+After you have a public HTTPS address from step 4, you can use `slack-app-manifest.yaml` instead of the manual steps above:
+
+1. Replace `https://YOUR_PUBLIC_HOST/slack/events` in the manifest with your real URL.
+2. Open [Your Apps](https://api.slack.com/apps), select **Create New App** > **From an app manifest**, and choose your workspace.
+3. Paste the YAML, select **Next**, then **Create**.
+4. Install the app to the workspace and copy the signing secret and bot token as above.
+
+The manifest contains the same scopes and bot events as the manual setup.
+
+## 3. Configure the environment and run locally
+
+### 3.1 Create the environment file
+
+```bash
+cp .env.example .env
+mkdir -p secrets
+# Put the Google service account JSON at:
+# secrets/dialogflow-service-account.json
+```
+
+Edit `.env` and set these values:
+
+| Variable | Required | Value |
+| --- | --- | --- |
+| `PORT` | No | Local port. Default is `3000`. |
+| `SLACK_SIGNING_SECRET` | Yes | Signing Secret from Slack **Basic Information**. |
+| `SLACK_BOT_TOKEN` | Yes | Bot User OAuth Token (`xoxb-...`) from Slack **OAuth & Permissions**. |
+| `DIALOGFLOW_PROJECT_ID` | Yes | Google Cloud project ID that holds the Dialogflow ES agent. |
+| `DIALOGFLOW_LANGUAGE_CODE` | No | Agent language. Default is `en`. It must match the agent language. |
+| `GOOGLE_APPLICATION_CREDENTIALS` | Yes for local use | Path to the JSON key, normally `./secrets/dialogflow-service-account.json`. |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | Alternative to the line above | The whole JSON key as one line in an environment variable. It takes precedence when set. Use this on hosts that do not accept secret files. |
+
+`.env` and `secrets/` are in `.gitignore`. Keep them out of Git, chat, screenshots, and logs.
+
+### 3.2 Install, test, and start
+
+```bash
+npm install
+npm test
+npm start
+```
+
+The server prints:
+
+```text
+Slack-Dialogflow bot listening on http://0.0.0.0:3000
+Slack Events URL: https://<your-public-host>/slack/events
+```
+
+Check that it is alive:
+
+```bash
+curl http://localhost:3000/healthz
+# {"status":"ok"}
+```
+
+For auto-restart during development, use `npm run dev` instead of `npm start`.
+
+## 4. Give the bot a public HTTPS address
+
+Keep the server running. In a second terminal, start a tunnel to port 3000.
+
+With Cloudflare Tunnel:
+
+```bash
+cloudflared tunnel --url http://localhost:3000
+```
+
+With ngrok:
+
+```bash
+ngrok http 3000
+```
+
+Copy the `https://...` address from the tunnel output. Your Slack Events URL is:
+
+```text
+https://<your-tunnel-host>/slack/events
+```
+
+A quick tunnel gives you a new address each time it starts. Update the Slack Request URL after a restart, or use a named tunnel or a deployed service for a stable URL.
+
+## 5. Set the Slack Event Subscription URL
+
+You need the server and tunnel running for this step. Slack checks the URL as soon as you save it.
+
+1. Open your Slack app settings and select **Event Subscriptions**.
+2. Turn **Enable Events** on.
+3. In **Request URL**, enter `https://<your-public-host>/slack/events` and wait for **Verified** to appear.
+   - Slack sends a signed `url_verification` POST with a `challenge` value.
+   - The server checks the signature and returns the challenge as plain text.
+4. Under **Subscribe to bot events**, select **Add Bot User Event** and add:
+   - `app_mention`
+   - `message.im`
+5. Select **Save Changes**.
+6. If Slack asks you to reinstall the app, select **Reinstall**.
+
+The server answers Slack within the 3-second limit. It sends the 200 response first, then calls Dialogflow and posts the reply.
+
+## 6. Test it in Slack
+
+1. Open a direct message with your bot and send `hello`, `help`, then `something random`.
+2. Invite the bot to a channel with `/invite @Dialogflow Bot`.
+3. Mention the bot in the channel: `@Dialogflow Bot help`.
+
+Expected results:
+
+- `hello` gets a greeting reply from the `Greeting` intent.
+- `help` gets the help reply from the `Help` intent.
+- `something random` gets the fallback reply from the `Default Fallback Intent`.
+- A DM reply appears in the DM. A channel mention gets a reply in a thread.
+
+If you do not see a reply, check the server terminal for errors and see the troubleshooting table below.
+
+## 7. Deploy
+
+The app works on any host that runs Node.js 20+ or a container and gives it a public HTTPS URL.
+
+### Docker
+
+```bash
+docker build -t slack-dialogflow-bot .
+docker run --rm -p 3000:3000 --env-file .env \
+  -v "$PWD/secrets:/app/secrets:ro" \
+  slack-dialogflow-bot
+```
+
+- The container listens on `0.0.0.0:$PORT`.
+- The health check path is `/healthz`.
+- Put the container behind an HTTPS reverse proxy or a platform that provides HTTPS.
+- If your host cannot mount the JSON key file, set `GOOGLE_SERVICE_ACCOUNT_JSON` as a secret environment variable and remove the `-v` mount.
+- Update the Slack Request URL to `https://<your-domain>/slack/events`.
+
+The event deduplication store is in memory. Run one instance, or move deduplication to a shared store before you scale to many instances.
+
+## Tests
+
+```bash
+npm test
+```
+
+The tests start the real Express app on a local port and use a mocked Dialogflow response and a mocked Slack post. They check:
+
+- A signed `url_verification` request returns the challenge as plain text.
+- A signed DM event calls Dialogflow with the message text and posts the reply to the DM channel.
+- A signed channel mention removes the bot mention and posts the reply in a thread.
+- Invalid signatures and stale timestamps get `401`.
+- Bot messages are ignored, and the same Slack event ID is answered only once.
+- A Dialogflow failure gets a short error reply in Slack.
+- The Dialogflow service builds the correct `detectIntent` request and reads text replies.
+
+No real Slack or Google credentials are used by the tests. A live end-to-end run needs the credentials and the imported agent described above.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| `Missing required environment variable ...` on startup | Copy `.env.example` to `.env` and fill in all required values. |
+| `GOOGLE_APPLICATION_CREDENTIALS points to a file that does not exist` | Put the service account JSON at the exact path in `.env`, or use `GOOGLE_SERVICE_ACCOUNT_JSON`. |
+| Slack shows the Request URL is not verified | Make sure the server and tunnel are running, the URL ends in `/slack/events`, and `SLACK_SIGNING_SECRET` is the Signing Secret for this Slack app. Check the server log. |
+| Slack API error `invalid_auth` or `not_authed` | `SLACK_BOT_TOKEN` is wrong or incomplete. Copy the Bot User OAuth Token again. |
+| Slack API error `missing_scope` | Add all three bot scopes, reinstall the app, copy the new bot token into `.env`, and restart the server. |
+| Dialogflow error `PERMISSION_DENIED` | The service account needs **Dialogflow API Client** on the same project as the agent. Check `DIALOGFLOW_PROJECT_ID`. |
+| Dialogflow error `NOT_FOUND` or no agent | Confirm the project ID belongs to the project that contains the imported Dialogflow ES agent. |
+| Dialogflow language error | Set `DIALOGFLOW_LANGUAGE_CODE` to the agent default language (`en` for the starter agent). |
+| No reply to a channel mention | Invite the bot to the channel with `/invite @Dialogflow Bot`. Subscribe to the `app_mention` bot event. |
+| No reply to a DM | Subscribe to the `message.im` bot event and confirm the `im:history` scope. |
+| Reply works after a direct test but not from Slack | The tunnel may have changed its URL. Update the Slack Request URL. |
+| Duplicate replies | Make sure only one server instance is running against the same Slack app, or use shared event deduplication. |
+
+## Security notes
+
+- Every `/slack/events` request must have a valid Slack signature and a timestamp within five minutes.
+- The signature is checked against the raw request body before JSON parsing.
+- Messages from bots and messages with a subtype are ignored to prevent reply loops.
+- Slack event IDs are deduplicated in memory.
+- Error replies to Slack do not include internal error details. Details go to the server log only.
+- Keep `.env` and `secrets/` private. Use the smallest Google role, **Dialogflow API Client**, for the runtime service account.
+
+## Reference links
+
+- [Slack: Verifying requests from Slack](https://docs.slack.dev/authentication/verifying-requests-from-slack)
+- [Slack: Using HTTP Request URLs](https://docs.slack.dev/apis/events-api/using-http-request-urls)
+- [Slack: `chat.postMessage`](https://docs.slack.dev/reference/methods/chat.postMessage)
+- [Dialogflow ES: Create an agent](https://cloud.google.com/dialogflow/es/docs/quick/build-agent)
+- [Dialogflow ES: Setup and authentication](https://cloud.google.com/dialogflow/es/docs/quick/setup)
+- [Dialogflow ES: Agent export and import](https://cloud.google.com/dialogflow/es/docs/agents-settings)

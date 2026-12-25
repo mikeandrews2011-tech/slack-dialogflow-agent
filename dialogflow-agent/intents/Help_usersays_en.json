@@ -1,0 +1,92 @@
+[
+  {
+    "id": "9b2bcfa5-d140-4472-aa66-f33d699279c2",
+    "data": [
+      { "text": "help", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "68e99a01-2db1-4cbd-8bc0-2d79fc01030a",
+    "data": [
+      { "text": "help me", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "9332f95b-1f01-4d46-b5b6-1bc842ea7bb5",
+    "data": [
+      { "text": "what can you do", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "027fc147-f258-46ac-8efe-a95788b5d862",
+    "data": [
+      { "text": "what can you help with", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "a5ecd377-8fd2-4629-9948-c1c3d7cccadd",
+    "data": [
+      { "text": "how can I use this bot", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "247dfca0-f044-458f-9ce0-96e4b421adfc",
+    "data": [
+      { "text": "what are your commands", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "3ebdd626-92fb-4a98-b9c9-7091d3774104",
+    "data": [
+      { "text": "how does this work", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "c99e6b47-01c5-415e-9a09-0cbfe03f2b20",
+    "data": [
+      { "text": "what do you do", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "32b14804-11d8-4303-a208-0fe38dd61739",
+    "data": [
+      { "text": "I need help", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  },
+  {
+    "id": "7da72efd-1b7f-4c62-a422-78daae7335df",
+    "data": [
+      { "text": "can you help me", "userDefined": false }
+    ],
+    "isTemplate": false,
+    "count": 0,
+    "updated": 0
+  }
+]
