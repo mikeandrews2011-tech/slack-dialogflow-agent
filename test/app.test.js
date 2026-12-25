@@ -8,7 +8,10 @@ import { DIALOGFLOW_ERROR_REPLY } from '../src/bot.js';
 
 const SIGNING_SECRET = 'test-signing-secret';
 const AGENT_REPLY = 'Hello from the mocked Dialogflow agent.';
-const silentLogger = { error() {} };
+const FALLBACK_REPLY =
+  "I'm not sure how to help with that yet. Try saying hello or ask for help.";
+const MODEL_REPLY = 'Here is a short answer from the model.';
+const silentLogger = { error() {}, warn() {} };
 
 function signRequest(
   rawBody,
@@ -23,17 +26,38 @@ function signRequest(
   return { timestamp: String(timestamp), signature };
 }
 
-async function startTestServer({ detectIntent, postMessage } = {}) {
-  const calls = { detectIntent: [], postMessage: [] };
+async function startTestServer({
+  detectIntent,
+  detectIntentDetailed,
+  ai,
+  postMessage,
+} = {}) {
+  const calls = { detectIntent: [], detectIntentDetailed: [], ai: [], postMessage: [] };
+
+  const dialogflow = {
+    async detectIntent(input) {
+      calls.detectIntent.push(input);
+      return detectIntent ? detectIntent(input) : AGENT_REPLY;
+    },
+  };
+  if (detectIntentDetailed) {
+    dialogflow.detectIntentDetailed = async (input) => {
+      calls.detectIntentDetailed.push(input);
+      return detectIntentDetailed(input);
+    };
+  }
 
   const app = createApp({
     signingSecret: SIGNING_SECRET,
-    dialogflow: {
-      async detectIntent(input) {
-        calls.detectIntent.push(input);
-        return detectIntent ? detectIntent(input) : AGENT_REPLY;
-      },
-    },
+    dialogflow,
+    ai: ai
+      ? {
+          async generateReply(input) {
+            calls.ai.push(input);
+            return ai(input);
+          },
+        }
+      : undefined,
     postMessage: async (message) => {
       calls.postMessage.push(message);
       if (postMessage) {
@@ -244,6 +268,148 @@ test('posts a short error reply when Dialogflow fails', async (t) => {
       channel: 'D1',
       text: DIALOGFLOW_ERROR_REPLY,
       threadTs: undefined,
+    },
+  ]);
+});
+
+test('uses the Dialogflow intent reply even when a model is configured', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: AGENT_REPLY,
+      isFallback: false,
+    }),
+    ai: async () => MODEL_REPLY,
+  });
+  t.after(ctx.close);
+
+  const response = await sendSlackRequest(ctx.baseUrl, dmPayload({ text: 'hello' }));
+  assert.equal(response.status, 200);
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.deepEqual(ctx.calls.postMessage, [
+    {
+      channel: 'D1',
+      text: AGENT_REPLY,
+      threadTs: undefined,
+    },
+  ]);
+});
+
+test('asks the model when Dialogflow returns the fallback intent', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: FALLBACK_REPLY,
+      isFallback: true,
+    }),
+    ai: async () => MODEL_REPLY,
+  });
+  t.after(ctx.close);
+
+  const response = await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ text: 'how do I reset my password?' }),
+  );
+  assert.equal(response.status, 200);
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai[0].text, 'how do I reset my password?');
+  assert.deepEqual(ctx.calls.ai[0].history, []);
+  assert.deepEqual(ctx.calls.postMessage, [
+    {
+      channel: 'D1',
+      text: MODEL_REPLY,
+      threadTs: undefined,
+    },
+  ]);
+});
+
+test('uses the fallback reply when the model fails', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: FALLBACK_REPLY,
+      isFallback: true,
+    }),
+    ai: async () => {
+      throw new Error('mock Gemini outage');
+    },
+  });
+  t.after(ctx.close);
+
+  const response = await sendSlackRequest(ctx.baseUrl, dmPayload({ text: 'something random' }));
+  assert.equal(response.status, 200);
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.deepEqual(ctx.calls.postMessage, [
+    {
+      channel: 'D1',
+      text: FALLBACK_REPLY,
+      threadTs: undefined,
+    },
+  ]);
+});
+
+test('keeps the Dialogflow fallback reply when no model key is set', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: FALLBACK_REPLY,
+      isFallback: true,
+    }),
+  });
+  t.after(ctx.close);
+
+  const response = await sendSlackRequest(ctx.baseUrl, dmPayload({ text: 'something random' }));
+  assert.equal(response.status, 200);
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.deepEqual(ctx.calls.postMessage, [
+    {
+      channel: 'D1',
+      text: FALLBACK_REPLY,
+      threadTs: undefined,
+    },
+  ]);
+});
+
+test('passes recent thread messages to the model for follow-ups', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: FALLBACK_REPLY,
+      isFallback: true,
+    }),
+    ai: async ({ text }) => `Answer to: ${text}`,
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    mentionPayload({ eventId: 'Ev-thread-1', text: '<@U0BOT> what is Docker?' }),
+  );
+  await sendSlackRequest(
+    ctx.baseUrl,
+    mentionPayload({ eventId: 'Ev-thread-2', text: '<@U0BOT> give an example' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.ai.length, 2);
+  assert.deepEqual(ctx.calls.ai[1].history, [
+    { role: 'user', text: 'what is Docker?' },
+    { role: 'model', text: 'Answer to: what is Docker?' },
+  ]);
+  assert.deepEqual(ctx.calls.postMessage, [
+    {
+      channel: 'C1',
+      text: 'Answer to: what is Docker?',
+      threadTs: '1700000000.000200',
+    },
+    {
+      channel: 'C1',
+      text: 'Answer to: give an example',
+      threadTs: '1700000000.000200',
     },
   ]);
 });

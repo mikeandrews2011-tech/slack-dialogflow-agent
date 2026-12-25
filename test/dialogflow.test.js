@@ -83,3 +83,60 @@ test('detectIntent reads fulfillmentMessages and has a safe default', async () =
     "I don't have a reply for that yet.",
   );
 });
+
+test('detectIntentDetailed marks the Default Fallback intent and low confidence', async () => {
+  let queryResult = {
+    fulfillmentText: 'Fallback text',
+    intent: { displayName: 'Default Fallback Intent', isFallback: true },
+    intentDetectionConfidence: 1,
+  };
+
+  const client = {
+    projectAgentSessionPath(projectId, sessionId) {
+      return `projects/${projectId}/agent/sessions/${sessionId}`;
+    },
+    async detectIntent() {
+      return [{ queryResult }];
+    },
+  };
+
+  const service = createDialogflowService({
+    projectId: 'demo-project',
+    languageCode: 'en',
+    client,
+  });
+
+  let result = await service.detectIntentDetailed({
+    sessionId: 'session-1',
+    text: 'hello',
+  });
+  assert.equal(result.reply, 'Fallback text');
+  assert.equal(result.isFallback, true);
+  assert.equal(result.intentName, 'Default Fallback Intent');
+
+  queryResult = {
+    fulfillmentText: 'Low confidence reply',
+    intent: { displayName: 'Help', isFallback: false },
+    intentDetectionConfidence: 0.2,
+  };
+  result = await service.detectIntentDetailed({
+    sessionId: 'session-1',
+    text: 'something else',
+  });
+  assert.equal(result.reply, 'Low confidence reply');
+  assert.equal(result.isFallback, true);
+  assert.equal(result.confidence, 0.2);
+
+  queryResult = {
+    fulfillmentText: 'Hello!',
+    intent: { displayName: 'Greeting', isFallback: false },
+    intentDetectionConfidence: 0.98,
+  };
+  result = await service.detectIntentDetailed({
+    sessionId: 'session-1',
+    text: 'hi',
+  });
+  assert.equal(result.reply, 'Hello!');
+  assert.equal(result.isFallback, false);
+  assert.equal(result.intentName, 'Greeting');
+});
