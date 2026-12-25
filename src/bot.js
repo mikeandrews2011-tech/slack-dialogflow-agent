@@ -85,8 +85,9 @@ export function extractSlackMessage(payload) {
 
 /**
  * Send one Slack message to Dialogflow and post the reply back to Slack.
- * A Dialogflow fallback or low-confidence match goes to the AI model when one
- * is configured. A failure gets a short, user-safe reply instead of silence.
+ * A pending email or calendar draft is confirmed or cancelled first, before
+ * Dialogflow. A Dialogflow fallback or low-confidence match goes to the AI
+ * model when one is configured. A failure gets a short, user-safe reply.
  */
 export async function processSlackEvent(
   payload,
@@ -95,6 +96,38 @@ export async function processSlackEvent(
   const message = extractSlackMessage(payload);
   if (!message) {
     return false;
+  }
+
+  // A pending draft needs a clear yes or no before Dialogflow sees the message.
+  if (typeof ai?.handleConfirmation === 'function') {
+    try {
+      const confirmation = await ai.handleConfirmation({
+        conversationKey: message.conversationKey,
+        userId: message.userId,
+        text: message.text,
+      });
+      if (confirmation?.handled) {
+        const confirmationReply = confirmation.reply ?? '';
+        try {
+          await postMessage({
+            channel: message.channel,
+            text: confirmationReply,
+            threadTs: message.threadTs,
+          });
+        } catch (error) {
+          logger.error('Slack reply failed: %s', error?.message ?? error);
+        }
+
+        if (memory) {
+          memory.add(message.conversationKey, 'user', message.text);
+          memory.add(message.conversationKey, 'model', confirmationReply);
+        }
+
+        return true;
+      }
+    } catch (error) {
+      logger.error('Pending action check failed: %s', error?.message ?? error);
+    }
   }
 
   let result;

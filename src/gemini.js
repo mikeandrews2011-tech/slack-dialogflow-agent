@@ -194,6 +194,13 @@ export function createGeminiService({
   return {
     model: modelName,
 
+    handleConfirmation({ conversationKey, userId, text } = {}) {
+      if (typeof toolbox?.handleConfirmation !== 'function') {
+        return null;
+      }
+      return toolbox.handleConfirmation({ conversationKey, userId, text });
+    },
+
     async generateReply({ text, history = [], userId, conversationKey }) {
       const message = typeof text === 'string' ? text.trim() : '';
       if (!message) {
