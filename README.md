@@ -8,6 +8,7 @@ A small Node.js bot that listens for Slack messages and answers with a Google Di
 - The message text goes to Dialogflow ES `detectIntent` first. The fulfillment text goes back to Slack through `chat.postMessage`.
 - When Dialogflow returns the `Default Fallback Intent` or a low-confidence match, the bot asks Gemini when `GEMINI_API_KEY` is set. If the key is missing or the Gemini call fails, the Dialogflow fallback reply is posted as before.
 - Gemini can call a small set of free built-in tools with function calling: web lookup with Google Search grounding, a per-user to-do list in memory, and the current date and time in Chicago (America/Chicago). No new keys or paid APIs are needed.
+- Optional Google account tools for the owner: unread mail, mail search, mail read, a confirmed mail send, today and upcoming calendar events, a confirmed calendar add, Drive file search, and Google Sheets read and append. These use an OAuth refresh token in `GOOGLE_REFRESH_TOKEN` and need no extra paid API.
 - A starter agent is stored in `dialogflow-agent/` and packaged as `dialogflow-agent.zip` for import.
 
 ## Before you start
@@ -24,11 +25,12 @@ You need:
 | Path | Purpose |
 | --- | --- |
 | `src/server.js` | Reads environment variables, builds the app, and starts the HTTP server. |
-| `src/app.js` | Express app with `/healthz` and `/slack/events`. |
+| `src/app.js` | Express app with `/healthz`, `/slack/events`, and the `/oauth2` connect routes. |
 | `src/slack.js` | Slack signature check and `chat.postMessage` client. |
 | `src/dialogflow.js` | Dialogflow ES `detectIntent` wrapper and fallback detection. |
 | `src/gemini.js` | Optional Gemini REST client for fallback answers, function calling, and Google Search grounding. |
-| `src/tools.js` | Tool declarations and runners: web lookup, to-do list, and Chicago time. |
+| `src/google.js` | Google OAuth URL and token exchange helpers, plus the Google REST client for Gmail, Calendar, Drive, and Sheets. |
+| `src/tools.js` | Tool declarations and runners: web lookup, to-do list, Chicago time, and the Google account tools with the yes-before-action draft flow. |
 | `src/bot.js` | Slack event filtering, session IDs, Dialogflow call, Gemini fallback, short thread memory, and Slack reply. |
 | `dialogflow-agent/` | Editable Dialogflow ES agent files. |
 | `dialogflow-agent.zip` | Import package made from `dialogflow-agent/`. |
@@ -160,6 +162,10 @@ Edit `.env` and set these values:
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | Alternative to the line above | The whole JSON key as one line in an environment variable. It takes precedence when set. Use this on hosts that do not accept secret files. |
 | `GEMINI_API_KEY` | No | Free Google AI Studio API key for Gemini fallback answers. Leave empty to use Dialogflow only. |
 | `GEMINI_MODEL` | No | Gemini model name. Default is `gemini-3.8-flash`. |
+| `GOOGLE_CLIENT_ID` | No | OAuth client ID for the optional Google account tools. Leave empty to keep those tools off. |
+| `GOOGLE_CLIENT_SECRET` | No | OAuth client secret for the optional Google account tools. |
+| `GOOGLE_REFRESH_TOKEN` | No | Refresh token from `/oauth2/callback` for one Google account. Stored only in the server environment. |
+| `GOOGLE_REDIRECT_URI` | No | Callback URL for the OAuth client. Default is `https://slack-bot-luu5.onrender.com/oauth2/callback`. |
 
 `.env` and `secrets/` are in `.gitignore`. Keep them out of Git, chat, screenshots, and logs.
 
@@ -182,7 +188,34 @@ The same key turns on the built-in tools. No extra key is needed:
 
 Dialogflow intents still answer first. The Help intent text is stored in Dialogflow and is not changed by the code. When asked in plain words, the model describes these tools.
 
-### 3.3 Install, test, and start
+### 3.3 Optional: connect your Google account
+
+This is a personal bot for one owner. One OAuth refresh token in an environment variable is enough. The tools are free and use the Google APIs directly.
+
+1. In the [Google Cloud console](https://console.cloud.google.com/apis/credentials), create an OAuth client of type **Web application**.
+2. Add `https://slack-bot-luu5.onrender.com/oauth2/callback` as an **Authorized redirect URI**. If you use a different host, set `GOOGLE_REDIRECT_URI` and add that URL instead.
+3. Enable the Gmail API, Google Calendar API, Google Drive API, and Google Sheets API for the project.
+4. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the server environment, then redeploy.
+5. Open `https://slack-bot-luu5.onrender.com/oauth2/start` in a browser. Approve the scopes for the owner account.
+6. The callback page shows the refresh token in a big monospace line. Copy it into `GOOGLE_REFRESH_TOKEN` in Render. The server log also prints `GOOGLE_REFRESH_TOKEN=...` when the callback runs.
+7. Save and redeploy. Open `https://slack-bot-luu5.onrender.com/oauth2/status` to check. It shows if the refresh token is set and if a token refresh works.
+
+If `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, or `GOOGLE_REFRESH_TOKEN` is missing, the bot still starts. Every Google tool then replies with one short line that asks the owner to open `https://slack-bot-luu5.onrender.com/oauth2/start` once. Web lookup, the to-do list, and the time tool still work.
+
+The Google tools are:
+
+- **`mail_unread`**: unread count and the latest 5 messages with sender, subject, and one-line summary.
+- **`mail_search`**: Gmail search words or a Gmail query, up to 5 short results.
+- **`mail_read`**: read one message by its list number or message id. It shows sender, subject, date, and up to about 1500 characters of plain text.
+- **`mail_send`**: drafts a plain-text email and shows to, subject, body, and "say yes to send". It sends only when the next message in the same DM or thread is a clear yes (for example yes, yep, send it, do it, ok). A no, or a new subject, drops the draft.
+- **`cal_today`** and **`cal_upcoming`**: events for today and the next 7 days with title and Chicago time.
+- **`cal_add`**: drafts an event in Chicago time and shows "say yes to add". It adds only after a clear yes in the same DM or thread.
+- **`drive_search`**: finds Drive files by name or words, up to 5, with name, type, modified date, and id.
+- **`sheet_read`** and **`sheet_append`**: read the first rows of a Google Sheet or add one row. The bot asks which spreadsheet the first time, then remembers it in memory for that user until a restart.
+
+The draft flow uses an in-memory pending action per DM or thread. It expires after 10 minutes and is lost on restart.
+
+### 3.4 Install, test, and start
 
 ```bash
 npm install
@@ -260,6 +293,8 @@ Expected results:
 - `something random` gets a Gemini reply when `GEMINI_API_KEY` is set. Without the key, it gets the fallback reply from the `Default Fallback Intent`.
 - `add milk to my list`, `show my list`, and `mark milk done` use the to-do tools and show a short note that the list is in memory.
 - `what's the news on ...` or `what time is it` uses web lookup or the Chicago time tool.
+- With Google connected: `any unread mail`, `search mail for receipt`, `what's on my calendar today`, `read my sheet named Tracker`, and `add a row to Tracker: milk, 2`.
+- `email bob@example.com about lunch tomorrow at noon` shows a draft. Reply `yes` to send it. `add dentist to my calendar tomorrow at 2pm` shows a draft. Reply `yes` to add it.
 - A follow-up in the same DM or thread can use the last few messages as context.
 - A DM reply appears in the DM. A channel mention gets a reply in a thread.
 
@@ -311,6 +346,10 @@ The tests start the real Express app on a local port and use a mocked Dialogflow
 - The Gemini service runs a function-call loop, sends tool results back, adds the memory note, and gives a plain answer when a tool fails.
 - Grounded web lookup sends `google_search`, removes URLs, and names sources in words.
 - The to-do store adds, lists, and completes tasks per Slack user, and the time tool shows Chicago time.
+- The OAuth start URL is correct, the callback exchanges the code and shows the refresh token, and the status route checks the token.
+- The Google client caches the access token, refreshes near expiry, and gives a plain setup line without credentials.
+- Each Google tool sends the correct REST request shape, and a Google API error becomes a plain answer.
+- `mail_send` and `cal_add` do nothing until a clear yes, and a no or a new subject drops the draft.
 
 No real Slack or Google credentials are used by the tests. A live end-to-end run needs the credentials and the imported agent described above.
 
@@ -335,6 +374,11 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 | Gemini replies time out | The call has a 15-second limit. Use a faster model, for example set `GEMINI_MODEL=gemini-3.5-flash-lite`. |
 | A tool does not work or says it failed | Check the server log for a `Tool ... failed` or `Gemini search` message. The bot still gives a short plain reply or the Dialogflow fallback. |
 | To-do tasks are gone after a deploy or restart | The to-do list is kept in memory only. This is expected. Web lookup and time keep working. |
+| A Google tool says Google is not connected | Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, and `GOOGLE_REFRESH_TOKEN`, then redeploy. Open `https://slack-bot-luu5.onrender.com/oauth2/start` once to get the refresh token. |
+| `/oauth2/start` shows `GOOGLE_CLIENT_ID is not set` | Add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on the Render Environment page and redeploy. |
+| The callback shows `redirect_uri_mismatch` or `Google did not return a refresh token` | The redirect URI must match the OAuth client exactly. Remove the old app access at myaccount.google.com/permissions and open `/oauth2/start` again. |
+| `/oauth2/status` says `Token refresh: failed` | The refresh token is wrong or revoked. Open `/oauth2/start` once, copy the new `GOOGLE_REFRESH_TOKEN`, and redeploy. |
+| A Google tool says HTTP 403 | Enable the Gmail, Calendar, Drive, and Sheets APIs for the Google Cloud project, or approve all scopes again at `/oauth2/start`. |
 
 ## Security notes
 
@@ -346,6 +390,8 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 - Keep `.env` and `secrets/` private. Use the smallest Google role, **Dialogflow API Client**, for the runtime service account.
 - The Gemini API key is sent only in the `x-goog-api-key` header to `generativelanguage.googleapis.com`. It is not put in URLs, Slack messages, or logs.
 - Tool results and the to-do list stay in the server process. The to-do list is keyed by Slack user ID and is not shared across users. It is lost on restart.
+- The Google refresh token is stored only in the server environment and sent only to `oauth2.googleapis.com`. Slack replies never include tokens, client secrets, or long URLs. The `/oauth2/start`, `/oauth2/callback`, and `/oauth2/status` routes are for the owner; keep the callback URL private.
+- Pending email and calendar drafts are keyed by DM or channel thread, expire after 10 minutes, and run only after a clear yes.
 
 ## Reference links
 
