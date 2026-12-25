@@ -32,7 +32,7 @@ test('buildGoogleAuthUrl includes the scopes and offline consent flags', () => {
   assert.equal(url.searchParams.get('prompt'), 'consent');
   assert.deepEqual(url.searchParams.get('scope').split(' '), GOOGLE_OAUTH_SCOPES);
   assert.deepEqual(url.searchParams.get('scope').split(' '), [
-    'https://www.googleapis.com/auth/gmail.readonly',
+    'https://www.googleapis.com/auth/gmail.modify',
     'https://www.googleapis.com/auth/gmail.send',
     'https://www.googleapis.com/auth/calendar',
     'https://www.googleapis.com/auth/drive.readonly',
