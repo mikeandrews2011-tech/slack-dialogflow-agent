@@ -316,6 +316,7 @@ test('asks the model when Dialogflow returns the fallback intent', async (t) => 
 
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].text, 'how do I reset my password?');
+  assert.equal(ctx.calls.ai[0].userId, 'U1');
   assert.deepEqual(ctx.calls.ai[0].history, []);
   assert.deepEqual(ctx.calls.postMessage, [
     {
