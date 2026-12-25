@@ -70,7 +70,15 @@ test('generateReply runs the function-call loop and sends tool results back', as
   const firstBody = requests[0].body;
   assert.deepEqual(
     firstBody.tools[0].functionDeclarations.map((item) => item.name),
-    ['web_lookup', 'add_todo', 'list_todos', 'complete_todo', 'get_current_time'],
+    [
+      'web_lookup',
+      'add_todo',
+      'list_todos',
+      'complete_todo',
+      'get_current_time',
+      'web_open',
+      'web_back',
+    ],
   );
   assert.match(firstBody.systemInstruction.parts[0].text, /You can use tools/);
   assert.equal(firstBody.tools[0].google_search, undefined);
