@@ -184,6 +184,12 @@ const YES_REPLIES = new Set([
   'ok send it',
   'okay send it',
   'yes add it',
+  'yes delete it',
+  'delete it',
+  'trash it',
+  'yes trash it',
+  'yes move it to trash',
+  'confirm delete',
 ]);
 
 const NO_REPLIES = new Set([
@@ -200,6 +206,13 @@ const NO_REPLIES = new Set([
   'do not send it',
   'do not add',
   'do not add it',
+  'do not delete',
+  'do not delete it',
+  'do not trash',
+  'do not trash it',
+  'don t delete',
+  'don t delete it',
+  'keep it',
   'don t',
   'don t send',
   'don t send it',
@@ -631,6 +644,29 @@ const GOOGLE_TOOL_DECLARATIONS = [
     },
   },
   {
+    name: 'mail_delete',
+    description:
+      'Draft moving one Gmail message to Trash. It does not delete yet. It returns the sender and subject with "say yes to move it to Trash" so the user can confirm. Pass id from the last mail list or its number, or query words (add latest true for the newest match). If several match and latest is not true, it asks which one.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        id: {
+          type: 'STRING',
+          description: 'Message id from the last list, or its number such as 1.',
+        },
+        query: {
+          type: 'STRING',
+          description:
+            'Gmail search words or query, for example from:alice or invoice.',
+        },
+        latest: {
+          type: 'BOOLEAN',
+          description: 'True to pick only the newest match.',
+        },
+      },
+    },
+  },
+  {
     name: 'cal_today',
     description: "List today's calendar events with title and Chicago time.",
     parameters: { type: 'OBJECT', properties: {} },
@@ -651,8 +687,7 @@ const GOOGLE_TOOL_DECLARATIONS = [
         title: { type: 'STRING', description: 'Event title.' },
         start: {
           type: 'STRING',
-          description:
-            'Start time in Chicago, ISO 8601, for example 2026-12-26T15:00.',
+          description: 'Start time in Chicago, ISO 8601, for example 2026-12-26T15:00.',
         },
         end: {
           type: 'STRING',
@@ -862,6 +897,21 @@ export function createToolbox({
             reply: `Added to calendar: ${pending.summary}.`,
           };
         }
+        if (pending.kind === 'mail_delete') {
+          await ensureGoogle().trashMessage(pending.args.id);
+          for (const [listKey, ids] of lastMailIds) {
+            const next = ids.filter((id) => id !== pending.args.id);
+            if (next.length > 0) {
+              lastMailIds.set(listKey, next);
+            } else {
+              lastMailIds.delete(listKey);
+            }
+          }
+          return {
+            handled: true,
+            reply: `Moved to Trash: "${pending.args.subject}" from ${pending.args.from}. You can restore it from Trash.`,
+          };
+        }
       } catch (error) {
         if (typeof error?.userMessage === 'string') {
           return { handled: true, reply: error.userMessage };
@@ -884,7 +934,9 @@ export function createToolbox({
         reply:
           pending.kind === 'cal_add'
             ? 'Okay, I did not add it.'
-            : 'Okay, I did not send it.',
+            : pending.kind === 'mail_delete'
+              ? 'Okay, I did not delete it.'
+              : 'Okay, I did not send it.',
       };
     }
 
@@ -1061,6 +1113,84 @@ export function createToolbox({
 
         return {
           result: `Draft email:\nTo: ${to}\nSubject: ${subject}\nBody: ${body}\n\nIf this is right, say yes to send.`,
+          direct: true,
+        };
+      }
+
+      case 'mail_delete': {
+        ensureGoogle();
+        const rawId = String(args?.id ?? '').trim();
+
+        const draft = (info) => {
+          if (key) {
+            pendingActions.set(key, {
+              kind: 'mail_delete',
+              args: { id: info.id, from: info.from, subject: info.subject },
+            });
+          }
+          return {
+            result: `Draft delete:\nFrom: ${info.from}\nSubject: ${info.subject}${info.date ? `\nDate: ${info.date}` : ''}\n\nIf this is right, say yes to move it to Trash. You can restore it from Trash.`,
+            direct: true,
+          };
+        };
+
+        if (rawId) {
+          let id = rawId;
+          if (/^[1-9]\d?$/.test(rawId)) {
+            const list = lastMailIds.get(key) ?? [];
+            if (list[Number(rawId) - 1]) {
+              id = list[Number(rawId) - 1];
+            }
+          }
+          return draft(await describeMessage(id));
+        }
+
+        const query = String(args?.query ?? '').trim();
+        const wantLatest =
+          args?.latest === true || String(args?.latest).toLowerCase() === 'true';
+
+        if (query || wantLatest) {
+          const list = await google.listMessages({
+            query: query || 'in:inbox',
+            maxResults: 5,
+          });
+          const ids = (list?.messages ?? [])
+            .map((item) => item?.id)
+            .filter(Boolean);
+          if (ids.length === 0) {
+            return {
+              result: query
+                ? `No mail matches "${collapse(query, 80)}".`
+                : 'No mail in the inbox.',
+              direct: true,
+            };
+          }
+          rememberInMap(lastMailIds, key, ids);
+          if (wantLatest || ids.length === 1) {
+            return draft(await describeMessage(ids[0]));
+          }
+          const lines = await mailListLines(ids);
+          return {
+            result: `I found ${ids.length} emails:\n${lines.join('\n')}\n\nWhich one should I delete? Give me the number.`,
+            direct: true,
+          };
+        }
+
+        // No id or query: use the last mail list from this conversation.
+        const list = lastMailIds.get(key) ?? [];
+        if (list.length === 1) {
+          return draft(await describeMessage(list[0]));
+        }
+        if (list.length > 1) {
+          const lines = await mailListLines(list);
+          return {
+            result: `Which email should I delete? Give me the number from the last list:\n${lines.join('\n')}`,
+            direct: true,
+          };
+        }
+        return {
+          result:
+            'Tell me which email to delete: the sender, the subject, or the number from the last list.',
           direct: true,
         };
       }
