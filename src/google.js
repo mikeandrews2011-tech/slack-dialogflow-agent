@@ -1,5 +1,5 @@
 export const GOOGLE_OAUTH_SCOPES = [
-  'https://www.googleapis.com/auth/gmail.readonly',
+  'https://www.googleapis.com/auth/gmail.modify',
   'https://www.googleapis.com/auth/gmail.send',
   'https://www.googleapis.com/auth/calendar',
   'https://www.googleapis.com/auth/drive.readonly',
@@ -292,6 +292,13 @@ export function createGoogleClient({
       return apiFetch(`${GMAIL_API}/messages/send`, {
         method: 'POST',
         body: { raw: Buffer.from(raw, 'utf8').toString('base64url') },
+      });
+    },
+
+    // Move a message to Trash. It stays recoverable until Trash is emptied.
+    async trashMessage(id) {
+      return apiFetch(`${GMAIL_API}/messages/${encodeURIComponent(id)}/trash`, {
+        method: 'POST',
       });
     },
 
