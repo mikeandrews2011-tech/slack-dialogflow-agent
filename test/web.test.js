@@ -148,6 +148,7 @@ test('URL guard blocks private, loopback, and metadata targets', async () => {
     assert.equal(reply, WEB_BAD_URL_REPLY, url);
   }
 
+  // A redirect to a private address is also refused before it is fetched.
   assert.equal(await browser.back({ key: 'U1:D1' }), 'There is no earlier page in this chat.');
   assert.equal(requests.length, 0);
 });
@@ -370,12 +371,17 @@ test('web history keeps only the last 10 pages per conversation', async () => {
 
 test('the web tools use the conversation history and format pages', async () => {
   const { browser } = makeBrowser({
-    handler: (url) => htmlResponse(LINK_PAGES[url] ?? '<title>Missing</title>'),
+    handler: (url) =>
+      htmlResponse(
+        url === 'https://www.iheart.com/'
+          ? '<html><head><title>iHeartRadio</title></head><body><main><p>Listen to free radio stations.</p></main></body></html>'
+          : LINK_PAGES[url] ?? '<title>Missing</title>',
+      ),
   });
   const toolbox = createToolbox({ browser, logger: silentLogger });
 
   assert.deepEqual(
-    toolbox.declarations.slice(0, 7).map((item) => item.name),
+    toolbox.declarations.slice(0, 8).map((item) => item.name),
     [
       'web_lookup',
       'add_todo',
@@ -384,6 +390,7 @@ test('the web tools use the conversation history and format pages', async () => 
       'get_current_time',
       'web_open',
       'web_back',
+      'iheart_station',
     ],
   );
 
@@ -404,9 +411,14 @@ test('the web tools use the conversation history and format pages', async () => 
   assert.equal(back.direct, true);
   assert.match(back.result, /^Title: Start page/);
 
-  const missing = await toolbox.run('web_open', {}, context);
-  assert.equal(missing.direct, true);
-  assert.match(missing.result, /Tell me which web address/);
+  // No address: open iHeartRadio as the default page.
+  const defaultValue = await toolbox.run('web_open', {}, context);
+  assert.equal(defaultValue.direct, true);
+  assert.match(defaultValue.result, /^Title: iHeartRadio/);
+  assert.equal(
+    browser.history('U1:D1').at(-1).url,
+    'https://www.iheart.com/',
+  );
 
   const otherUser = await toolbox.run(
     'web_back',
@@ -471,6 +483,17 @@ test('web_open is offered to Gemini and returns direct page text', async () => {
       (item) => item.name === 'web_open',
     ),
   );
+});
+
+test('extractPage still reads a page cut off by the size limit', () => {
+  const truncated =
+    '<html><head><title>Big Site</title></head><body><header><a href="/login">Log in</a></header><main><p>Main text of the big page is here.</p><a href="/live/show-1/">Show one</a><div>cut off mid page';
+  const page = extractPage(truncated, 'https://www.iheart.com/');
+  assert.equal(page.title, 'Big Site');
+  assert.equal(page.summary, 'Main text of the big page is here.');
+  assert.deepEqual(page.links, [
+    { text: 'Show one', url: 'https://www.iheart.com/live/show-1/' },
+  ]);
 });
 
 test('extractPage and formatPage handle a page with no links or text', () => {
