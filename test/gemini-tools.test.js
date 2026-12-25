@@ -78,6 +78,7 @@ test('generateReply runs the function-call loop and sends tool results back', as
       'get_current_time',
       'web_open',
       'web_back',
+      'iheart_station',
     ],
   );
   assert.match(firstBody.systemInstruction.parts[0].text, /You can use tools/);
@@ -98,6 +99,7 @@ test('generateReply runs the function-call loop and sends tool results back', as
 
 test('generateReply adds the memory notice after a to-do tool call', async () => {
   const store = createTodoStore();
+  const工具箱 = { placeholder: false };
   const toolbox = createToolbox({ todoStore: store, logger: silentLogger });
   let callCount = 0;
 
