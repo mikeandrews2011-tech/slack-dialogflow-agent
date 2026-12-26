@@ -1,6 +1,7 @@
 import { needsTools } from './groq.js';
 import { HELP_REPLY, isHelpRequest } from './help.js';
 import { NO_HISTORY_REPLY, isRecallQuestion } from './history.js';
+import { extractBareUrl } from './links.js';
 
 export const DIALOGFLOW_ERROR_REPLY =
   'Sorry, I could not get a reply from Dialogflow right now. Please try again later.';
@@ -11,7 +12,7 @@ export const SMART_FALLBACK_REPLY =
 // Requests that need the smart brain and its tools instead of a Dialogflow
 // set answer: email, calendar, Drive, Sheets, web, music, news, memory, lists.
 const SMART_REQUEST_RE =
-  /\b(?:e-?mails?|mails?|gmail|delete|trash|inbox|unread|send|calendars?|events?|drive|sheets?|spreadsheets?|search|open|links?|web|remind|todos?|lists?)\b/i;
+  /\b(?:e-?mails?|mails?|gmail|delete|trash|inbox|unread|send|calendars?|events?|drive|sheets?|spreadsheets?|search|open|links?|web|remind|todos?|lists?|tasks?|contacts?|maps?|directions?|translate|translation|youtube|videos?|transcripts?|spending|notes?|documents?|airport|distance|miles?)\b|\bhow\s+long\b/i;
 
 export function needsSmartAnswer(text) {
   return SMART_REQUEST_RE.test(String(text ?? ''));
@@ -44,6 +45,7 @@ export async function answerMessage({
   skipHelp = false,
   aiFirst = false,
   loadHistory,
+  linkSummaries,
   logger = console,
 }) {
   const inputText = typeof text === 'string' ? text.trim() : '';
@@ -85,9 +87,35 @@ export async function answerMessage({
     return { reply: HELP_REPLY, handled: true, intentName: '', path: 'help' };
   }
 
+  // A pasted link gets a short summary right away. Later questions in the
+  // same conversation get the page text as extra context.
+  const linkKey = `${userId || 'user'}:${memoryKey}`;
+  let linkContext = '';
+  if (linkSummaries) {
+    const pastedUrl = extractBareUrl(inputText);
+    if (pastedUrl) {
+      try {
+        const summary = await linkSummaries.summarize({ key: linkKey, url: pastedUrl });
+        const reply = summary?.ok
+          ? summary.reply
+          : summary?.reply || 'That page did not load. Check the address and try again.';
+        remember(reply);
+        return { reply, handled: true, intentName: '', path: 'link_summary' };
+      } catch (error) {
+        logger.error('Link summary failed: %s', error?.message ?? error);
+      }
+    }
+    try {
+      linkContext = linkSummaries.contextText(linkKey) || '';
+    } catch {
+      linkContext = '';
+    }
+  }
+
   // Plain questions go to Groq first. Tool questions stay on Gemini.
   // An empty reply counts as a failure so the next step can try.
   async function runAiChain(context = '') {
+    const combinedContext = [context, linkContext].filter(Boolean).join('\n\n');
     let answered = false;
     let attempted = false;
     let reply = '';
@@ -98,7 +126,7 @@ export async function answerMessage({
         const value = await backupAi.generateReply({
           text: inputText,
           history: memory?.get(memoryKey) ?? [],
-          ...(context ? { context } : {}),
+          ...(combinedContext ? { context: combinedContext } : {}),
           userId,
           conversationKey: memoryKey,
           ...(Number.isFinite(limits.timeoutMs) && limits.timeoutMs > 0
@@ -120,7 +148,7 @@ export async function answerMessage({
         const value = await ai.generateReply({
           text: inputText,
           history: memory?.get(memoryKey) ?? [],
-          ...(context ? { context } : {}),
+          ...(combinedContext ? { context: combinedContext } : {}),
           userId,
           conversationKey: memoryKey,
           ...limits,
@@ -166,7 +194,7 @@ export async function answerMessage({
   // straight to Groq or Gemini with tools.
   if (skipDialogflow) {
     const aiOutcome = await runAiChain();
-    const reply = aiOutcome.answered ? aiOutcome.reply : SMART_FALLBACK_REPLY;
+    const reply = aiOutcome.answered ? aiOutcome.answered ? aiOutcome.reply : SMART_FALLBACK_REPLY : SMART_FALLBACK_REPLY;
     remember(reply);
     return {
       reply,
