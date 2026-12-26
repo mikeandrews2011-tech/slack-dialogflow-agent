@@ -211,6 +211,24 @@ export function createApp({
         : {}),
       logger,
     });
+  app.locals.preloadCache = preloadCache;
+  // A cold instance has no cached weather until the first warm finishes.
+  // Start that warm at boot so a phone call does not depend on the cron job.
+  if (webhookOptions.warmOnStart === true) {
+    setImmediate(() => {
+      Promise.resolve()
+        .then(() => preloadCache.refreshAll())
+        .then((report) => {
+          const weatherOk = report?.weather?.minneapolis?.ok;
+          logger.log?.(
+            `Startup warm finished: weather ${weatherOk ? 'ok' : 'failed'}.`,
+          );
+        })
+        .catch((error) => {
+          logger.warn?.('Startup warm failed: %s', error?.message ?? error);
+        });
+    });
+  }
 
   const resolvedVoiceToken =
     (typeof voiceToken === 'string' && voiceToken.trim()) ||
