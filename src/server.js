@@ -250,6 +250,7 @@ function main() {
         url: file?.url_private,
       }),
     dialogflowWebhookToken: config.dialogflowWebhookToken,
+    webhookOptions: { warmOnStart: true },
     slackHistory,
     systemCheck: runSystemCheckNow,
   });

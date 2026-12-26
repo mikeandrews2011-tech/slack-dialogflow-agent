@@ -17,6 +17,7 @@ async function startTestServer({
   weatherLookup,
   newsSearch,
   sportsFetch,
+  warmOnStart = false,
 } = {}) {
   const calls = { detectIntentDetailed: [], ai: [], backupAi: [] };
   const dialogflow = {
@@ -40,6 +41,7 @@ async function startTestServer({
       weatherLookup,
       newsSearch,
       sportsFetch,
+      warmOnStart,
     },
     logger: { error() {}, warn() {} },
   });
@@ -52,7 +54,7 @@ async function startTestServer({
       server.close((error) => (error ? reject(error) : resolve()));
     });
 
-  return { calls, baseUrl, close };
+  return { calls, baseUrl, close, app };
 }
 
 function phoneBody(text) {
@@ -167,6 +169,51 @@ test('/warm refreshes caches and /warm/status reports last refresh and age', asy
     status.sports.lastUpdated,
     new Date(50_000_000).toISOString(),
   );
+});
+
+test('service startup prewarms the weather cache for phone calls', async (t) => {
+  let weatherCalls = 0;
+  let newsCalls = 0;
+  let sportsCalls = 0;
+  const ctx = await startTestServer({
+    warmOnStart: true,
+    weatherLookup: async (city) => {
+      weatherCalls += 1;
+      return { temperature: 31, phrase: 'clear', place: city };
+    },
+    newsSearch: async () => {
+      newsCalls += 1;
+      return [{ title: 'Headline', source: '', published: '' }];
+    },
+    sportsFetch: async () => {
+      sportsCalls += 1;
+      return [{ key: 'vikings', team: 'Vikings', summary: 'The Vikings won.' }];
+    },
+  });
+  t.after(ctx.close);
+
+  let status = null;
+  for (let i = 0; i < 40; i += 1) {
+    const response = await fetch(`${ctx.baseUrl}/warm/status`, {
+      headers: { 'x-webhook-token': TOKEN },
+    });
+    status = await response.json();
+    if (status.weather?.fresh) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(status.weather.fresh, true);
+  assert.equal(weatherCalls, 1);
+  assert.equal(newsCalls, 1);
+  assert.equal(sportsCalls, 1);
+
+  const phone = await postPhone(ctx.baseUrl, 'what is the weather in minneapolis');
+  assert.equal(
+    phone.fulfillmentText,
+    'It is 31 degrees and clear in Minneapolis right now.',
+  );
+  assert.equal(weatherCalls, 1, 'the phone call uses the startup-warmed copy');
 });
 
 test('phone sports answers come from the warm cache and go stale after 2 hours', async (t) => {
