@@ -203,6 +203,9 @@ export function createApp({
       ...(typeof webhookOptions.sportsFetch === 'function'
         ? { sportsFetcher: webhookOptions.sportsFetch }
         : {}),
+      ...(typeof webhookOptions.nextGameLookup === 'function'
+        ? { nextGameLookup: webhookOptions.nextGameLookup }
+        : {}),
       ...(typeof webhookOptions.cacheNow === 'function'
         ? { now: webhookOptions.cacheNow }
         : {}),
@@ -858,14 +861,19 @@ export function createApp({
         uploadFile,
         transcribe,
         downloadFile,
-        fastPath: (text) =>
+        // Slack fast path can fetch sports on demand and look up a team's
+        // next game. Phone and the voice page keep cache-only sports reads.
+        fastPath: (text, options = {}) =>
           runPhoneFastPath({
             text,
+            ...options,
             now: webhookNow,
             radioLookup: webhookRadioLookup,
             newsSearch: preloadCache.getNews,
             weatherLookup: preloadCache.getWeather,
             readSports: () => preloadCache.readSports(),
+            sportsFetch: (opts) => preloadCache.getSports(opts),
+            nextGameLookup: (team, opts) => preloadCache.getNextGame(team, opts),
             logger,
           }),
         ...(slackHistory ? { history: slackHistory } : {}),
