@@ -115,18 +115,33 @@ test('Slack chat logs a chat row with kind, source, user, intent, and meta', asy
   assert.equal(row.ok, true);
   assert.equal(typeof row.durationMs, 'number');
   assert.equal(row.meta.channel, 'D1');
+  assert.equal(row.meta.path, 'dialogflow');
 });
 
-test('Slack model failure logs an error row without throwing', async (t) => {
+test('Slack AI first logs path ai, and an AI failure logs the Dialogflow fallback path', async (t) => {
   const ctx = await startTestServer({
+    ai: async () => 'Smart reply.',
+  });
+  t.after(ctx.close);
+  await sendSlack(ctx.baseUrl, 'hello', 'Ev-log-chat-1b');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(ctx.events[0].kind, 'chat');
+  assert.equal(ctx.events[0].answer, 'Smart reply.');
+  assert.equal(ctx.events[0].meta.path, 'ai');
+  assert.equal(ctx.events[0].ok, true);
+
+  const failing = await startTestServer({
     ai: async () => {
       throw new Error('mock model down');
     },
   });
-  t.after(ctx.close);
-  await sendSlack(ctx.baseUrl, 'hello', 'Ev-log-chat-2');
-  await ctx.app.locals.waitForIdle();
-  assert.equal(ctx.events[0].ok, true);
+  t.after(failing.close);
+  await sendSlack(failing.baseUrl, 'hello', 'Ev-log-chat-2');
+  await failing.app.locals.waitForIdle();
+  assert.equal(failing.events[0].kind, 'chat');
+  assert.equal(failing.events[0].ok, true);
+  assert.equal(failing.events[0].answer, 'Agent reply.');
+  assert.equal(failing.events[0].meta.path, 'dialogflow');
 });
 
 test('phone webhook logs a call row and the speak echo logs a webhook row', async (t) => {
@@ -162,6 +177,7 @@ test('phone webhook logs a call row and the speak echo logs a webhook row', asyn
   assert.equal(row.intent, 'Default Fallback Intent');
   assert.equal(row.ok, true);
   assert.equal(typeof row.durationMs, 'number');
+  assert.equal(row.meta.path, 'dialogflow');
 
   const echo = await fetch(`${ctx.baseUrl}/dialogflow-webhook`, {
     method: 'POST',
@@ -183,6 +199,7 @@ test('phone webhook logs a call row and the speak echo logs a webhook row', asyn
   assert.equal(ctx.events[1].kind, 'webhook');
   assert.equal(ctx.events[1].source, 'dialogflow');
   assert.equal(ctx.events[1].answer, 'Hello there.');
+  assert.equal(ctx.events[1].meta.path, 'speak_echo');
 });
 
 test('voice page answer logs a voice_web row', async (t) => {
@@ -208,6 +225,20 @@ test('voice page answer logs a voice_web row', async (t) => {
   assert.equal(row.answer, 'Voice answer.');
   assert.equal(row.ok, true);
   assert.equal(typeof row.durationMs, 'number');
+  assert.equal(row.meta.path, 'ai');
+
+  const fast = await fetch(`${ctx.baseUrl}/voice/answer`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-voice-token': VOICE_TOKEN,
+    },
+    body: JSON.stringify({ sessionId: 'log-session-1', text: 'time check' }),
+  });
+  assert.equal(fast.status, 200);
+  assert.equal(ctx.events.length, 2);
+  assert.equal(ctx.events[1].kind, 'voice_web');
+  assert.equal(ctx.events[1].meta.path, 'fast_path');
 });
 
 test('Slack voice clip reply logs a voice_clip row', async () => {
@@ -248,6 +279,9 @@ test('Slack voice clip reply logs a voice_clip row', async () => {
   await processSlackEvent(dm('what is the time?', 'Ev-vc-1'), shared);
   await processSlackEvent(dm('say that out loud', 'Ev-vc-2'), shared);
 
+  const chat = events.find((event) => event.kind === 'chat');
+  assert.ok(chat);
+  assert.equal(chat.meta.path, 'ai');
   const clip = events.find((event) => event.kind === 'voice_clip');
   assert.ok(clip);
   assert.equal(clip.source, 'slack');

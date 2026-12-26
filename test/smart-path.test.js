@@ -10,8 +10,9 @@ const SIGNING_SECRET = 'test-signing-secret';
 const AGENT_REPLY = 'Hello from the mocked Dialogflow agent.';
 const silentLogger = { error() {}, warn() {} };
 
-async function startTestServer({ ai } = {}) {
-  const calls = { detectIntentDetailed: [], ai: [], postMessage: [] };
+async function startTestServer({ ai, backupAi, webhookOptions } = {}) {
+  const calls = { detectIntentDetailed: [], ai: [], backupAi: [], postMessage: [] };
+  const events = [];
   const dialogflow = {
     async detectIntent() {
       return AGENT_REPLY;
@@ -32,6 +33,16 @@ async function startTestServer({ ai } = {}) {
           },
         }
       : undefined,
+    backupAi: backupAi
+      ? {
+          async generateReply(input) {
+            calls.backupAi.push(input);
+            return backupAi(input);
+          },
+        }
+      : undefined,
+    webhookOptions,
+    eventLogger: { logEvent: (event) => events.push(event) },
     postMessage: async (message) => {
       calls.postMessage.push(message);
     },
@@ -45,7 +56,7 @@ async function startTestServer({ ai } = {}) {
     new Promise((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
     });
-  return { app, calls, baseUrl, close };
+  return { app, calls, events, baseUrl, close };
 }
 
 async function sendSlack(baseUrl, text) {
@@ -122,19 +133,95 @@ test('Slack email requests skip Dialogflow set answers and reach the smart brain
   ]);
 });
 
-test('Slack normal small talk still uses Dialogflow', async (t) => {
+test('Slack normal messages go to the smart model first', async (t) => {
   const ctx = await startTestServer({
-    ai: async () => 'Smart answer should not be used.',
+    ai: async ({ text }) => `Smart answer to: ${text}`,
   });
   t.after(ctx.close);
 
   await sendSlack(ctx.baseUrl, 'hello');
   await ctx.app.locals.waitForIdle();
 
-  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
-  assert.equal(ctx.calls.detectIntentDetailed[0].text, 'hello');
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai[0].text, 'hello');
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.deepEqual(ctx.calls.postMessage, [
+    { channel: 'D1', text: 'Smart answer to: hello', threadTs: undefined },
+  ]);
+  assert.equal(ctx.events[0].meta.path, 'ai');
+});
+
+test('Slack uses Groq before Gemini, and Dialogflow is the fallback when the AI fails', async (t) => {
+  const ctx = await startTestServer({
+    backupAi: async ({ text }) => `Groq answer to: ${text}`,
+    ai: async () => 'Gemini should not answer this.',
+  });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'what is the capital of France?');
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.backupAi.length, 1);
   assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    'Groq answer to: what is the capital of France?',
+  );
+  assert.equal(ctx.events[0].meta.path, 'ai');
+
+  const failing = await startTestServer({
+    ai: async () => {
+      throw new Error('mock AI outage');
+    },
+  });
+  t.after(failing.close);
+
+  await sendSlack(failing.baseUrl, 'how do I reset my password?');
+  await failing.app.locals.waitForIdle();
+
+  assert.equal(failing.calls.ai.length, 1);
+  assert.equal(failing.calls.detectIntentDetailed.length, 1);
+  assert.equal(failing.calls.detectIntentDetailed[0].text, 'how do I reset my password?');
+  assert.deepEqual(failing.calls.postMessage, [
+    { channel: 'D1', text: AGENT_REPLY, threadTs: undefined },
+  ]);
+  assert.equal(failing.events[0].meta.path, 'dialogflow');
+  assert.equal(failing.events[0].answer, AGENT_REPLY);
+});
+
+test('an empty AI reply falls back to Dialogflow', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => '   ',
+  });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'tell me something');
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.deepEqual(ctx.calls.postMessage, [
     { channel: 'D1', text: AGENT_REPLY, threadTs: undefined },
   ]);
+  assert.equal(ctx.events[0].meta.path, 'dialogflow');
+});
+
+test('Slack fast paths still win over the AI and Dialogflow', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => 'AI answer should not be used.',
+    backupAi: async () => 'Groq answer should not be used.',
+    webhookOptions: { now: () => new Date('2026-12-26T20:05:00Z') },
+  });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'what time is it?');
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.backupAi.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.match(ctx.calls.postMessage[0].text, /2:05 PM/);
+  assert.match(ctx.calls.postMessage[0].text, /Minneapolis/);
+  assert.equal(ctx.events[0].meta.path, 'fast_path');
 });
