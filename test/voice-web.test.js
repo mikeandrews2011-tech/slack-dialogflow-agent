@@ -135,7 +135,11 @@ test('/voice serves the public voice chat page with the main controls', async (t
   assert.match(html, /<title>Talk to Mike's App<\/title>/);
   assert.match(html, /Start talking/);
   assert.match(html, /Stop and send/);
-  assert.match(html, />Stop</);
+  assert.match(html, /id="micBtn"/);
+  assert.match(html, /Tap the mic to start/);
+  assert.match(html, /prefers-color-scheme: dark/);
+  assert.match(html, /#4a154b/i);
+  assert.match(html, /#ecb22e/i);
   assert.match(html, /Listening\.\.\./);
   assert.match(html, /Thinking\.\.\./);
   assert.match(html, /Speaking\.\.\./);
