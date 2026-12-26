@@ -8,7 +8,7 @@ export const WEBHOOK_TIMEOUT_REPLY =
   'Sorry, I could not look that up in time. Please try again.';
 export const WEBHOOK_EMPTY_INPUT_REPLY =
   'I did not catch that. Please say it again.';
-export const WEBHOOK_DEADLINE_MS = 3500;
+export const WEBHOOK_DEADLINE_MS = 4500;
 
 const MAX_SPOKEN_CHARS = 400;
 const MAX_SPOKEN_SENTENCES = 3;

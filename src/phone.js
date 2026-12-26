@@ -7,11 +7,18 @@ import {
 } from './radio.js';
 import { searchNewsItems } from './search.js';
 import { CHICAGO_TIME_ZONE } from './tools.js';
+import {
+  DEFAULT_WEATHER_CITY,
+  formatWeatherReply,
+  lookupPhoneWeather,
+  PHONE_WEATHER_FAILED_REPLY,
+  PHONE_WEATHER_TIMEOUT_MS,
+} from './weather.js';
 
 // Phone webhooks must answer before Dialogflow's short timeout.
 export const PHONE_RADIO_TIMEOUT_MS = 1200;
 export const PHONE_NEWS_TIMEOUT_MS = 1500;
-export const PHONE_GEMINI_TIMEOUT_MS = 3000;
+export const PHONE_GEMINI_TIMEOUT_MS = 4000;
 export const PHONE_GEMINI_TOOL_ROUNDS = 2;
 
 export const PHONE_NEWS_FAILED_REPLY =
@@ -50,8 +57,55 @@ function isTimeQuestion(text) {
       text,
     ) ||
     /^what time is it(?: right now| now)?$/.test(text) ||
-    /^(?:tell|give) me (?:the )?(?:current )?time$/.test(text)
+    /^(?:tell|give) me (?:the )?(?:current )?time$/.test(text) ||
+    /^time check$/.test(text)
   );
+}
+
+const MORNING_PHRASES = new Set(['is it morning', 'is it morning now']);
+
+function isMorningQuestion(text) {
+  return MORNING_PHRASES.has(text);
+}
+
+function formatMorningReply(now, timeZone = CHICAGO_TIME_ZONE) {
+  const hour = Number(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hour: 'numeric',
+      hourCycle: 'h23',
+    }).format(now),
+  );
+  return hour < 12
+    ? 'Yes, it is morning in Chicago.'
+    : 'No, it is not morning in Chicago.';
+}
+
+const WEATHER_QUESTION_PATTERNS = [
+  /^(?:how is|how's|what is|what's|can you tell me) (?:the )?weather(?: like)?(?: today| right now)?(?: in (.+))?$/,
+  /^weather(?: today)?(?: in (.+))?$/,
+  /^is it (?:snowing|raining)(?: in (.+))?$/,
+];
+
+/**
+ * Find a phone weather question and the city after "in", if any.
+ */
+export function parseWeatherQuestion(text) {
+  const value = normalizeText(text);
+  if (!value) {
+    return { matched: false, city: '' };
+  }
+  for (const pattern of WEATHER_QUESTION_PATTERNS) {
+    const match = pattern.exec(value);
+    if (match) {
+      const city = String(match[1] ?? '')
+        .replace(/\b(?:right now|now|today|please)\b/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return { matched: true, city: city || DEFAULT_WEATHER_CITY };
+    }
+  }
+  return { matched: false, city: '' };
 }
 
 function isDateQuestion(text) {
@@ -164,6 +218,7 @@ export async function runPhoneFastPath({
   now = () => new Date(),
   radioLookup = lookupIheartStations,
   newsSearch = searchNewsItems,
+  weatherLookup = lookupPhoneWeather,
   logger = console,
 } = {}) {
   const raw = String(text ?? '').trim();
@@ -177,6 +232,25 @@ export async function runPhoneFastPath({
   }
   if (isDateQuestion(normalized)) {
     return { handled: true, reply: formatDateReply(now()) };
+  }
+  if (isMorningQuestion(normalized)) {
+    return { handled: true, reply: formatMorningReply(now()) };
+  }
+
+  const weather = parseWeatherQuestion(normalized);
+  if (weather.matched) {
+    try {
+      const current = await weatherLookup(weather.city, {
+        timeoutMs: PHONE_WEATHER_TIMEOUT_MS,
+      });
+      return { handled: true, reply: formatWeatherReply(current) };
+    } catch (error) {
+      logger?.error?.(
+        'Phone weather lookup failed: %s',
+        error?.message ?? error,
+      );
+      return { handled: true, reply: PHONE_WEATHER_FAILED_REPLY };
+    }
   }
 
   if (isMusicRequest(raw)) {
