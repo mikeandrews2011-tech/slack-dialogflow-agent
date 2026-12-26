@@ -19,7 +19,7 @@ function scoreboardEvent({
   date = '2026-12-20T18:00:00Z',
   state = 'post',
   completed = state === 'post',
-  home = { abbreviation: 'CHI', displayName: 'Chicago Bears', score: '24' },
+  home = { abbreviation: 'min', displayName: 'Minnesota Vikings', score: '24' },
   away = { abbreviation: 'GB', displayName: 'Green Bay Packers', score: '17' },
 } = {}) {
   return {
@@ -37,7 +37,7 @@ function scoreboardEvent({
   };
 }
 
-const bears = { key: 'bears', name: 'Bears', league: 'nfl', abbreviation: 'CHI' };
+const vikings = { key: 'vikings', name: 'Vikings', league: 'nfl', abbreviation: 'min' };
 
 test('weather cache uses a copy under 15 minutes and refetches after that', async () => {
   let now = 1_000_000;
@@ -46,27 +46,27 @@ test('weather cache uses a copy under 15 minutes and refetches after that', asyn
     now: () => now,
     weatherLookup: async (city) => {
       calls.push(city);
-      return { temperature: 34, phrase: 'cloudy', place: 'Chicago' };
+      return { temperature: 34, phrase: 'cloudy', place: 'Minneapolis' };
     },
   });
 
-  const first = await cache.getWeather('Chicago', { timeoutMs: 1500 });
+  const first = await cache.getWeather('Minneapolis', { timeoutMs: 1500 });
   assert.equal(first.temperature, 34);
   assert.equal(calls.length, 1);
 
   now += 60_000;
-  const second = await cache.getWeather('chicago', { timeoutMs: 1500 });
+  const second = await cache.getWeather('minneapolis', { timeoutMs: 1500 });
   assert.equal(second.phrase, 'cloudy');
   assert.equal(calls.length, 1, 'under 15 minutes uses the cached copy');
 
   now += WEATHER_CACHE_TTL_MS;
-  await cache.getWeather('Chicago');
+  await cache.getWeather('Minneapolis');
   assert.equal(calls.length, 2, 'after 15 minutes fetches again');
 
   const status = cache.status();
   assert.equal(status.weather.fresh, true);
   assert.equal(status.weather.ageSeconds, 0);
-  assert.ok(status.weather.cities.chicago.lastUpdated);
+  assert.ok(status.weather.cities.minneapolis.lastUpdated);
 });
 
 test('news cache serves a copy under 60 minutes and refetches after that', async () => {
@@ -98,68 +98,74 @@ test('news cache serves a copy under 60 minutes and refetches after that', async
 
 test('sports summaries cover final scores, live games, next games, and empty data', () => {
   const win = summarizeTeam(
-    bears,
+    vikings,
     [scoreboardEvent({ state: 'post', completed: true })],
   );
   assert.equal(
     win,
-    'The Bears last played the Green Bay Packers and won 24 to 17.',
+    'The Vikings last played the Green Bay Packers and won 24 to 17.',
   );
 
-  const loss = summarizeTeam(bears, [
+  const loss = summarizeTeam(vikings, [
     scoreboardEvent({
       state: 'post',
       completed: true,
-      home: { abbreviation: 'CHI', displayName: 'Chicago Bears', score: '10' },
+      home: { abbreviation: 'min', displayName: 'Minnesota Vikings', score: '10' },
       away: { abbreviation: 'GB', displayName: 'Green Bay Packers', score: '31' },
     }),
   ]);
   assert.equal(
     loss,
-    'The Bears last played the Green Bay Packers and lost 10 to 31.',
+    'The Vikings last played the Green Bay Packers and lost 10 to 31.',
   );
 
-  const live = summarizeTeam(bears, [
+  const live = summarizeTeam(vikings, [
     scoreboardEvent({
       state: 'in',
       completed: false,
-      home: { abbreviation: 'CHI', displayName: 'Chicago Bears', score: '14' },
+      home: { abbreviation: 'min', displayName: 'Minnesota Vikings', score: '14' },
       away: { abbreviation: 'GB', displayName: 'Green Bay Packers', score: '7' },
     }),
   ]);
   assert.equal(
     live,
-    'The Bears are playing the Green Bay Packers and lead 14 to 7.',
+    'The Vikings are playing the Green Bay Packers and lead 14 to 7.',
   );
 
-  const next = summarizeTeam(bears, [
+  const next = summarizeTeam(vikings, [
     scoreboardEvent({
       state: 'pre',
       completed: false,
       date: '2026-12-27T18:00:00Z',
-      home: { abbreviation: 'CHI', displayName: 'Chicago Bears' },
+      home: { abbreviation: 'min', displayName: 'Minnesota Vikings' },
       away: { abbreviation: 'GB', displayName: 'Green Bay Packers' },
     }),
   ]);
-  assert.match(next, /^The Bears next play the Green Bay Packers on /);
+  assert.match(next, /^The Vikings next play the Green Bay Packers on /);
   assert.match(next, /at /);
 
-  const latestFinalWins = summarizeTeam(bears, [
+  const latestFinalWins = summarizeTeam(vikings, [
     scoreboardEvent({
       state: 'post',
       completed: true,
       date: '2026-12-01T18:00:00Z',
-      home: { abbreviation: 'CHI', displayName: 'Chicago Bears', score: '3' },
+      home: { abbreviation: 'min', displayName: 'Minnesota Vikings', score: '3' },
       away: { abbreviation: 'GB', displayName: 'Green Bay Packers', score: '99' },
     }),
     scoreboardEvent({ state: 'post', completed: true, date: '2026-12-20T18:00:00Z' }),
   ]);
   assert.match(latestFinalWins, /and won 24 to 17/);
 
-  assert.equal(summarizeTeam(bears, []), 'The Bears have no recent games.');
+  assert.equal(summarizeTeam(vikings, []), 'The Vikings have no recent games.');
+
+  const united = summarizeTeam(
+    { key: 'minnesota-united', name: 'Minnesota United', league: 'mls', abbreviation: 'min' },
+    [],
+  );
+  assert.equal(united, 'Minnesota United have no recent games.');
 });
 
-test('fetchSportsSummaries reads ESPN scoreboards for all Chicago teams', async () => {
+test('fetchSportsSummaries reads ESPN scoreboards for all Minnesota teams', async () => {
   const requests = [];
   const fetchImpl = async (url) => {
     requests.push(url);
@@ -173,17 +179,19 @@ test('fetchSportsSummaries reads ESPN scoreboards for all Chicago teams', async 
   };
 
   const items = await fetchSportsSummaries({ fetchImpl });
-  assert.equal(items.length, 5);
+  assert.equal(items.length, 6);
   assert.deepEqual(
     items.map((item) => item.key),
-    ['bears', 'bulls', 'cubs', 'white-sox', 'blackhawks'],
+    ['vikings', 'timberwolves', 'twins', 'wild', 'lynx', 'minnesota-united'],
   );
   assert.equal(
     items[0].summary,
-    'The Bears last played the Green Bay Packers and won 24 to 17.',
+    'The Vikings last played the Green Bay Packers and won 24 to 17.',
   );
-  assert.equal(items[1].summary, 'The Bulls have no recent games.');
-  assert.equal(requests.length, 4);
+  assert.equal(items[1].summary, 'The Timberwolves have no recent games.');
+  assert.equal(requests.length, 6);
+  assert.ok(requests.includes(ESPN_SCOREBOARD_URLS.wnba));
+  assert.ok(requests.includes(ESPN_SCOREBOARD_URLS.mls));
 
   await assert.rejects(
     fetchSportsSummaries({
@@ -193,7 +201,7 @@ test('fetchSportsSummaries reads ESPN scoreboards for all Chicago teams', async 
   );
 });
 
-test('warm refresh updates Chicago plus seen cities, news, and sports', async () => {
+test('warm refresh updates Minneapolis plus seen cities, news, and sports', async () => {
   let now = 10_000_000;
   const weatherCalls = [];
   const newsCalls = [];
@@ -210,7 +218,7 @@ test('warm refresh updates Chicago plus seen cities, news, and sports', async ()
     },
     sportsFetcher: async () => {
       sportsCalls.push('sports');
-      return [{ key: 'bears', team: 'Bears', summary: 'The Bears won.' }];
+      return [{ key: 'vikings', team: 'Vikings', summary: 'The Vikings won.' }];
     },
   });
 
@@ -220,9 +228,9 @@ test('warm refresh updates Chicago plus seen cities, news, and sports', async ()
 
   const report = await cache.refreshAll();
   assert.ok(report.refreshedAt);
-  assert.ok(report.weather.chicago.ok);
+  assert.ok(report.weather.minneapolis.ok);
   assert.ok(report.weather.austin.ok);
-  assert.deepEqual(weatherCalls, ['Chicago', 'Austin']);
+  assert.deepEqual(weatherCalls, ['Minneapolis', 'Austin']);
   assert.equal(report.news.ok, true);
   assert.equal(report.news.items, 1);
   assert.equal(newsCalls[0], 'current news');
@@ -250,12 +258,12 @@ test('warm failures keep the last good cache and readSports goes stale after 2 h
     if (failSports) {
       throw new Error('mock ESPN outage');
     }
-    return [{ key: 'bears', team: 'Bears', summary: 'The Bears won.' }];
+    return [{ key: 'vikings', team: 'Vikings', summary: 'The Vikings won.' }];
   };
   const logger = { error() {} };
   const cache = createPreloadCache({
     now: () => now,
-    weatherLookup: async () => ({ temperature: 34, phrase: 'cloudy', place: 'Chicago' }),
+    weatherLookup: async () => ({ temperature: 34, phrase: 'cloudy', place: 'Minneapolis' }),
     newsSearch: async () => [{ title: 'Headline', source: '', published: '' }],
     sportsFetcher,
     logger,
@@ -263,7 +271,7 @@ test('warm failures keep the last good cache and readSports goes stale after 2 h
 
   await cache.refreshAll();
   assert.equal(cache.readSports().fresh, true);
-  assert.equal(cache.readSports().items[0].key, 'bears');
+  assert.equal(cache.readSports().items[0].key, 'vikings');
 
   now += 30 * 60 * 1000;
   failSports = true;
