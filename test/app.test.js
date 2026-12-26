@@ -31,6 +31,7 @@ async function startTestServer({
   detectIntent,
   detectIntentDetailed,
   ai,
+  backupAi,
   handleConfirmation,
   postMessage,
   speech,
@@ -40,6 +41,7 @@ async function startTestServer({
     detectIntent: [],
     detectIntentDetailed: [],
     ai: [],
+    backupAi: [],
     handleConfirmation: [],
     postMessage: [],
     uploadFile: [],
@@ -74,10 +76,21 @@ async function startTestServer({
     }
   }
 
+  let backupAiService;
+  if (backupAi) {
+    backupAiService = {
+      async generateReply(input) {
+        calls.backupAi.push(input);
+        return backupAi(input);
+      },
+    };
+  }
+
   const app = createApp({
     signingSecret: SIGNING_SECRET,
     dialogflow,
     ai: aiService,
+    backupAi: backupAiService,
     postMessage: async (message) => {
       calls.postMessage.push(message);
       if (postMessage) {
@@ -519,6 +532,99 @@ test('say that out loud uploads a voice clip in the same DM after a reply', asyn
   );
   assert.equal(ctx.calls.postMessage.length, 1);
   assert.equal(ctx.calls.postMessage[0].text, MODEL_REPLY);
+});
+
+test('plain fallback questions use Groq first and skip Gemini', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: FALLBACK_REPLY,
+      isFallback: true,
+    }),
+    ai: async () => 'Gemini answer.',
+    backupAi: async ({ text }) => `Groq answer to: ${text}`,
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-groq-1', text: 'what is the capital of France?' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.backupAi.length, 1);
+  assert.equal(ctx.calls.backupAi[0].text, 'what is the capital of France?');
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.deepEqual(ctx.calls.postMessage, [
+    {
+      channel: 'D1',
+      text: 'Groq answer to: what is the capital of France?',
+      threadTs: undefined,
+    },
+  ]);
+});
+
+test('Groq failures fall back to Gemini', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: FALLBACK_REPLY,
+      isFallback: true,
+    }),
+    ai: async () => MODEL_REPLY,
+    backupAi: async () => {
+      throw new Error('mock Groq outage');
+    },
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-groq-fail-1', text: 'explain gravity in simple words' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.backupAi.length, 1);
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai[0].text, 'explain gravity in simple words');
+  assert.deepEqual(ctx.calls.postMessage, [
+    { channel: 'D1', text: MODEL_REPLY, threadTs: undefined },
+  ]);
+});
+
+test('tool and Gmail fallback questions go straight to Gemini even with Groq', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: FALLBACK_REPLY,
+      isFallback: true,
+    }),
+    ai: async () => MODEL_REPLY,
+    backupAi: async () => 'Groq should not answer this.',
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-tool-1', text: 'search the web for current news' }),
+  );
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-tool-2', text: 'check my email' }),
+  );
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-tool-3', text: "what's on my calendar?" }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.backupAi.length, 0);
+  assert.equal(ctx.calls.ai.length, 3);
+  assert.deepEqual(
+    ctx.calls.ai.map((call) => call.text),
+    [
+      'search the web for current news',
+      'check my email',
+      "what's on my calendar?",
+    ],
+  );
 });
 
 test('help and commands questions get the real command list before Dialogflow', async (t) => {
