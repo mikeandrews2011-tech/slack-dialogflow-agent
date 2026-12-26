@@ -38,6 +38,7 @@ async function startTestServer({
   webhookOptions,
 } = {}) {
   const calls = { detectIntentDetailed: [], ai: [], backupAi: [], postMessage: [] };
+  const events = [];
   const dialogflow = {
     async detectIntent() {
       throw new Error('detectIntent should not be used when detailed exists');
@@ -80,6 +81,7 @@ async function startTestServer({
     },
     dialogflowWebhookToken: webhookToken,
     webhookOptions,
+    eventLogger: { logEvent: (event) => events.push(event) },
     logger: logger ?? { error() {}, warn() {} },
   });
 
@@ -91,7 +93,7 @@ async function startTestServer({
       server.close((error) => (error ? reject(error) : resolve()));
     });
 
-  return { calls, baseUrl, close };
+  return { calls, events, baseUrl, close };
 }
 
 function webhookBody({
@@ -679,6 +681,46 @@ test('phone webhook returns a short 200 reply when the brain passes the deadline
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].timeoutMs, PHONE_GEMINI_TIMEOUT_MS);
   assert.equal(ctx.calls.ai[0].maxToolRounds, PHONE_GEMINI_TOOL_ROUNDS);
+});
+
+test('phone order is unchanged: Dialogflow first, then the AI on a fallback intent', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => 'AI phone answer.',
+  });
+  t.after(ctx.close);
+
+  // Fallback intent: Dialogflow gave no set answer, so the AI answers.
+  const response = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'what is the capital of France?',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { fulfillmentText: 'AI phone answer.' });
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.events.at(-1).kind, 'call');
+  assert.equal(ctx.events.at(-1).meta.path, 'ai');
+
+  // Set answer: Dialogflow wins and the AI is not called.
+  const setAnswer = await startTestServer({
+    ai: async () => 'AI should not answer.',
+  });
+  t.after(setAnswer.close);
+  const second = await postWebhook(
+    setAnswer.baseUrl,
+    webhookBody({
+      text: 'what time do you open?',
+      source: TELEPHONY_SOURCE,
+      intent: 'Hours',
+      fulfillmentText: 'Set answer.',
+    }),
+  );
+  assert.equal(second.status, 200);
+  assert.deepEqual(await second.json(), { fulfillmentText: 'Set answer.' });
+  assert.equal(setAnswer.calls.ai.length, 0);
+  assert.equal(setAnswer.events.at(-1).meta.path, 'dialogflow');
 });
 
 test('cleanSpokenText removes links and keeps short sentences', () => {
