@@ -595,7 +595,7 @@ const TOOL_DECLARATIONS = [
   {
     name: 'get_current_time',
     description:
-      'Get the current date and time in America/Chicago (Chicago time).',
+      'Get the current date and time in America/Chicago (Minneapolis time).',
     parameters: { type: 'OBJECT', properties: {} },
   },
   {
@@ -718,31 +718,32 @@ const GOOGLE_TOOL_DECLARATIONS = [
   },
   {
     name: 'cal_today',
-    description: "List today's calendar events with title and Chicago time.",
+    description: "List today's calendar events with title and Minneapolis time.",
     parameters: { type: 'OBJECT', properties: {} },
   },
   {
     name: 'cal_upcoming',
     description:
-      'List calendar events for the next 7 days with title and Chicago time.',
+      'List calendar events for the next 7 days with title and Minneapolis time.',
     parameters: { type: 'OBJECT', properties: {} },
   },
   {
     name: 'cal_add',
     description:
-      'Draft a calendar event. It does not add. It returns the exact draft with "say yes to add" so the user can confirm. Use Chicago local time like 2026-12-26T15:00.',
+      'Draft a calendar event. It does not add. It returns the exact draft with "say yes to add" so the user can confirm. Use Minneapolis local time like 2026-12-26T15:00.',
     parameters: {
       type: 'OBJECT',
       properties: {
         title: { type: 'STRING', description: 'Event title.' },
         start: {
           type: 'STRING',
-          description: 'Start time in Chicago, ISO 8601, for example 2026-12-26T15:00.',
+          description:
+            'Start time in Minneapolis, ISO 8601, for example 2026-12-26T15:00.',
         },
         end: {
           type: 'STRING',
           description:
-            'End time in Chicago, ISO 8601. Optional when duration_minutes is given.',
+            'End time in Minneapolis, ISO 8601. Optional when duration_minutes is given.',
         },
         duration_minutes: {
           type: 'NUMBER',
@@ -1017,7 +1018,7 @@ export function createToolbox({
       case 'get_current_time': {
         const formatted = formatChicagoTime(now(), timeZone);
         return {
-          result: `The current date and time in Chicago is ${formatted}.`,
+          result: `The current date and time in Minneapolis is ${formatted}.`,
         };
       }
 
@@ -1301,7 +1302,7 @@ export function createToolbox({
           return { result: 'No events today.' };
         }
         return {
-          result: `Today in Chicago:\n${events
+          result: `Today in Minneapolis:\n${events
             .slice(0, 15)
             .map((event) => `- ${formatCalendarEvent(event)}`)
             .join('\n')}`,
@@ -1322,7 +1323,7 @@ export function createToolbox({
           return { result: 'No events in the next 7 days.' };
         }
         return {
-          result: `Next 7 days in Chicago:\n${events
+          result: `Next 7 days in Minneapolis:\n${events
             .slice(0, 15)
             .map((event) => `- ${formatCalendarEvent(event)}`)
             .join('\n')}`,
@@ -1336,7 +1337,7 @@ export function createToolbox({
         if (!title || !start) {
           return {
             result:
-              'I need a title and a start time in Chicago time to draft the event.',
+              'I need a title and a start time in Minneapolis time to draft the event.',
             direct: true,
           };
         }
