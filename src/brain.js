@@ -1,5 +1,6 @@
 import { needsTools } from './groq.js';
 import { HELP_REPLY, isHelpRequest } from './help.js';
+import { NO_HISTORY_REPLY, isRecallQuestion } from './history.js';
 
 export const DIALOGFLOW_ERROR_REPLY =
   'Sorry, I could not get a reply from Dialogflow right now. Please try again later.';
@@ -42,6 +43,7 @@ export async function answerMessage({
   skipDialogflow = false,
   skipHelp = false,
   aiFirst = false,
+  loadHistory,
   logger = console,
 }) {
   const inputText = typeof text === 'string' ? text.trim() : '';
@@ -85,7 +87,7 @@ export async function answerMessage({
 
   // Plain questions go to Groq first. Tool questions stay on Gemini.
   // An empty reply counts as a failure so the next step can try.
-  async function runAiChain() {
+  async function runAiChain(context = '') {
     let answered = false;
     let attempted = false;
     let reply = '';
@@ -96,6 +98,7 @@ export async function answerMessage({
         const value = await backupAi.generateReply({
           text: inputText,
           history: memory?.get(memoryKey) ?? [],
+          ...(context ? { context } : {}),
           userId,
           conversationKey: memoryKey,
           ...(Number.isFinite(limits.timeoutMs) && limits.timeoutMs > 0
@@ -117,6 +120,7 @@ export async function answerMessage({
         const value = await ai.generateReply({
           text: inputText,
           history: memory?.get(memoryKey) ?? [],
+          ...(context ? { context } : {}),
           userId,
           conversationKey: memoryKey,
           ...limits,
@@ -171,13 +175,43 @@ export async function answerMessage({
       modelFailed: !aiOutcome.answered && aiOutcome.attempted,
       intentName: '',
       path: aiOutcome.answered ? 'ai' : 'fallback',
+      memoryUsed: false,
+      memoryRows: 0,
     };
   }
 
   // Slack: the smart model answers first. Dialogflow set answers are the
   // fallback when the AI fails, times out, or returns nothing.
   if (aiFirst) {
-    const aiOutcome = await runAiChain();
+    // BigQuery memory: recent DM chat rows for this user as background. A
+    // slow or failed query returns no context and never blocks the reply.
+    let history = null;
+    if (typeof loadHistory === 'function') {
+      try {
+        history = await loadHistory();
+      } catch (error) {
+        logger.error('History load failed: %s', error?.message ?? error);
+      }
+    }
+    const historyRows = Array.isArray(history?.rows) ? history.rows.length : 0;
+    const context = typeof history?.context === 'string' ? history.context : '';
+
+    // A recall question with no saved rows gets an honest plain answer.
+    if (history?.ok && historyRows === 0 && isRecallQuestion(inputText)) {
+      remember(NO_HISTORY_REPLY);
+      return {
+        reply: NO_HISTORY_REPLY,
+        handled: false,
+        dialogflowFailed: false,
+        modelFailed: false,
+        intentName: '',
+        path: 'memory',
+        memoryUsed: false,
+        memoryRows: 0,
+      };
+    }
+
+    const aiOutcome = await runAiChain(context);
     if (aiOutcome.answered) {
       remember(aiOutcome.reply);
       return {
@@ -187,6 +221,8 @@ export async function answerMessage({
         modelFailed: false,
         intentName: '',
         path: 'ai',
+        memoryUsed: historyRows > 0,
+        memoryRows: historyRows,
       };
     }
 
@@ -208,6 +244,8 @@ export async function answerMessage({
       modelFailed: aiOutcome.attempted,
       intentName: result?.intentName ?? '',
       path: dfOutcome.failed ? 'error' : 'dialogflow',
+      memoryUsed: false,
+      memoryRows: historyRows,
     };
   }
 
