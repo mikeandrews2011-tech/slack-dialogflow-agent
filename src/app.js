@@ -126,6 +126,7 @@ export function createApp({
   webhookOptions = {},
   googleAuth = {},
   slackHistory,
+  systemCheck,
   eventLogger,
   logger = console,
 }) {
@@ -868,6 +869,7 @@ export function createApp({
             logger,
           }),
         ...(slackHistory ? { history: slackHistory } : {}),
+        ...(typeof systemCheck === 'function' ? { systemCheck } : {}),
         eventLogger,
         logger,
       }).catch((error) => {
