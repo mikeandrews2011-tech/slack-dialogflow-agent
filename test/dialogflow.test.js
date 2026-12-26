@@ -1,7 +1,101 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createDialogflowService } from '../src/dialogflow.js';
+import {
+  createDialogflowService,
+  SPEAK_INTENT_NAME,
+  stripSpeakPrefix,
+  VOICE_SYNTH_TIMEOUT_MS,
+} from '../src/dialogflow.js';
+
+test('synthesizeVoice asks Dialogflow for agent-voice audio with outputAudioConfig', async () => {
+  const requests = [];
+  const audio = Buffer.from('ID3fake-mp3');
+  const client = {
+    projectAgentSessionPath(projectId, sessionId) {
+      return `projects/${projectId}/agent/sessions/${sessionId}`;
+    },
+    async detectIntent(request) {
+      requests.push(request);
+      return [{ outputAudio: audio }];
+    },
+  };
+  const service = createDialogflowService({
+    projectId: 'demo-project',
+    languageCode: 'en',
+    client,
+  });
+
+  const clip = await service.synthesizeVoice('Hello there.');
+  assert.equal(clip.mimeType, 'audio/mpeg');
+  assert.equal(clip.filename, 'reply.mp3');
+  assert.deepEqual(clip.audio, audio);
+  assert.equal(requests.length, 1);
+  assert.equal(
+    requests[0].queryInput.text.text,
+    'speak this text: Hello there.',
+  );
+  assert.equal(requests[0].queryInput.text.languageCode, 'en');
+  assert.deepEqual(requests[0].outputAudioConfig, {
+    audioEncoding: 2,
+    sampleRateHertz: 24000,
+  });
+  assert.equal(requests[0].outputAudioConfig.synthesizeSpeechConfig, undefined);
+  assert.match(requests[0].session, /^projects\/demo-project\/agent\/sessions\/voice-synth-/);
+});
+
+test('synthesizeVoice returns null on failure, timeout, or empty text', async () => {
+  const failing = createDialogflowService({
+    projectId: 'demo-project',
+    client: {
+      projectAgentSessionPath(projectId, sessionId) {
+        return `projects/${projectId}/agent/sessions/${sessionId}`;
+      },
+      async detectIntent() {
+        throw new Error('mock Dialogflow outage');
+      },
+    },
+  });
+  assert.equal(await failing.synthesizeVoice('Hello.'), null);
+  assert.equal(await failing.synthesizeVoice('   '), null);
+
+  const silent = createDialogflowService({
+    projectId: 'demo-project',
+    client: {
+      projectAgentSessionPath(projectId, sessionId) {
+        return `projects/${projectId}/agent/sessions/${sessionId}`;
+      },
+      async detectIntent() {
+        return [{ outputAudio: Buffer.alloc(0) }];
+      },
+    },
+  });
+  assert.equal(await silent.synthesizeVoice('Hello.'), null);
+
+  const hanging = createDialogflowService({
+    projectId: 'demo-project',
+    client: {
+      projectAgentSessionPath(projectId, sessionId) {
+        return `projects/${projectId}/agent/sessions/${sessionId}`;
+      },
+      detectIntent() {
+        return new Promise(() => {});
+      },
+    },
+  });
+  const startedAt = Date.now();
+  assert.equal(await hanging.synthesizeVoice('Hello.', { timeoutMs: 30 }), null);
+  assert.ok(Date.now() - startedAt < 1000);
+  assert.ok(VOICE_SYNTH_TIMEOUT_MS >= 5000 && VOICE_SYNTH_TIMEOUT_MS <= 8000);
+});
+
+test('stripSpeakPrefix removes the trigger words and colon', () => {
+  assert.equal(SPEAK_INTENT_NAME, 'Speak Text For Voice');
+  assert.equal(stripSpeakPrefix('speak this text: Hello there.'), 'Hello there.');
+  assert.equal(stripSpeakPrefix('Speak this text   Good morning'), 'Good morning');
+  assert.equal(stripSpeakPrefix('speak this text'), '');
+  assert.equal(stripSpeakPrefix('Plain words'), 'Plain words');
+});
 
 test('detectIntent sends the message and returns fulfillmentText', async () => {
   const requests = [];
