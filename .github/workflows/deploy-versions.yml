@@ -23,14 +23,12 @@ jobs:
           BACKEND=$(node --input-type=module -e "import {APP_VERSIONS} from './src/app-versions.js'; console.log(APP_VERSIONS.windows.version)")
           test "$VERSION" = "$BACKEND"
           (cd case11-voice-widget && npm ci && npm run build)
-          node -e 'const fs=require("node:fs");const p="case11-voice-widget/dist/CASE11-Voice-Widget-v"+process.env.VERSION+".exe";const b=fs.readFileSync(p);const pe=b.readUInt32LE(60);if(b.toString("ascii",pe,pe+4)!=="PE\0\0")throw new Error("not PE");const off=pe+24+68;const sub=b.readUInt16LE(off);if(sub===3){b.writeUInt16LE(2,off);fs.writeFileSync(p,b);console.log("PE subsystem patched to 2");}else{console.log("PE subsystem already",sub);}'
+          node -e 'const fs=require("node:fs");const p=process.argv[1];const b=fs.readFileSync(p);const pe=b.readUInt32LE(60);if(b.toString("ascii",pe,pe+4)!=="PE\0\0")throw new Error("not PE");const off=pe+24+68;const sub=b.readUInt16LE(off);if(sub===3){b.writeUInt16LE(2,off);fs.writeFileSync(p,b);console.log("PE subsystem patched to 2");}else{console.log("PE subsystem already",sub);}' "case11-voice-widget/dist/CASE11-Voice-Widget-v${VERSION}.exe"
           rm -f downloads/CASE11-Voice-Widget.exe downloads/CASE11-Voice-Android.apk
           cp "case11-voice-widget/dist/CASE11-Voice-Widget-v${VERSION}.exe" "downloads/CASE11-Voice-Widget-v${VERSION}.exe"
           test "$(stat -c %s "downloads/CASE11-Voice-Widget-v${VERSION}.exe")" -gt 50000000
           test "$(stat -c %s downloads/CASE11-Voice-Android-v1.0.0.apk)" -eq 33935
           sha256sum downloads/CASE11-Voice-Widget-v${VERSION}.exe downloads/CASE11-Voice-Android-v1.0.0.apk
-        env:
-          VERSION: ${{ '' }}
       - name: Commit and push
         run: |
           git config user.name 'Freebuff'
