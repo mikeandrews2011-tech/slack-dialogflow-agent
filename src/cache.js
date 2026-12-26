@@ -1,0 +1,260 @@
+import { searchNewsItems } from './search.js';
+import { fetchSportsSummaries } from './sports.js';
+import { DEFAULT_WEATHER_CITY, lookupPhoneWeather } from './weather.js';
+
+export const WEATHER_CACHE_TTL_MS = 15 * 60 * 1000;
+export const NEWS_CACHE_TTL_MS = 60 * 60 * 1000;
+export const SPORTS_CACHE_TTL_MS = 60 * 60 * 1000;
+export const SPORTS_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+export const SEEN_CITY_TTL_MS = 24 * 60 * 60 * 1000;
+export const WARM_TIMEOUT_MS = 8000;
+
+function cityKey(city) {
+  return String(city ?? '')
+    .trim()
+    .toLowerCase();
+}
+
+function isoTime(value) {
+  return Number.isFinite(value) ? new Date(value).toISOString() : null;
+}
+
+/**
+ * In-memory cache for phone answers: weather by city, news headlines, and
+ * Chicago sports scores. A missing entry fetches live once. After a restart
+ * the maps are simply empty. A failed refresh keeps the last good copy.
+ */
+export function createPreloadCache({
+  now = () => Date.now(),
+  weatherLookup = lookupPhoneWeather,
+  newsSearch = searchNewsItems,
+  sportsFetcher = fetchSportsSummaries,
+  logger = console,
+} = {}) {
+  const weather = new Map();
+  const seenCities = new Map();
+  let news = null;
+  let sports = null;
+
+  function ageOf(entry) {
+    if (!entry) {
+      return Infinity;
+    }
+    return Math.max(0, now() - entry.updatedAt);
+  }
+
+  function noteCity(key, display) {
+    const previous = seenCities.get(key);
+    seenCities.set(key, {
+      display: previous?.display || display || key,
+      lastSeenAt: now(),
+    });
+  }
+
+  async function getWeather(
+    city = DEFAULT_WEATHER_CITY,
+    { timeoutMs } = {},
+  ) {
+    const query = String(city ?? '').trim() || DEFAULT_WEATHER_CITY;
+    const key = cityKey(query);
+    noteCity(key, query);
+    const entry = weather.get(key);
+    if (entry && ageOf(entry) < WEATHER_CACHE_TTL_MS) {
+      return entry.data;
+    }
+    const data = await weatherLookup(
+      query,
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {},
+    );
+    weather.set(key, { data, updatedAt: now() });
+    if (data?.place) {
+      noteCity(key, data.place);
+    }
+    return data;
+  }
+
+  async function getNews(query = 'current news', { timeoutMs } = {}) {
+    if (news && ageOf(news) < NEWS_CACHE_TTL_MS) {
+      return news.data;
+    }
+    const items = await newsSearch(
+      query,
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {},
+    );
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new Error('News lookup returned no items.');
+    }
+    news = { data: items, updatedAt: now() };
+    return news.data;
+  }
+
+  /**
+   * Sports are read from cache only. The phone path never waits on a live
+   * scoreboard call.
+   */
+  function readSports({ maxAgeMs = SPORTS_MAX_AGE_MS } = {}) {
+    const ageMs = ageOf(sports);
+    const fresh = Boolean(sports) && ageMs <= maxAgeMs;
+    return {
+      fresh,
+      ageMs: Number.isFinite(ageMs) ? ageMs : null,
+      updatedAt: isoTime(sports?.updatedAt),
+      items: fresh ? sports.data : [],
+    };
+  }
+
+  async function refreshWeather(results) {
+    // Remove cities that have not been seen for 24 hours.
+    for (const [key, info] of seenCities) {
+      if (now() - info.lastSeenAt > SEEN_CITY_TTL_MS) {
+        seenCities.delete(key);
+      }
+    }
+    const targets = new Map();
+    targets.set(cityKey(DEFAULT_WEATHER_CITY), DEFAULT_WEATHER_CITY);
+    for (const [key, info] of seenCities) {
+      if (!targets.has(key)) {
+        targets.set(key, info.display || key);
+      }
+    }
+
+    for (const [key, display] of targets) {
+      const entry = { city: display };
+      try {
+        const data = await weatherLookup(display, {
+          timeoutMs: WARM_TIMEOUT_MS,
+        });
+        weather.set(key, { data, updatedAt: now() });
+        noteCity(key, data?.place || display);
+        results.weather[key] = {
+          ...entry,
+          ok: true,
+          updatedAt: isoTime(weather.get(key).updatedAt),
+        };
+      } catch (error) {
+        logger?.error?.(
+          'Warm weather lookup failed for %s: %s',
+          key,
+          error?.message ?? error,
+        );
+        results.weather[key] = {
+          ...entry,
+          ok: false,
+          error: error?.message ?? 'error',
+          keptLastGood: weather.has(key),
+          updatedAt: isoTime(weather.get(key)?.updatedAt),
+        };
+      }
+    }
+  }
+
+  async function refreshNews(results) {
+    try {
+      const items = await newsSearch('current news', {
+        timeoutMs: WARM_TIMEOUT_MS,
+      });
+      if (!Array.isArray(items) || items.length === 0) {
+        throw new Error('News lookup returned no items.');
+      }
+      news = { data: items, updatedAt: now() };
+      results.news = {
+        ok: true,
+        items: items.length,
+        updatedAt: isoTime(news.updatedAt),
+      };
+    } catch (error) {
+      logger?.error?.('Warm news lookup failed: %s', error?.message ?? error);
+      results.news = {
+        ok: false,
+        error: error?.message ?? 'error',
+        keptLastGood: Boolean(news),
+        updatedAt: isoTime(news?.updatedAt),
+      };
+    }
+  }
+
+  async function refreshSports(results) {
+    try {
+      const items = await sportsFetcher({ timeoutMs: WARM_TIMEOUT_MS });
+      if (!Array.isArray(items) || items.length === 0) {
+        throw new Error('Sports lookup returned no items.');
+      }
+      sports = { data: items, updatedAt: now() };
+      results.sports = {
+        ok: true,
+        teams: items.length,
+        updatedAt: isoTime(sports.updatedAt),
+      };
+    } catch (error) {
+      logger?.error?.(
+        'Warm sports lookup failed: %s',
+        error?.message ?? error,
+      );
+      results.sports = {
+        ok: false,
+        error: error?.message ?? 'error',
+        keptLastGood: Boolean(sports),
+        updatedAt: isoTime(sports?.updatedAt),
+      };
+    }
+  }
+
+  async function refreshAll() {
+    const results = {
+      refreshedAt: isoTime(now()),
+      weather: {},
+      news: {},
+      sports: {},
+    };
+    await refreshWeather(results);
+    await refreshNews(results);
+    await refreshSports(results);
+    results.refreshedAt = isoTime(now());
+    return results;
+  }
+
+  function entryStatus(entry) {
+    const ageMs = ageOf(entry);
+    return {
+      lastUpdated: isoTime(entry?.updatedAt),
+      ageSeconds: Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : null,
+    };
+  }
+
+  function status() {
+    const cities = {};
+    let latest = null;
+    for (const [key, entry] of weather) {
+      cities[key] = entryStatus(entry);
+      if (!latest || entry.updatedAt > latest.updatedAt) {
+        latest = entry;
+      }
+    }
+    return {
+      weather: {
+        ...entryStatus(latest),
+        fresh:
+          Boolean(latest) && ageOf(latest) < WEATHER_CACHE_TTL_MS,
+        cities,
+      },
+      news: {
+        ...entryStatus(news),
+        fresh: Boolean(news) && ageOf(news) < NEWS_CACHE_TTL_MS,
+        items: news?.data?.length ?? 0,
+      },
+      sports: {
+        ...entryStatus(sports),
+        fresh: Boolean(sports) && ageOf(sports) < SPORTS_CACHE_TTL_MS,
+        items: sports?.data?.length ?? 0,
+      },
+    };
+  }
+
+  return {
+    getWeather,
+    getNews,
+    readSports,
+    refreshAll,
+    status,
+  };
+}
