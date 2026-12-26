@@ -2,7 +2,7 @@ export const GEOCODING_API_URL =
   'https://geocoding-api.open-meteo.com/v1/search';
 export const FORECAST_API_URL = 'https://api.open-meteo.com/v1/forecast';
 export const PHONE_WEATHER_TIMEOUT_MS = 1500;
-export const DEFAULT_WEATHER_CITY = 'Chicago';
+export const DEFAULT_WEATHER_CITY = 'Minneapolis';
 
 export const PHONE_WEATHER_FAILED_REPLY =
   'Sorry, I could not get the weather right now. Please try again in a moment.';

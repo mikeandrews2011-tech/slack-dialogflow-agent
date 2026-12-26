@@ -78,8 +78,8 @@ function formatMorningReply(now, timeZone = CHICAGO_TIME_ZONE) {
     }).format(now),
   );
   return hour < 12
-    ? 'Yes, it is morning in Chicago.'
-    : 'No, it is not morning in Chicago.';
+    ? 'Yes, it is morning in Minneapolis.'
+    : 'No, it is not morning in Minneapolis.';
 }
 
 const WEATHER_QUESTION_PATTERNS = [
@@ -110,11 +110,12 @@ export function parseWeatherQuestion(text) {
 }
 
 const SPORTS_TEAM_PATTERNS = [
-  ['bears', /\bbears\b/],
-  ['bulls', /\bbulls\b/],
-  ['cubs', /\bcubs\b/],
-  ['white-sox', /\bwhite sox\b/],
-  ['blackhawks', /\bblackhawks\b/],
+  ['vikings', /\bvikings\b/],
+  ['timberwolves', /\btimberwolves\b/],
+  ['twins', /\btwins\b/],
+  ['wild', /\bwild\b/],
+  ['lynx', /\blynx\b/],
+  ['minnesota-united', /\bminnesota united\b/],
 ];
 
 const SPORTS_HINT =
@@ -122,7 +123,7 @@ const SPORTS_HINT =
 
 /**
  * Find a phone sports question. A team name gives that team, otherwise the
- * question asks about Chicago sports in general.
+ * question asks about Minnesota sports in general.
  */
 export function parseSportsQuestion(text) {
   const value = normalizeText(text);
@@ -135,9 +136,9 @@ export function parseSportsQuestion(text) {
     }
   }
   if (
-    /^(?:chicago )?sports(?: today| scores)?$/.test(value) ||
-    /^(?:chicago )?scores(?: today)?$/.test(value) ||
-    /^how are (?:the )?(?:chicago )?teams(?: doing)?$/.test(value)
+    /^(?:minnesota )?sports(?: today| scores)?$/.test(value) ||
+    /^(?:minnesota )?scores(?: today)?$/.test(value) ||
+    /^how are (?:the )?(?:minnesota )?teams(?: doing)?$/.test(value)
   ) {
     return { matched: true, team: '' };
   }
@@ -201,7 +202,7 @@ function formatTimeReply(now, timeZone = CHICAGO_TIME_ZONE) {
     minute: '2-digit',
     timeZoneName: 'short',
   }).format(now);
-  return `It is ${time} in Chicago.`;
+  return `It is ${time} in Minneapolis.`;
 }
 
 function formatDateReply(now, timeZone = CHICAGO_TIME_ZONE) {
@@ -212,7 +213,7 @@ function formatDateReply(now, timeZone = CHICAGO_TIME_ZONE) {
     month: 'long',
     day: 'numeric',
   }).format(now);
-  return `Today is ${date} in Chicago.`;
+  return `Today is ${date} in Minneapolis.`;
 }
 
 /**

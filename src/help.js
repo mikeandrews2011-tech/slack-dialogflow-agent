@@ -5,7 +5,7 @@ export const HELP_REPLY = [
   '- Open a link number: "open link 3"',
   '- Go back: "back"',
   '- Open iHeartRadio by default: "open a website"',
-  '- Search the web or get news: "search for Chicago weather", "what is the current news"',
+  '- Search the web or get news: "search for Minneapolis weather", "what is the current news"',
   '- Play music: "play z100 chicago", "iheart z100", "play 103.5 kiss fm"',
   '- Read email: "any unread mail", "search mail for receipt", "read email 1"',
   '- Send or delete email: "email bob@example.com about lunch tomorrow at noon", "delete the last email from alice"',
