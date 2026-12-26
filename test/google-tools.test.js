@@ -607,7 +607,7 @@ test('mail_delete with no id uses the last list, and asks when there is none', a
   assert.ok(requests.every((req) => !req.url.includes('/trash')));
 });
 
-test('cal_add asks for a clear yes, then creates the event in Chicago time', async () => {
+test('cal_add asks for a clear yes, then creates the event in Minneapolis time', async () => {
   const { toolbox, requests } = createGoogleToolbox({
     handler: (req) => {
       if (req.parsed.pathname === '/calendar/v3/calendars/primary/events') {
@@ -686,7 +686,7 @@ test('cal_add asks for a clear yes, then creates the event in Chicago time', asy
   );
 });
 
-test('cal_today and cal_upcoming list events with Chicago times', async () => {
+test('cal_today and cal_upcoming list events with Minneapolis times', async () => {
   const { toolbox, requests } = createGoogleToolbox({
     handler: (req) => {
       if (req.parsed.pathname === '/calendar/v3/calendars/primary/events') {
@@ -713,7 +713,7 @@ test('cal_today and cal_upcoming list events with Chicago times', async () => {
   assert.equal(
     today.result,
     [
-      'Today in Chicago:',
+      'Today in Minneapolis:',
       '- Dec 25, 3:00 PM to 4:00 PM: Team sync',
       '- 2026-12-25 (all day): Holiday',
     ].join('\n'),
@@ -728,7 +728,7 @@ test('cal_today and cal_upcoming list events with Chicago times', async () => {
   assert.equal(todayRequest.parsed.searchParams.get('orderBy'), 'startTime');
 
   const upcoming = await toolbox.run('cal_upcoming', {}, { userId: 'U1' });
-  assert.match(upcoming.result, /^Next 7 days in Chicago:/);
+  assert.match(upcoming.result, /^Next 7 days in Minneapolis:/);
   const upcomingRequest = requests.filter(
     (req) => req.parsed.pathname === '/calendar/v3/calendars/primary/events',
   )[1];
