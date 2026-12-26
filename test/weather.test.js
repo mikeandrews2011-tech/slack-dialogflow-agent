@@ -6,11 +6,13 @@ import {
   DEFAULT_WEATHER_CITY,
   FORECAST_API_URL,
   formatWeatherReply,
+  FORECAST_FALLBACK_API_URLS,
   GEOCODING_API_URL,
   lookupPhoneWeather,
   PHONE_WEATHER_FAILED_REPLY,
   PHONE_WEATHER_TIMEOUT_MS,
   weatherCodeToPhrase,
+  WTTR_API_URL,
 } from '../src/weather.js';
 
 function jsonResponse(payload, status = 200) {
@@ -146,6 +148,58 @@ test('lookupPhoneWeather geocodes a city and reads the current forecast', async 
   assert.equal(forecastUrl.searchParams.get('timezone'), 'auto');
 });
 
+test('lookupPhoneWeather uses an alternate Open-Meteo host when the main host fails', async () => {
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(url);
+    if (url.startsWith(FORECAST_API_URL)) {
+      return jsonResponse({ error: true, reason: 'rate limited' }, 429);
+    }
+    if (url.startsWith(FORECAST_FALLBACK_API_URLS[0])) {
+      return jsonResponse({
+        current: { temperature_2m: 31.2, weather_code: 1 },
+      });
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+  const result = await lookupPhoneWeather('Minneapolis', { fetchImpl });
+  assert.deepEqual(result, {
+    temperature: 31.2,
+    phrase: 'partly cloudy',
+    place: 'Minneapolis',
+  });
+  assert.equal(urls.length, 2);
+  assert.ok(urls[0].startsWith(FORECAST_API_URL));
+  assert.ok(urls[1].startsWith(FORECAST_FALLBACK_API_URLS[0]));
+});
+
+test('lookupPhoneWeather uses a real wttr.in value when every Open-Meteo host fails', async () => {
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(url);
+    if (url.startsWith(WTTR_API_URL)) {
+      return jsonResponse({
+        current_condition: [
+          { temp_F: '23', weatherDesc: [{ value: 'Cloudy' }] },
+        ],
+        nearest_area: [{ areaName: [{ value: 'Minneapolis' }] }],
+      });
+    }
+    return jsonResponse({ error: true, reason: 'rate limited' }, 429);
+  };
+  const startedAt = Date.now();
+  const result = await lookupPhoneWeather('Minneapolis', { fetchImpl });
+  assert.deepEqual(result, {
+    temperature: 23,
+    phrase: 'cloudy',
+    place: 'Minneapolis',
+  });
+  assert.ok(Date.now() - startedAt < 1000);
+  assert.equal(urls.length, 4);
+  assert.ok(urls[3].startsWith(`${WTTR_API_URL}/Minneapolis?`));
+  assert.equal(new URL(urls[3]).searchParams.get('format'), 'j1');
+});
+
 test('lookupPhoneWeather defaults to Minneapolis with no city and fails cleanly', async () => {
   const urls = [];
   const fetchImpl = async (url) => {
@@ -161,8 +215,16 @@ test('lookupPhoneWeather defaults to Minneapolis with no city and fails cleanly'
   };
   const result = await lookupPhoneWeather('', { fetchImpl });
   assert.equal(result.phrase, 'clear');
-  assert.equal(new URL(urls[0]).searchParams.get('name'), 'Minneapolis');
   assert.equal(result.place, 'Minneapolis');
+  const firstUrl = new URL(urls[0]);
+  assert.equal(firstUrl.origin + firstUrl.pathname, FORECAST_API_URL);
+  assert.equal(firstUrl.searchParams.get('latitude'), '44.9778');
+  assert.equal(firstUrl.searchParams.get('longitude'), '-93.265');
+  assert.equal(
+    urls.some((url) => url.startsWith(GEOCODING_API_URL)),
+    false,
+    'a known city skips geocoding',
+  );
 
   await assert.rejects(
     lookupPhoneWeather('Nowhere', {
