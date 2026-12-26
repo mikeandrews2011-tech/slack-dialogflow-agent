@@ -339,6 +339,7 @@ export async function runBigQueryQuery({
   projectId = process.env.BIGQUERY_PROJECT_ID || DEFAULT_BQ_PROJECT,
   credentials,
   fetchImpl = fetch,
+  maxResults = 100,
 }) {
   const account = credentials ?? JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON ?? '{}');
   const { token } = await getGoogleAccessToken(account, { fetchImpl });
@@ -351,7 +352,7 @@ export async function runBigQueryQuery({
       authorization: `Bearer ${token}`,
       'content-type': 'application/json',
     },
-    body: JSON.stringify({ query, useLegacySql: false, maxResults: 100 }),
+    body: JSON.stringify({ query, useLegacySql: false, maxResults }),
   });
   if (!response.ok) {
     const detail = await response.text().catch(() => '');
