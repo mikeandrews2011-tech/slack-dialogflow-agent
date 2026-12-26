@@ -12,9 +12,14 @@ import {
   PHONE_GEMINI_TOOL_ROUNDS,
 } from '../src/phone.js';
 import {
+  PHONE_WEATHER_FAILED_REPLY,
+  PHONE_WEATHER_TIMEOUT_MS,
+} from '../src/weather.js';
+import {
   cleanSpokenText,
   TELEPHONY_SOURCE,
   tokenMatches,
+  WEBHOOK_DEADLINE_MS,
   WEBHOOK_EMPTY_INPUT_REPLY,
   WEBHOOK_TIMEOUT_REPLY,
   WEBHOOK_UNAVAILABLE_REPLY,
@@ -458,6 +463,131 @@ test('phone plain questions use Groq with the phone timeout, and fast paths skip
   assert.equal(ctx.calls.backupAi.length, 1);
   assert.equal(ctx.calls.backupAi[0].timeoutMs, PHONE_GEMINI_TIMEOUT_MS);
   assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('phone weather questions use Open-Meteo with a city or default to Chicago', async (t) => {
+  const weatherCalls = [];
+  const ctx = await startTestServer({
+    webhookOptions: {
+      weatherLookup: async (city, options) => {
+        weatherCalls.push({ city, options });
+        return {
+          temperature: 34.2,
+          phrase: 'cloudy',
+          place: city.toLowerCase() === 'chicago' ? 'Chicago' : 'Austin',
+        };
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  const withCity = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'How is the weather in Austin?',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+  assert.equal(withCity.status, 200);
+  assert.deepEqual(await withCity.json(), {
+    fulfillmentText: 'It is 34 degrees and cloudy in Austin right now.',
+  });
+  assert.equal(weatherCalls[0].city, 'austin');
+  assert.equal(weatherCalls[0].options.timeoutMs, PHONE_WEATHER_TIMEOUT_MS);
+
+  const noCity = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: "What's the weather?", source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(noCity.status, 200);
+  assert.deepEqual(await noCity.json(), {
+    fulfillmentText: 'It is 34 degrees and cloudy in Chicago right now.',
+  });
+  assert.equal(weatherCalls[1].city, 'Chicago');
+
+  const snowing = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'Is it snowing in Chicago?',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+  assert.equal(snowing.status, 200);
+  assert.equal(weatherCalls.length, 3);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+});
+
+test('phone weather lookup failure speaks a short failure line', async (t) => {
+  const ctx = await startTestServer({
+    webhookOptions: {
+      weatherLookup: async () => {
+        throw new Error('mock weather outage');
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  const response = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'weather', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    fulfillmentText: PHONE_WEATHER_FAILED_REPLY,
+  });
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+});
+
+test('phone time check and is it morning use the Chicago clock', async (t) => {
+  let current = new Date('2026-12-26T14:00:00Z'); // 8:00 AM Chicago
+  const ctx = await startTestServer({
+    webhookOptions: {
+      now: () => current,
+    },
+  });
+  t.after(ctx.close);
+
+  const morning = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'Is it morning?', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(morning.status, 200);
+  assert.deepEqual(await morning.json(), {
+    fulfillmentText: 'Yes, it is morning in Chicago.',
+  });
+
+  current = new Date('2026-12-26T20:05:00Z'); // 2:05 PM Chicago
+  const afternoon = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'is it morning now', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(afternoon.status, 200);
+  assert.deepEqual(await afternoon.json(), {
+    fulfillmentText: 'No, it is not morning in Chicago.',
+  });
+
+  const timeCheck = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'time check', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(timeCheck.status, 200);
+  const spoken = (await timeCheck.json()).fulfillmentText;
+  assert.match(spoken, /2:05 PM/);
+  assert.match(spoken, /Chicago/);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+});
+
+test('phone timeouts leave room inside the hard webhook deadline', () => {
+  assert.equal(PHONE_GEMINI_TIMEOUT_MS, 4000);
+  assert.equal(WEBHOOK_DEADLINE_MS, 4500);
+  assert.equal(PHONE_WEATHER_TIMEOUT_MS, 1500);
+  assert.ok(
+    PHONE_GEMINI_TIMEOUT_MS < WEBHOOK_DEADLINE_MS,
+    'phone model timeout must fit inside the deadline',
+  );
 });
 
 test('phone time and date questions answer in Chicago time without the model', async (t) => {
