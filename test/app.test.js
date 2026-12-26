@@ -6,6 +6,7 @@ import test from 'node:test';
 import { createApp } from '../src/app.js';
 import { DIALOGFLOW_ERROR_REPLY } from '../src/bot.js';
 import { HELP_REPLY } from '../src/help.js';
+import { AUDIO_FAILURE_REPLY, MAX_AUDIO_BYTES } from '../src/transcribe.js';
 
 const SIGNING_SECRET = 'test-signing-secret';
 const AGENT_REPLY = 'Hello from the mocked Dialogflow agent.';
@@ -36,6 +37,8 @@ async function startTestServer({
   postMessage,
   speech,
   uploadFile,
+  transcribe,
+  downloadFile,
 } = {}) {
   const calls = {
     detectIntent: [],
@@ -45,6 +48,8 @@ async function startTestServer({
     handleConfirmation: [],
     postMessage: [],
     uploadFile: [],
+    transcribe: [],
+    downloadFile: [],
   };
 
   const dialogflow = {
@@ -86,11 +91,28 @@ async function startTestServer({
     };
   }
 
+  let transcribeService;
+  if (transcribe) {
+    transcribeService = {
+      async transcribe(input) {
+        calls.transcribe.push(input);
+        return transcribe(input);
+      },
+    };
+  }
+
   const app = createApp({
     signingSecret: SIGNING_SECRET,
     dialogflow,
     ai: aiService,
     backupAi: backupAiService,
+    transcribe: transcribeService,
+    downloadFile: downloadFile
+      ? async (file) => {
+          calls.downloadFile.push(file);
+          return downloadFile(file);
+        }
+      : undefined,
     postMessage: async (message) => {
       calls.postMessage.push(message);
       if (postMessage) {
@@ -150,6 +172,37 @@ function dmPayload({ eventId = 'Ev-dm-1', text = 'hello' } = {}) {
       user: 'U1',
       text,
       ts: '1700000000.000100',
+    },
+  };
+}
+
+function voicePayload({
+  eventId = 'Ev-voice-clip-1',
+  files = [
+    {
+      id: 'F1',
+      name: 'audio-clip.webm',
+      mimetype: 'audio/webm',
+      size: 2048,
+      mode: 'voice',
+      url_private: 'https://files.slack.com/files-pri/T1-F1/audio-clip.webm',
+    },
+  ],
+  subtype = 'file_share',
+} = {}) {
+  return {
+    type: 'event_callback',
+    team_id: 'T1',
+    event_id: eventId,
+    event: {
+      type: 'message',
+      subtype,
+      channel_type: 'im',
+      channel: 'D1',
+      user: 'U1',
+      text: '',
+      ts: '1700000000.000300',
+      files,
     },
   };
 }
@@ -625,6 +678,204 @@ test('tool and Gmail fallback questions go straight to Gemini even with Groq', a
       "what's on my calendar?",
     ],
   );
+});
+
+test('a DM voice clip is transcribed and answered through the normal brain', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: FALLBACK_REPLY,
+      isFallback: true,
+    }),
+    ai: async () => 'Gemini answer.',
+    backupAi: async ({ text }) => `Groq answer to: ${text}`,
+    transcribe: async () => 'what is the capital of France?',
+    downloadFile: async () => Buffer.from('fake-audio-bytes'),
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(ctx.baseUrl, voicePayload());
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.downloadFile.length, 1);
+  assert.equal(ctx.calls.downloadFile[0].mimetype, 'audio/webm');
+  assert.equal(ctx.calls.transcribe.length, 1);
+  assert.equal(
+    ctx.calls.transcribe[0].audio.toString(),
+    'fake-audio-bytes',
+  );
+  assert.equal(ctx.calls.transcribe[0].mimeType, 'audio/webm');
+  assert.equal(ctx.calls.transcribe[0].filename, 'audio-clip.webm');
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(
+    ctx.calls.detectIntentDetailed[0].text,
+    'what is the capital of France?',
+  );
+  assert.equal(ctx.calls.backupAi.length, 1);
+  assert.equal(ctx.calls.backupAi[0].text, 'what is the capital of France?');
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.deepEqual(ctx.calls.postMessage, [
+    {
+      channel: 'D1',
+      text: 'Groq answer to: what is the capital of France?',
+      threadTs: undefined,
+    },
+  ]);
+});
+
+test('a voice clip with no file_share subtype still works and keeps a thread', async (t) => {
+  const ctx = await startTestServer({
+    detectIntent: async () => AGENT_REPLY,
+    transcribe: async () => 'hello there',
+    downloadFile: async () => Buffer.from('fake-audio-bytes'),
+  });
+  t.after(ctx.close);
+
+  const payload = voicePayload({ subtype: undefined });
+  payload.event.thread_ts = '1700000000.000100';
+  await sendSlackRequest(ctx.baseUrl, payload);
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.detectIntent.length, 1);
+  assert.equal(ctx.calls.detectIntent[0].text, 'hello there');
+  assert.deepEqual(ctx.calls.postMessage, [
+    {
+      channel: 'D1',
+      text: AGENT_REPLY,
+      threadTs: '1700000000.000100',
+    },
+  ]);
+});
+
+test('a transcription failure posts a short friendly line and skips Dialogflow', async (t) => {
+  const ctx = await startTestServer({
+    detectIntent: async () => AGENT_REPLY,
+    transcribe: async () => {
+      throw new Error('mock Groq transcription outage');
+    },
+    downloadFile: async () => Buffer.from('fake-audio-bytes'),
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(ctx.baseUrl, voicePayload());
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.transcribe.length, 1);
+  assert.equal(ctx.calls.detectIntent.length, 0);
+  assert.equal(ctx.calls.postMessage.length, 1);
+  assert.equal(ctx.calls.postMessage[0].text, AUDIO_FAILURE_REPLY);
+  assert.equal(ctx.calls.postMessage[0].channel, 'D1');
+});
+
+test('a voice clip with no transcription service or empty text gets the friendly line', async (t) => {
+  const ctx = await startTestServer({
+    detectIntent: async () => AGENT_REPLY,
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(ctx.baseUrl, voicePayload({ eventId: 'Ev-clip-2' }));
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.detectIntent.length, 0);
+  assert.deepEqual(ctx.calls.postMessage, [
+    { channel: 'D1', text: AUDIO_FAILURE_REPLY, threadTs: undefined },
+  ]);
+});
+
+test('an oversized voice clip is skipped with the friendly line', async (t) => {
+  const ctx = await startTestServer({
+    detectIntent: async () => AGENT_REPLY,
+    transcribe: async () => 'should not run',
+    downloadFile: async () => Buffer.from('fake-audio-bytes'),
+  });
+  t.after(ctx.close);
+
+  const payload = voicePayload({
+    eventId: 'Ev-clip-big',
+    files: [
+      {
+        id: 'F2',
+        name: 'big.webm',
+        mimetype: 'audio/webm',
+        size: MAX_AUDIO_BYTES + 1,
+        url_private: 'https://files.slack.com/files-pri/T1-F2/big.webm',
+      },
+    ],
+  });
+  await sendSlackRequest(ctx.baseUrl, payload);
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.downloadFile.length, 0);
+  assert.equal(ctx.calls.transcribe.length, 0);
+  assert.equal(ctx.calls.detectIntent.length, 0);
+  assert.deepEqual(ctx.calls.postMessage, [
+    { channel: 'D1', text: AUDIO_FAILURE_REPLY, threadTs: undefined },
+  ]);
+});
+
+test('an unsupported audio type gets the friendly line and other files are ignored', async (t) => {
+  const ctx = await startTestServer({
+    detectIntent: async () => AGENT_REPLY,
+    transcribe: async () => 'should not run',
+    downloadFile: async () => Buffer.from('fake-audio-bytes'),
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    voicePayload({
+      eventId: 'Ev-clip-flac',
+      files: [
+        {
+          id: 'F3',
+          name: 'clip.flac',
+          mimetype: 'audio/flac',
+          size: 2048,
+          url_private: 'https://files.slack.com/files-pri/T1-F3/clip.flac',
+        },
+      ],
+    }),
+  );
+  await sendSlackRequest(
+    ctx.baseUrl,
+    voicePayload({
+      eventId: 'Ev-image-1',
+      files: [
+        {
+          id: 'F4',
+          name: 'photo.png',
+          mimetype: 'image/png',
+          size: 2048,
+          url_private: 'https://files.slack.com/files-pri/T1-F4/photo.png',
+        },
+      ],
+    }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.downloadFile.length, 0);
+  assert.equal(ctx.calls.transcribe.length, 0);
+  assert.equal(ctx.calls.detectIntent.length, 0);
+  assert.deepEqual(ctx.calls.postMessage, [
+    { channel: 'D1', text: AUDIO_FAILURE_REPLY, threadTs: undefined },
+  ]);
+});
+
+test('bot messages with voice clips are still ignored', async (t) => {
+  const ctx = await startTestServer({
+    detectIntent: async () => AGENT_REPLY,
+    transcribe: async () => 'hello',
+    downloadFile: async () => Buffer.from('fake-audio-bytes'),
+  });
+  t.after(ctx.close);
+
+  const payload = voicePayload({ eventId: 'Ev-bot-clip' });
+  payload.event.bot_id = 'B1';
+  await sendSlackRequest(ctx.baseUrl, payload);
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.downloadFile.length, 0);
+  assert.equal(ctx.calls.transcribe.length, 0);
+  assert.equal(ctx.calls.postMessage.length, 0);
 });
 
 test('help and commands questions get the real command list before Dialogflow', async (t) => {
