@@ -2,6 +2,10 @@ import { createHash } from 'node:crypto';
 
 import { answerMessage, needsSmartAnswer } from './brain.js';
 import {
+  isSystemCheckRequest,
+  SYSTEM_CHECK_FAILED_REPLY,
+} from './system-check.js';
+import {
   AUDIO_FAILURE_REPLY,
   audioFilename,
   audioMimeType,
@@ -137,6 +141,7 @@ export async function processSlackEvent(
     downloadFile,
     fastPath,
     history,
+    systemCheck,
     eventLogger,
     logger = console,
   },
@@ -333,6 +338,56 @@ export async function processSlackEvent(
       await postMessage({
         channel: message.channel,
         text: projectReply,
+        threadTs: message.threadTs,
+      });
+    } catch (error) {
+      logger.error('Slack reply failed: %s', error?.message ?? error);
+    }
+    return true;
+  }
+
+  // "system check" in a Slack DM answers directly from BigQuery. It skips
+  // the AI and Dialogflow.
+  if (message.isDm && isSystemCheckRequest(messageText)) {
+    let result;
+    try {
+      if (typeof systemCheck !== 'function') {
+        throw new Error('System check is not configured.');
+      }
+      result = await systemCheck(messageText);
+      if (!result || typeof result.report !== 'string') {
+        throw new Error('System check returned no report.');
+      }
+    } catch (error) {
+      logger.error('System check failed: %s', error?.message ?? error);
+      result = {
+        ok: false,
+        report: SYSTEM_CHECK_FAILED_REPLY,
+        error: String(error?.message ?? error),
+      };
+    }
+    const ok = result.ok !== false;
+    logEvent({
+      kind: 'system_check',
+      source: 'slack',
+      sessionId: message.sessionId,
+      userId: message.userId,
+      question: messageText,
+      answer: result.report,
+      intent: 'system_check',
+      durationMs: Date.now() - startedAt,
+      ok,
+      error: ok ? undefined : String(result.error ?? 'System check failed.'),
+      meta: {
+        channel: message.channel,
+        threadTs: message.threadTs,
+        path: 'system_check',
+      },
+    });
+    try {
+      await postMessage({
+        channel: message.channel,
+        text: result.report,
         threadTs: message.threadTs,
       });
     } catch (error) {
