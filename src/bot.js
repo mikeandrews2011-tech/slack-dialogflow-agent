@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
 
-import { answerMessage, needsSmartAnswer } from './brain.js';
+import {
+  answerMessage,
+  DIALOGFLOW_ERROR_REPLY,
+  needsSmartAnswer,
+} from './brain.js';
+import { HELP_REPLY } from './help.js';
+import { talkLiveBlocks } from './talk-live.js';
 import {
   parseSportsQuestion,
   teamFromText,
@@ -25,7 +31,7 @@ import {
   VOICE_NO_REPLY_TO_READ,
 } from './voice.js';
 
-export { DIALOGFLOW_ERROR_REPLY } from './brain.js';
+export { DIALOGFLOW_ERROR_REPLY };
 
 const MAX_SEEN_EVENTS = 1000;
 const DEFAULT_MEMORY_TTL_MS = 30 * 60 * 1000;
@@ -212,12 +218,56 @@ export async function processSlackEvent(
     history,
     systemCheck,
     eventLogger,
+    talkLiveUrl,
+    talkLiveUserId,
     logger = console,
   },
 ) {
   const message = extractSlackMessage(payload);
   if (!message) {
     return false;
+  }
+
+  // The Talk live button goes only on top-level DMs from Mike. Channels,
+  // threads, other users, help replies, and errors stay without it.
+  const canTalkLive = Boolean(
+    message.isDm &&
+      !message.threadTs &&
+      talkLiveUrl &&
+      talkLiveUserId &&
+      message.userId === talkLiveUserId,
+  );
+
+  function isErrorOrHelpText(text) {
+    const value = String(text ?? '').trim();
+    if (!value || value === HELP_REPLY) {
+      return true;
+    }
+    return /^(?:Sorry, I could not|I do not have a fresh score|The score service did not|The system check could not)/i.test(
+      value,
+    );
+  }
+
+  function talkLiveTextBlocks(text) {
+    if (!canTalkLive || isErrorOrHelpText(text)) {
+      return undefined;
+    }
+    return talkLiveBlocks(talkLiveUrl, { text });
+  }
+
+  function talkLiveReplyBlocks(text) {
+    if (!canTalkLive || replyError) {
+      return undefined;
+    }
+    if (
+      outcome?.path === 'help' ||
+      outcome?.path === 'error' ||
+      outcome?.path === 'fallback' ||
+      outcome?.dialogflowFailed
+    ) {
+      return undefined;
+    }
+    return talkLiveTextBlocks(text);
   }
 
   const startedAt = Date.now();
@@ -329,6 +379,9 @@ export async function processSlackEvent(
         }
         return true;
       }
+      const clipBlocks = isErrorOrHelpText(lastReply)
+        ? undefined
+        : talkLiveTextBlocks('Voice clip of my last reply.');
       await sendVoiceClip({
         speech,
         synthesizeVoice,
@@ -338,6 +391,7 @@ export async function processSlackEvent(
         threadTs: message.threadTs,
         text: lastReply,
         comment: 'Voice clip of my last reply.',
+        ...(clipBlocks ? { blocks: clipBlocks } : {}),
         logger,
       });
       logEvent({
@@ -353,6 +407,9 @@ export async function processSlackEvent(
       });
       return true;
     }
+    const voiceBlocks = isErrorOrHelpText(voiceRequest.text)
+      ? undefined
+      : talkLiveTextBlocks('Voice clip.');
     await sendVoiceClip({
       speech,
       synthesizeVoice,
@@ -362,6 +419,7 @@ export async function processSlackEvent(
       threadTs: message.threadTs,
       text: voiceRequest.text,
       comment: 'Voice clip.',
+      ...(voiceBlocks ? { blocks: voiceBlocks } : {}),
       logger,
     });
     logEvent({
@@ -406,11 +464,13 @@ export async function processSlackEvent(
         ...(details ? {} : { noDetails: true }),
       },
     });
+    const projectBlocks = talkLiveTextBlocks(projectReply);
     try {
       await postMessage({
         channel: message.channel,
         text: projectReply,
         threadTs: message.threadTs,
+        ...(projectBlocks ? { blocks: projectBlocks } : {}),
       });
     } catch (error) {
       logger.error('Slack reply failed: %s', error?.message ?? error);
@@ -456,11 +516,13 @@ export async function processSlackEvent(
         path: 'system_check',
       },
     });
+    const reportBlocks = ok ? talkLiveTextBlocks(result.report) : undefined;
     try {
       await postMessage({
         channel: message.channel,
         text: result.report,
         threadTs: message.threadTs,
+        ...(reportBlocks ? { blocks: reportBlocks } : {}),
       });
     } catch (error) {
       logger.error('Slack reply failed: %s', error?.message ?? error);
@@ -475,6 +537,7 @@ export async function processSlackEvent(
 
   async function replyToSlack(replyText, comment) {
     if (voiceAnswer) {
+      const clipBlocks = talkLiveReplyBlocks(comment ?? replyText);
       await sendVoiceClip({
         speech,
         synthesizeVoice,
@@ -484,14 +547,17 @@ export async function processSlackEvent(
         threadTs: message.threadTs,
         text: replyText,
         comment: comment ?? replyText,
+        ...(clipBlocks ? { blocks: clipBlocks } : {}),
         logger,
       });
       return;
     }
+    const blocks = talkLiveReplyBlocks(replyText);
     await postMessage({
       channel: message.channel,
       text: replyText,
       threadTs: message.threadTs,
+      ...(blocks ? { blocks } : {}),
     });
   }
 
