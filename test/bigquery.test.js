@@ -104,7 +104,7 @@ test('toRow makes a valid row and shortens long text', () => {
   assert.equal(row.answer.length, 2000);
   assert.equal(row.duration_ms, 13);
   assert.equal(row.ok, true);
-  assert.equal(row.meta, '{"channel":"D1"}');
+  assert.deepEqual(row.meta, { channel: 'D1' });
   assert.ok(!Number.isNaN(Date.parse(row.ts)));
 
   const bare = toRow({});
@@ -114,6 +114,11 @@ test('toRow makes a valid row and shortens long text', () => {
   assert.equal(bare.meta, null);
   assert.equal(bare.duration_ms, null);
   assert.equal(bare.ok, true);
+
+  const fromString = toRow({ meta: '{"path":"ai"}' });
+  assert.deepEqual(fromString.meta, { path: 'ai' });
+  assert.equal(toRow({ meta: {} }).meta, null);
+  assert.equal(toRow({ meta: [1, 2] }).meta, null);
 });
 
 test('logger buffers rows, flushes on demand, and uploads multipart NDJSON', async () => {
@@ -125,7 +130,7 @@ test('logger buffers rows, flushes on demand, and uploads multipart NDJSON', asy
     flushIntervalMs: 60000,
   });
 
-  logger.logEvent({ kind: 'chat', source: 'slack', question: 'hello', answer: 'hi' });
+  logger.logEvent({ kind: 'chat', source: 'slack', question: 'hello', answer: 'hi', meta: { channel: 'D1', path: 'ai' } });
   logger.logEvent({ kind: 'call', source: 'phone', question: 'time check', answer: '2:05' });
   assert.equal(logger.pendingCount(), 2);
   assert.equal(calls.upload.length, 0);
@@ -156,6 +161,11 @@ test('logger buffers rows, flushes on demand, and uploads multipart NDJSON', asy
       ['call', 'phone', 'time check', '2:05'],
     ],
   );
+  // The load job row carries meta as a JSON object, not a JSON string.
+  assert.equal(typeof rows[0].meta, 'object');
+  assert.deepEqual(rows[0].meta, { channel: 'D1', path: 'ai' });
+  assert.equal(rows[0].meta.path, 'ai');
+  assert.equal(rows[1].meta, null);
   await logger.stop();
 });
 
