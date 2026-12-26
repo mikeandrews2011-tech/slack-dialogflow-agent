@@ -3,8 +3,20 @@ import 'dotenv/config';
 import { existsSync } from 'node:fs';
 
 import { createApp } from './app.js';
-import { createBigQueryLogger } from './bigquery.js';
+import {
+  createBigQueryLogger,
+  DEFAULT_BQ_DATASET,
+  DEFAULT_BQ_PROJECT,
+  DEFAULT_BQ_TABLE,
+  runBigQueryQuery,
+} from './bigquery.js';
 import { createSlackHistory } from './history.js';
+import {
+  createSystemCheckScheduler,
+  runSystemCheck,
+  SCHEDULER_USER_ID,
+  SCHEDULER_TIME_ZONE,
+} from './system-check.js';
 import { createDialogflowService } from './dialogflow.js';
 import {
   createGeminiService,
@@ -119,6 +131,43 @@ function main() {
     credentials: config.credentials,
   });
 
+  // System check: one report from the last 24 hours, used by the Slack
+  // "system check" DM and the daily 8 AM Chicago DM.
+  const runSystemCheckNow = () =>
+    runSystemCheck({
+      projectId: config.bigQueryProjectId,
+      dataset: config.bigQueryDataset,
+      credentials: config.credentials,
+    });
+  const systemCheckUserId =
+    process.env.SYSTEM_CHECK_USER_ID?.trim() || SCHEDULER_USER_ID;
+  const systemCheckProjectId = config.bigQueryProjectId || DEFAULT_BQ_PROJECT;
+  const systemCheckDataset = config.bigQueryDataset || DEFAULT_BQ_DATASET;
+  const systemCheckScheduler = createSystemCheckScheduler({
+    runCheck: runSystemCheckNow,
+    hasRunToday: async () => {
+      const rows = await runBigQueryQuery({
+        query: [
+          'SELECT COUNT(*) AS n FROM',
+          `\`${systemCheckProjectId}.${systemCheckDataset}.${DEFAULT_BQ_TABLE}\``,
+          "WHERE kind = 'system_check' AND source = 'scheduler'",
+          `AND DATE(ts, '${SCHEDULER_TIME_ZONE}') = DATE(CURRENT_TIMESTAMP(), '${SCHEDULER_TIME_ZONE}')`,
+        ].join(' '),
+        projectId: systemCheckProjectId,
+        credentials: config.credentials,
+      });
+      return Number(rows[0]?.n ?? 0) > 0;
+    },
+    send: (text) =>
+      postSlackMessage({
+        token: config.slackBotToken,
+        channel: systemCheckUserId,
+        text,
+      }),
+    record: (event) => eventLogger.logEvent?.(event),
+    logger: console,
+  });
+
   const google = createGoogleClient({
     clientId: config.googleClientId,
     clientSecret: config.googleClientSecret,
@@ -202,7 +251,9 @@ function main() {
       }),
     dialogflowWebhookToken: config.dialogflowWebhookToken,
     slackHistory,
+    systemCheck: runSystemCheckNow,
   });
+  systemCheckScheduler.start();
 
   const server = app.listen(config.port, '0.0.0.0', () => {
     console.log(
@@ -254,6 +305,7 @@ function main() {
   const shutdown = () => {
     const force = setTimeout(() => process.exit(0), 5000);
     force.unref?.();
+    systemCheckScheduler.stop();
     Promise.resolve(eventLogger.stop?.())
       .catch(() => {})
       .finally(() => server.close(() => process.exit(0)));
