@@ -148,5 +148,11 @@ export async function answerMessage({
     remember(reply);
   }
 
-  return { reply, handled: false, dialogflowFailed, modelFailed };
+  return {
+    reply,
+    handled: false,
+    dialogflowFailed,
+    modelFailed,
+    intentName: result?.intentName ?? '',
+  };
 }

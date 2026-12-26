@@ -3,6 +3,7 @@ import 'dotenv/config';
 import { existsSync } from 'node:fs';
 
 import { createApp } from './app.js';
+import { createBigQueryLogger } from './bigquery.js';
 import { createDialogflowService } from './dialogflow.js';
 import {
   createGeminiService,
@@ -83,6 +84,8 @@ function loadConfig(env = process.env) {
     geminiModel: env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL,
     geminiTtsModel: env.GEMINI_TTS_MODEL?.trim() || undefined,
     dialogflowWebhookToken: env.DIALOGFLOW_WEBHOOK_TOKEN?.trim() || undefined,
+    bigQueryProjectId: env.BIGQUERY_PROJECT_ID?.trim() || undefined,
+    bigQueryDataset: env.BIGQUERY_DATASET?.trim() || undefined,
     googleClientId: env.GOOGLE_CLIENT_ID?.trim() || undefined,
     googleClientSecret: env.GOOGLE_CLIENT_SECRET?.trim() || undefined,
     googleRefreshToken: env.GOOGLE_REFRESH_TOKEN?.trim() || undefined,
@@ -98,6 +101,13 @@ function main() {
     projectId: config.dialogflowProjectId,
     languageCode: config.dialogflowLanguageCode,
     keyFilename: config.keyFilename,
+    credentials: config.credentials,
+  });
+
+  // Usage logging to BigQuery. Same service account as Dialogflow.
+  const eventLogger = createBigQueryLogger({
+    projectId: config.bigQueryProjectId,
+    dataset: config.bigQueryDataset,
     credentials: config.credentials,
   });
 
@@ -124,6 +134,7 @@ function main() {
         apiKey: config.geminiApiKey,
         model: config.geminiModel,
       }),
+      eventLogger,
     });
     ai = createGeminiService({
       apiKey: config.geminiApiKey,
@@ -157,6 +168,7 @@ function main() {
     dialogflow,
     ai,
     backupAi,
+    eventLogger,
     googleAuth: {
       clientId: config.googleClientId,
       clientSecret: config.googleClientSecret,
@@ -223,10 +235,19 @@ function main() {
         ? 'Phone webhook on: POST /dialogflow-webhook (token required).'
         : 'Phone webhook off. Set DIALOGFLOW_WEBHOOK_TOKEN to turn on /dialogflow-webhook.',
     );
+    console.log(
+      eventLogger.enabled
+        ? `Usage logging on: BigQuery ${config.bigQueryProjectId ?? 'slack-bot-518722'}.${config.bigQueryDataset ?? 'slack_bot_logs'}.bot_events.`
+        : 'Usage logging off: set GOOGLE_SERVICE_ACCOUNT_JSON to turn it on.',
+    );
   });
 
   const shutdown = () => {
-    server.close(() => process.exit(0));
+    const force = setTimeout(() => process.exit(0), 5000);
+    force.unref?.();
+    Promise.resolve(eventLogger.stop?.())
+      .catch(() => {})
+      .finally(() => server.close(() => process.exit(0)));
   };
 
   process.once('SIGINT', shutdown);

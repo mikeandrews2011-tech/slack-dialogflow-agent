@@ -134,6 +134,7 @@ export async function processSlackEvent(
     uploadFile,
     transcribe,
     downloadFile,
+    eventLogger,
     logger = console,
   },
 ) {
@@ -142,7 +143,26 @@ export async function processSlackEvent(
     return false;
   }
 
-  async function replyWithAudioFailure() {
+  const startedAt = Date.now();
+  const logEvent = (event) => {
+    try {
+      eventLogger?.logEvent?.(event);
+    } catch {
+      // Logging must never delay or break a reply.
+    }
+  };
+
+  async function replyWithAudioFailure(error) {
+    logEvent({
+      kind: 'voice_clip',
+      source: 'slack',
+      sessionId: message.sessionId,
+      userId: message.userId,
+      ok: false,
+      error: String(error?.message ?? error ?? 'Audio could not be used.'),
+      durationMs: Date.now() - startedAt,
+      meta: { channel: message.channel, threadTs: message.threadTs, step: 'transcribe' },
+    });
     try {
       await postMessage({
         channel: message.channel,
@@ -159,7 +179,7 @@ export async function processSlackEvent(
   // Voice clips and audio files are turned into text, then answered like a
   // typed message. A failure posts a short plain line and asks for text.
   if (message.audioUnsupported) {
-    await replyWithAudioFailure();
+    await replyWithAudioFailure('Unsupported audio type.');
     return true;
   }
   if (message.audioFile) {
@@ -185,12 +205,22 @@ export async function processSlackEvent(
       if (!messageText) {
         throw new Error('Transcription was empty.');
       }
+      logEvent({
+        kind: 'voice_clip',
+        source: 'slack',
+        sessionId: message.sessionId,
+        userId: message.userId,
+        question: messageText,
+        ok: true,
+        durationMs: Date.now() - startedAt,
+        meta: { channel: message.channel, threadTs: message.threadTs, step: 'transcribe' },
+      });
     } catch (error) {
       logger.error(
         'Voice clip transcription failed: %s',
         error?.message ?? error,
       );
-      await replyWithAudioFailure();
+      await replyWithAudioFailure(error);
       return true;
     }
   }
@@ -233,6 +263,17 @@ export async function processSlackEvent(
         comment: 'Voice clip of my last reply.',
         logger,
       });
+      logEvent({
+        kind: 'voice_clip',
+        source: 'slack',
+        sessionId: message.sessionId,
+        userId: message.userId,
+        question: messageText,
+        answer: lastReply,
+        ok: true,
+        durationMs: Date.now() - startedAt,
+        meta: { channel: message.channel, threadTs: message.threadTs, step: 'reply' },
+      });
       return true;
     }
     await sendVoiceClip({
@@ -245,6 +286,17 @@ export async function processSlackEvent(
       text: voiceRequest.text,
       comment: 'Voice clip.',
       logger,
+    });
+    logEvent({
+      kind: 'voice_clip',
+      source: 'slack',
+      sessionId: message.sessionId,
+      userId: message.userId,
+      question: messageText,
+      answer: voiceRequest.text,
+      ok: true,
+      durationMs: Date.now() - startedAt,
+      meta: { channel: message.channel, threadTs: message.threadTs, step: 'reply' },
     });
     return true;
   }
@@ -277,8 +329,10 @@ export async function processSlackEvent(
   }
 
   let fallbackReply = '';
+  let outcome = null;
+  let replyError = null;
   try {
-    const outcome = await answerMessage({
+    outcome = await answerMessage({
       text: inputText,
       userId: message.userId,
       conversationKey: message.conversationKey,
@@ -294,8 +348,28 @@ export async function processSlackEvent(
     });
     fallbackReply = outcome.reply;
   } catch (error) {
+    replyError = error;
     logger.error('Message handling failed: %s', error?.message ?? error);
   }
+
+  logEvent({
+    kind: replyError ? 'error' : 'chat',
+    source: 'slack',
+    sessionId: message.sessionId,
+    userId: message.userId,
+    question: inputText,
+    answer: fallbackReply,
+    intent: outcome?.intentName || undefined,
+    durationMs: Date.now() - startedAt,
+    ok: !replyError,
+    error: replyError ? String(replyError?.message ?? replyError) : undefined,
+    meta: {
+      channel: message.channel,
+      threadTs: message.threadTs,
+      ...(voiceAnswer ? { voiceClip: true } : {}),
+      ...(outcome?.handled ? { handled: true } : {}),
+    },
+  });
 
   try {
     await replyToSlack(fallbackReply);
