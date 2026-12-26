@@ -424,12 +424,14 @@ test('phone news requests use keyless Google News RSS and speak 2 to 3 headlines
   assert.equal(newsCalls[0].options.timeoutMs, 1500);
   assert.equal(ctx.calls.ai.length, 0);
 
+  // The second news request uses the cached headlines under 60 minutes old.
   const headlines = await postWebhook(
     ctx.baseUrl,
     webhookBody({ text: 'headlines', source: TELEPHONY_SOURCE }),
   );
   assert.equal(headlines.status, 200);
-  assert.equal(newsCalls.length, 2);
+  assert.match((await headlines.json()).fulfillmentText, /Storm hits Chicago/);
+  assert.equal(newsCalls.length, 1);
 });
 
 test('phone plain questions use Groq with the phone timeout, and fast paths skip it', async (t) => {
@@ -508,7 +510,7 @@ test('phone weather questions use Open-Meteo with a city or default to Chicago',
   const snowing = await postWebhook(
     ctx.baseUrl,
     webhookBody({
-      text: 'Is it snowing in Chicago?',
+      text: 'Is it snowing in Denver?',
       source: TELEPHONY_SOURCE,
     }),
   );
