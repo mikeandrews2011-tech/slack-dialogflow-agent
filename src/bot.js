@@ -136,6 +136,7 @@ export async function processSlackEvent(
     transcribe,
     downloadFile,
     fastPath,
+    history,
     eventLogger,
     logger = console,
   },
@@ -370,6 +371,12 @@ export async function processSlackEvent(
   let fallbackReply = '';
   let outcome = null;
   let replyError = null;
+  // Slack DMs can use recent BigQuery history as background for the AI.
+  // Fast paths return above this point, so they skip the history query.
+  const loadHistory =
+    message.isDm && typeof history?.load === 'function'
+      ? () => history.load(message.userId)
+      : undefined;
   try {
     // Quick answers (time, weather, news, music, scores) win over the AI and
     // Dialogflow because they are fastest.
@@ -406,6 +413,7 @@ export async function processSlackEvent(
         // are the fallback. Tool requests skip Dialogflow and go to the tools.
         aiFirst: true,
         skipDialogflow: needsSmartAnswer(inputText),
+        ...(loadHistory ? { loadHistory } : {}),
         logger,
       });
       fallbackReply = outcome.reply;
@@ -432,6 +440,9 @@ export async function processSlackEvent(
       ...(outcome?.path ? { path: outcome.path } : {}),
       ...(voiceAnswer ? { voiceClip: true } : {}),
       ...(outcome?.handled ? { handled: true } : {}),
+      ...(typeof outcome?.memoryRows === 'number'
+        ? { memoryUsed: outcome.memoryUsed === true, memoryRows: outcome.memoryRows }
+        : {}),
     },
   });
 
