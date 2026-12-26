@@ -125,6 +125,7 @@ export function createApp({
   webhookMemory,
   webhookOptions = {},
   googleAuth = {},
+  eventLogger,
   logger = console,
 }) {
   if (!signingSecret) {
@@ -220,6 +221,15 @@ export function createApp({
 
   app.disable('x-powered-by');
 
+  // Fire-and-forget usage logging. It must never delay or break a reply.
+  const logEvent = (event) => {
+    try {
+      eventLogger?.logEvent?.(event);
+    } catch {
+      // ignore logging errors
+    }
+  };
+
   app.get('/healthz', (req, res) => {
     res.json({ status: 'ok' });
   });
@@ -281,6 +291,7 @@ export function createApp({
         return;
       }
       const memoryKey = `voice-web:${sessionId}`;
+      const startedAt = Date.now();
       // Quick spoken answers (time, weather, news, music, scores) skip the
       // Dialogflow canned intents and use the same fast paths as the phone.
       try {
@@ -300,6 +311,18 @@ export function createApp({
             voiceMemory.add(memoryKey, 'model', reply);
           }
           const audio = await readReplyWithAgentVoice(reply);
+          logEvent({
+            kind: 'voice_web',
+            source: 'web',
+            sessionId,
+            userId: memoryKey,
+            question: text,
+            answer: reply,
+            intent: 'fast_path',
+            durationMs: Date.now() - startedAt,
+            ok: true,
+            meta: { fastPath: true, hasAudio: Boolean(audio) },
+          });
           res.status(200).json({ reply, ...(audio ?? {}) });
           return;
         }
@@ -323,9 +346,31 @@ export function createApp({
         });
         const reply = sanitizeVoiceReply(outcome?.reply) || VOICE_FALLBACK_REPLY;
         const audio = await readReplyWithAgentVoice(reply);
+        logEvent({
+          kind: 'voice_web',
+          source: 'web',
+          sessionId,
+          userId: memoryKey,
+          question: text,
+          answer: reply,
+          intent: outcome?.intentName || undefined,
+          durationMs: Date.now() - startedAt,
+          ok: true,
+          meta: { fastPath: false, hasAudio: Boolean(audio) },
+        });
         res.status(200).json({ reply, ...(audio ?? {}) });
       } catch (error) {
         logger.error('Voice answer failed: %s', error?.message ?? error);
+        logEvent({
+          kind: 'error',
+          source: 'voice_web',
+          sessionId,
+          userId: memoryKey,
+          question: text,
+          durationMs: Date.now() - startedAt,
+          ok: false,
+          error: String(error?.message ?? error),
+        });
         res.status(500).json({ error: VOICE_FALLBACK_REPLY });
       }
     },
@@ -338,6 +383,7 @@ export function createApp({
     requireVoiceToken,
     express.raw({ type: () => true, limit: VOICE_TRANSCRIBE_BODY_LIMIT }),
     async (req, res) => {
+      const startedAt = Date.now();
       if (!transcribe || typeof transcribe.transcribe !== 'function') {
         res.status(503).json({ error: VOICE_TRANSCRIBE_NOT_CONFIGURED });
         return;
@@ -375,9 +421,26 @@ export function createApp({
           res.status(422).json({ error: VOICE_TRANSCRIBE_EMPTY });
           return;
         }
+        logEvent({
+          kind: 'voice_clip',
+          source: 'voice_web',
+          question: text,
+          answer: text,
+          durationMs: Date.now() - startedAt,
+          ok: true,
+          meta: { step: 'transcribe' },
+        });
         res.status(200).json({ text });
       } catch (error) {
         logger.error('Voice transcription failed: %s', error?.message ?? error);
+        logEvent({
+          kind: 'voice_clip',
+          source: 'voice_web',
+          durationMs: Date.now() - startedAt,
+          ok: false,
+          error: String(error?.message ?? error),
+          meta: { step: 'transcribe' },
+        });
         res.status(502).json({ error: VOICE_TRANSCRIBE_FAILED });
       }
     },
@@ -459,18 +522,33 @@ export function createApp({
         },
       };
 
+      const startedAt = Date.now();
+      const { source } = request;
+      const isTelephony = source === TELEPHONY_SOURCE;
+      const logSource = isTelephony ? 'phone' : source || 'webhook';
+      const logKind = isTelephony ? 'call' : 'webhook';
+      const logQuestion = request.text.replace(/^phone:\s*/i, '');
+
       // Voice synthesis echo: Dialogflow sends "speak this text: ..." here
       // and reads back the rest of the text in the agent's Settings voice.
       if (request.intentName === SPEAK_INTENT_NAME) {
+        const echoed = stripSpeakPrefix(request.text);
+        logEvent({
+          kind: 'webhook',
+          source: 'dialogflow',
+          sessionId: request.session,
+          question: logQuestion,
+          answer: echoed,
+          intent: request.intentName,
+          durationMs: Date.now() - startedAt,
+          ok: true,
+          meta: { step: 'speak_echo' },
+        });
         res.status(200).json({
-          fulfillmentText: stripSpeakPrefix(request.text),
+          fulfillmentText: echoed,
         });
         return;
       }
-
-      const { source } = request;
-      const isTelephony = source === TELEPHONY_SOURCE;
-      const startedAt = Date.now();
       const remainingMs = () =>
         Math.max(1, webhookDeadlineMs - (Date.now() - startedAt));
 
@@ -504,9 +582,19 @@ export function createApp({
           );
         }
         if (fastOutcome?.handled && fastOutcome.reply) {
-          res.status(200).json(
-            buildWebhookResponse({ reply: fastOutcome.reply, source }),
-          );
+          const fastReply = buildWebhookResponse({ reply: fastOutcome.reply, source });
+          logEvent({
+            kind: logKind,
+            source: logSource,
+            sessionId: request.session,
+            question: logQuestion,
+            answer: fastReply.fulfillmentText,
+            intent: request.intentName || 'fast_path',
+            durationMs: Date.now() - startedAt,
+            ok: true,
+            meta: { fastPath: true, providerSource: source },
+          });
+          res.status(200).json(fastReply);
           return;
         }
       }
@@ -530,9 +618,12 @@ export function createApp({
         remainingMs(),
       );
 
+      let callError = null;
       if (outcome === DEADLINE_REACHED) {
         reply = WEBHOOK_TIMEOUT_REPLY;
+        callError = 'Deadline reached.';
       } else if (outcome?.error) {
+        callError = String(outcome.error?.message ?? outcome.error);
         logger.error(
           'Dialogflow webhook failed: %s',
           outcome.error?.message ?? outcome.error,
@@ -541,7 +632,20 @@ export function createApp({
         reply = outcome.reply;
       }
 
-      res.status(200).json(buildWebhookResponse({ reply, source }));
+      const webhookReply = buildWebhookResponse({ reply, source });
+      logEvent({
+        kind: logKind,
+        source: logSource,
+        sessionId: request.session,
+        question: logQuestion,
+        answer: webhookReply.fulfillmentText,
+        intent: outcome?.intentName || request.intentName || undefined,
+        durationMs: Date.now() - startedAt,
+        ok: !callError,
+        error: callError || undefined,
+        meta: { providerSource: source },
+      });
+      res.status(200).json(webhookReply);
     },
   );
 
@@ -751,6 +855,7 @@ export function createApp({
         uploadFile,
         transcribe,
         downloadFile,
+        eventLogger,
         logger,
       }).catch((error) => {
         logger.error('Unhandled Slack event error: %s', error?.message ?? error);
