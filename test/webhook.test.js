@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
+import { createPreloadCache } from '../src/cache.js';
 import {
   createConversationMemory,
   DIALOGFLOW_ERROR_REPLY,
@@ -577,6 +578,57 @@ test('phone weather lookup failure speaks a short failure line', async (t) => {
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
 });
 
+test('phone weather falls back to the last good cached copy when a refresh fails', async (t) => {
+  let current = 100_000_000;
+  let fail = false;
+  let calls = 0;
+  const cache = createPreloadCache({
+    now: () => current,
+    weatherLookup: async () => {
+      calls += 1;
+      if (fail) {
+        throw new Error('mock weather outage');
+      }
+      return { temperature: 34, phrase: 'cloudy', place: 'Minneapolis' };
+    },
+    logger: { error() {} },
+  });
+  const ctx = await startTestServer({ webhookOptions: { cache } });
+  t.after(ctx.close);
+
+  const fresh = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'what is the weather in minneapolis',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+  assert.equal(fresh.status, 200);
+  assert.deepEqual(await fresh.json(), {
+    fulfillmentText: 'It is 34 degrees and cloudy in Minneapolis right now.',
+  });
+  assert.equal(calls, 1);
+
+  fail = true;
+  current += 31 * 60 * 1000;
+  const startedAt = Date.now();
+  const stale = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'what is the weather in minneapolis',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+  const elapsed = Date.now() - startedAt;
+  assert.equal(stale.status, 200);
+  assert.ok(elapsed < 1000, `stale weather reply took ${elapsed}ms`);
+  assert.deepEqual(await stale.json(), {
+    fulfillmentText: 'As of my last check, it is 34 degrees and cloudy in Minneapolis.',
+  });
+  assert.equal(calls, 2);
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
 test('phone time check and is it morning use the Minneapolis clock', async (t) => {
   let current = new Date('2026-12-26T14:00:00Z'); // 8:00 AM Minneapolis
   const ctx = await startTestServer({
@@ -620,7 +672,11 @@ test('phone time check and is it morning use the Minneapolis clock', async (t) =
 test('phone timeouts leave room inside the hard webhook deadline', () => {
   assert.equal(PHONE_GEMINI_TIMEOUT_MS, 4000);
   assert.equal(WEBHOOK_DEADLINE_MS, 4500);
-  assert.equal(PHONE_WEATHER_TIMEOUT_MS, 1500);
+  assert.equal(PHONE_WEATHER_TIMEOUT_MS, 2500);
+  assert.ok(
+    PHONE_WEATHER_TIMEOUT_MS < WEBHOOK_DEADLINE_MS,
+    'phone weather timeout must fit inside the deadline',
+  );
   assert.ok(
     PHONE_GEMINI_TIMEOUT_MS < WEBHOOK_DEADLINE_MS,
     'phone model timeout must fit inside the deadline',
