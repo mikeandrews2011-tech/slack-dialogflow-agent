@@ -217,6 +217,7 @@ export async function processSlackEvent(
     fastPath,
     history,
     systemCheck,
+    linkSummaries,
     eventLogger,
     talkLiveUrl,
     talkLiveUserId,
@@ -678,6 +679,7 @@ export async function processSlackEvent(
         aiFirst: true,
         skipDialogflow: needsSmartAnswer(inputText),
         ...(loadHistory ? { loadHistory } : {}),
+        ...(linkSummaries ? { linkSummaries } : {}),
         logger,
       });
       fallbackReply = outcome.reply;
