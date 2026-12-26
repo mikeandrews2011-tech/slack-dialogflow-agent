@@ -25,8 +25,10 @@ async function startTestServer({
   synthesizeVoice,
   transcribe,
   webhookOptions,
+  postMessage,
+  talkLive,
 } = {}) {
-  const calls = { detectIntent: [], detectIntentDetailed: [], ai: [], backupAi: [], synthesizeVoice: [], transcribe: [] };
+  const calls = { detectIntent: [], detectIntentDetailed: [], ai: [], backupAi: [], synthesizeVoice: [], transcribe: [], postMessage: [] };
 
   const dialogflow = {
     async detectIntent(input) {
@@ -83,9 +85,15 @@ async function startTestServer({
     ai: aiService,
     backupAi: backupAiService,
     transcribe: transcribeService,
-    postMessage: async () => {},
+    postMessage: async (message) => {
+      calls.postMessage.push(message);
+      if (postMessage) {
+        return postMessage(message);
+      }
+    },
     voiceToken,
     webhookOptions,
+    talkLive: talkLive ?? null,
     logger: silentLogger,
   });
 
@@ -168,6 +176,60 @@ test('/voice/answer needs the token and returns a short clean reply', async (t) 
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
   assert.equal(ctx.calls.ai[0].text, 'hello');
   assert.equal(ctx.calls.ai[0].conversationKey, 'voice-web:s1');
+});
+
+test('/voice/answer sends project requests through the Slack DM relay', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => 'AI answer should not be used.',
+    backupAi: async () => 'Groq answer should not be used.',
+    talkLive: { baseUrl: 'https://example.com', ownerSlackUserId: 'UCPJ17CKW' },
+  });
+  t.after(ctx.close);
+
+  const ok = await postAnswer(ctx.baseUrl, {
+    sessionId: 'proj-1',
+    text: 'start a project build a weather page',
+  });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), {
+    reply:
+      'Sent. Your project request is in Slack. I will tell you when it is under way.',
+  });
+  assert.deepEqual(ctx.calls.postMessage, [
+    {
+      channel: 'UCPJ17CKW',
+      text:
+        "PROJECT REQUEST: build a weather page\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
+      threadTs: undefined,
+    },
+  ]);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.backupAi.length, 0);
+  assert.equal(ctx.calls.detectIntent.length, 0);
+
+  // A plain question still takes the normal voice answer path.
+  const plain = await postAnswer(ctx.baseUrl, { sessionId: 'proj-1', text: 'what is Docker?' });
+  assert.equal(plain.status, 200);
+  assert.equal((await plain.json()).reply, 'Groq answer should not be used.');
+  assert.equal(ctx.calls.backupAi.length, 1);
+  assert.equal(ctx.calls.postMessage.length, 1);
+});
+
+test('/voice/answer says plainly when the Slack project relay fails', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => 'AI answer should not be used.',
+    postMessage: async () => { throw new Error('Slack down'); },
+  });
+  t.after(ctx.close);
+
+  const response = await postAnswer(ctx.baseUrl, { sessionId: 'proj-2', text: 'start a project' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    reply: 'Sorry, I could not send the project request to Slack. Please try again.',
+  });
+  assert.equal(ctx.calls.postMessage.length, 1);
+  assert.equal(ctx.calls.postMessage[0].text.startsWith('PROJECT REQUEST: (no details yet)'), true);
+  assert.equal(ctx.calls.ai.length, 0);
 });
 
 test('/voice/answer uses Groq first like Slack plain messages and keeps memory', async (t) => {

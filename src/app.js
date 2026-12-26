@@ -3,7 +3,11 @@ import express from 'express';
 import {
   createConversationMemory,
   createEventDeduplicator,
+  parseProjectRequest,
+  postProjectRequest,
   processSlackEvent,
+  VOICE_PROJECT_REQUEST_FAILED_REPLY,
+  VOICE_PROJECT_REQUEST_SENT_REPLY,
 } from './bot.js';
 import { answerMessage } from './brain.js';
 import {
@@ -356,6 +360,45 @@ export function createApp({
       }
       const memoryKey = `voice-web:${sessionId}`;
       const startedAt = Date.now();
+      // Project requests use the same Slack relay as Slack DMs. The bot posts
+      // the "PROJECT REQUEST:" message to Mike's CASE11 DM, then reads back a
+      // short confirmation here.
+      const projectRequest = parseProjectRequest(text);
+      if (projectRequest) {
+        let sent = false;
+        try {
+          await postProjectRequest({
+            postMessage,
+            channel: talkLiveUserId,
+            details: projectRequest.details,
+          });
+          sent = true;
+        } catch (error) {
+          logger.error('Voice project request failed: %s', error?.message ?? error);
+        }
+        const reply = sent
+          ? VOICE_PROJECT_REQUEST_SENT_REPLY
+          : VOICE_PROJECT_REQUEST_FAILED_REPLY;
+        logEvent({
+          kind: 'project_request',
+          source: 'web',
+          sessionId,
+          userId: memoryKey,
+          question: text,
+          answer: reply,
+          intent: 'project_request',
+          durationMs: Date.now() - startedAt,
+          ok: sent,
+          ...(sent ? {} : { error: 'Slack project request post failed.' }),
+          meta: {
+            channel: talkLiveUserId,
+            path: 'project_request',
+            ...(projectRequest.details ? {} : { noDetails: true }),
+          },
+        });
+        res.status(200).json({ reply });
+        return;
+      }
       // Quick spoken answers (time, weather, news, music, scores) skip the
       // Dialogflow canned intents and use the same fast paths as the phone.
       try {

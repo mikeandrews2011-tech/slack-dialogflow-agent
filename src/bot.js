@@ -33,6 +33,13 @@ import {
 
 export { DIALOGFLOW_ERROR_REPLY };
 
+export const PROJECT_REQUEST_SENT_LINE =
+  "Got it. I sent this to Freebuff. I'll tell you when it is under way.";
+export const VOICE_PROJECT_REQUEST_SENT_REPLY =
+  'Sent. Your project request is in Slack. I will tell you when it is under way.';
+export const VOICE_PROJECT_REQUEST_FAILED_REPLY =
+  'Sorry, I could not send the project request to Slack. Please try again.';
+
 const MAX_SEEN_EVENTS = 1000;
 const DEFAULT_MEMORY_TTL_MS = 30 * 60 * 1000;
 
@@ -98,6 +105,36 @@ export function parseProjectRequest(text) {
   }
 
   return null;
+}
+
+/**
+ * Build the two-line Slack DM message that the project relay reads. The first
+ * line must start with "PROJECT REQUEST:".
+ */
+export function buildProjectRequestReply(details) {
+  return `PROJECT REQUEST: ${details || '(no details yet)'}\n${PROJECT_REQUEST_SENT_LINE}`;
+}
+
+/**
+ * The one Slack relay for project requests. Slack DMs and the voice answer
+ * path both use this function so they post the same message. Returns the
+ * posted text.
+ */
+export async function postProjectRequest({
+  postMessage,
+  channel,
+  details,
+  threadTs,
+  blocks,
+}) {
+  const text = buildProjectRequestReply(details);
+  await postMessage({
+    channel,
+    text,
+    threadTs,
+    ...(blocks ? { blocks } : {}),
+  });
+  return text;
 }
 
 function createSessionId(parts) {
@@ -445,9 +482,7 @@ export async function processSlackEvent(
     : null;
   if (projectRequest) {
     const details = projectRequest.details;
-    // The first line must start with "PROJECT REQUEST:" so the relay watcher
-    // still matches it. The second line tells Mike the bot heard him.
-    const projectReply = `PROJECT REQUEST: ${details || '(no details yet)'}\nGot it. I sent this to Freebuff. I'll tell you when it is under way.`;
+    const projectReply = buildProjectRequestReply(details);
     logEvent({
       kind: 'project_request',
       source: 'slack',
@@ -467,11 +502,12 @@ export async function processSlackEvent(
     });
     const projectBlocks = talkLiveTextBlocks(projectReply);
     try {
-      await postMessage({
+      await postProjectRequest({
+        postMessage,
         channel: message.channel,
-        text: projectReply,
+        details,
         threadTs: message.threadTs,
-        ...(projectBlocks ? { blocks: projectBlocks } : {}),
+        blocks: projectBlocks,
       });
     } catch (error) {
       logger.error('Slack reply failed: %s', error?.message ?? error);
