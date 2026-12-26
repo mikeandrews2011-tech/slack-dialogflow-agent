@@ -233,6 +233,7 @@ export function createGeminiService({
     async generateReply({
       text,
       history = [],
+      context = '',
       userId,
       conversationKey,
       timeoutMs: timeoutOverride,
@@ -283,9 +284,16 @@ export function createGeminiService({
       ];
       const notices = new Set();
 
+      const contextBlock = typeof context === 'string' ? context.trim() : '';
       const baseBody = {
         systemInstruction: {
-          parts: [{ text: buildSystemPrompt(toolbox) }],
+          parts: [
+            {
+              text: contextBlock
+                ? `${buildSystemPrompt(toolbox)}\n\n${contextBlock}`
+                : buildSystemPrompt(toolbox),
+            },
+          ],
         },
         ...(toolbox
           ? { tools: [{ functionDeclarations: toolbox.declarations }] }
