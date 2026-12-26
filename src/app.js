@@ -22,6 +22,7 @@ import {
 import { lookupIheartStations } from './radio.js';
 import { searchNewsItems } from './search.js';
 import { verifySlackSignature } from './slack.js';
+import { lookupPhoneWeather } from './weather.js';
 import {
   buildWebhookResponse,
   parseWebhookRequest,
@@ -163,6 +164,10 @@ export function createApp({
     typeof webhookOptions.newsSearch === 'function'
       ? webhookOptions.newsSearch
       : searchNewsItems;
+  const webhookWeatherLookup =
+    typeof webhookOptions.weatherLookup === 'function'
+      ? webhookOptions.weatherLookup
+      : lookupPhoneWeather;
 
   app.disable('x-powered-by');
 
@@ -234,6 +239,7 @@ export function createApp({
               now: webhookNow,
               radioLookup: webhookRadioLookup,
               newsSearch: webhookNewsSearch,
+              weatherLookup: webhookWeatherLookup,
               logger,
             }),
           ),
