@@ -1,0 +1,288 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import test from 'node:test';
+
+import { createApp } from '../src/app.js';
+import { MAX_AUDIO_BYTES } from '../src/transcribe.js';
+import {
+  sanitizeVoiceReply,
+  VOICE_TRANSCRIBE_FAILED,
+  VOICE_TRANSCRIBE_NOT_CONFIGURED,
+} from '../src/voice-web.js';
+
+const SIGNING_SECRET = 'test-signing-secret';
+const VOICE_TOKEN = 'test-voice-token';
+const FALLBACK_REPLY =
+  "I'm not sure how to help with that yet. Try saying hello or ask for help.";
+const silentLogger = { error() {}, warn() {} };
+
+async function startTestServer({
+  voiceToken = VOICE_TOKEN,
+  detectIntent,
+  detectIntentDetailed,
+  ai,
+  backupAi,
+  transcribe,
+} = {}) {
+  const calls = { detectIntent: [], detectIntentDetailed: [], ai: [], backupAi: [], transcribe: [] };
+
+  const dialogflow = {
+    async detectIntent(input) {
+      calls.detectIntent.push(input);
+      return detectIntent ? detectIntent(input) : 'Agent reply.';
+    },
+  };
+  if (detectIntentDetailed) {
+    dialogflow.detectIntentDetailed = async (input) => {
+      calls.detectIntentDetailed.push(input);
+      return detectIntentDetailed(input);
+    };
+  }
+
+  let aiService;
+  if (ai) {
+    aiService = {
+      async generateReply(input) {
+        calls.ai.push(input);
+        return ai(input);
+      },
+    };
+  }
+
+  let backupAiService;
+  if (backupAi) {
+    backupAiService = {
+      async generateReply(input) {
+        calls.backupAi.push(input);
+        return backupAi(input);
+      },
+    };
+  }
+
+  let transcribeService;
+  if (transcribe) {
+    transcribeService = {
+      async transcribe(input) {
+        calls.transcribe.push(input);
+        return transcribe(input);
+      },
+    };
+  }
+
+  const app = createApp({
+    signingSecret: SIGNING_SECRET,
+    dialogflow,
+    ai: aiService,
+    backupAi: backupAiService,
+    transcribe: transcribeService,
+    postMessage: async () => {},
+    voiceToken,
+    logger: silentLogger,
+  });
+
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const close = () =>
+    new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+
+  return { calls, baseUrl, close };
+}
+
+function postAnswer(baseUrl, body, { token = VOICE_TOKEN } = {}) {
+  const headers = { 'content-type': 'application/json' };
+  if (token !== null) {
+    headers['x-voice-token'] = token;
+  }
+  return fetch(`${baseUrl}/voice/answer`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  });
+}
+
+function postAudio(baseUrl, audio, { token = VOICE_TOKEN, contentType = 'audio/webm' } = {}) {
+  const headers = { 'content-type': contentType };
+  if (token !== null) {
+    headers['x-voice-token'] = token;
+  }
+  return fetch(`${baseUrl}/voice/transcribe`, {
+    method: 'POST',
+    headers,
+    body: audio,
+  });
+}
+
+test('/voice serves the public voice chat page with the main controls', async (t) => {
+  const ctx = await startTestServer();
+  t.after(ctx.close);
+
+  const response = await fetch(`${ctx.baseUrl}/voice`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type') ?? '', /text\/html/);
+  const html = await response.text();
+  assert.match(html, /<title>Talk to Mike's App<\/title>/);
+  assert.match(html, /Start talking/);
+  assert.match(html, /Stop and send/);
+  assert.match(html, />Stop</);
+  assert.match(html, /Listening\.\.\./);
+  assert.match(html, /Thinking\.\.\./);
+  assert.match(html, /Speaking\.\.\./);
+  assert.match(html, /id="log"/);
+  assert.match(html, /webkitSpeechRecognition/);
+  assert.match(html, /MediaRecorder/);
+  assert.match(html, /speechSynthesis/);
+  assert.match(html, /\/voice\/answer/);
+  assert.match(html, /\/voice\/transcribe/);
+  assert.match(html, new RegExp(`<meta name="voice-token" content="${VOICE_TOKEN}">`));
+
+  const config = await fetch(`${ctx.baseUrl}/voice/config`);
+  assert.equal(config.status, 200);
+  assert.deepEqual(await config.json(), { token: VOICE_TOKEN });
+});
+
+test('/voice/answer needs the token and returns a short clean reply', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: 'The capital of France is **Paris**. See [details](https://example.com/paris).\n- First point\n- Second point',
+      isFallback: false,
+    }),
+  });
+  t.after(ctx.close);
+
+  const missing = await postAnswer(ctx.baseUrl, { sessionId: 's1', text: 'hello' }, { token: null });
+  assert.equal(missing.status, 401);
+  const wrong = await postAnswer(ctx.baseUrl, { sessionId: 's1', text: 'hello' }, { token: 'nope' });
+  assert.equal(wrong.status, 401);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+
+  const bad = await postAnswer(ctx.baseUrl, { sessionId: '', text: 'hello' });
+  assert.equal(bad.status, 400);
+
+  const ok = await postAnswer(ctx.baseUrl, { sessionId: 's1', text: 'hello' });
+  assert.equal(ok.status, 200);
+  const data = await ok.json();
+  assert.equal(
+    data.reply,
+    'The capital of France is Paris. See details. First point Second point',
+  );
+  assert.equal(ctx.calls.detectIntentDetailed[0].text, 'hello');
+  assert.equal(ctx.calls.detectIntentDetailed[0].sessionId, 'voice-web-s1');
+});
+
+test('/voice/answer uses Groq first like Slack plain messages and keeps memory', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
+    ai: async () => 'Gemini answer.',
+    backupAi: async ({ text }) => `Groq answer to: ${text}`,
+  });
+  t.after(ctx.close);
+
+  const first = await postAnswer(ctx.baseUrl, { sessionId: 'mem-1', text: 'what is Docker?' });
+  assert.deepEqual(await first.json(), { reply: 'Groq answer to: what is Docker?' });
+  assert.equal(ctx.calls.backupAi.length, 1);
+  assert.equal(ctx.calls.backupAi[0].conversationKey, 'voice-web:mem-1');
+  assert.equal(ctx.calls.ai.length, 0);
+
+  const second = await postAnswer(ctx.baseUrl, { sessionId: 'mem-1', text: 'give an example' });
+  assert.equal(second.status, 200);
+  assert.equal(ctx.calls.backupAi.length, 2);
+  assert.deepEqual(ctx.calls.backupAi[1].history, [
+    { role: 'user', text: 'what is Docker?' },
+    { role: 'model', text: 'Groq answer to: what is Docker?' },
+  ]);
+
+  // Another session starts with empty history.
+  const other = await postAnswer(ctx.baseUrl, { sessionId: 'mem-2', text: 'hello' });
+  assert.equal(other.status, 200);
+  assert.deepEqual(ctx.calls.backupAi[2].history, []);
+});
+
+test('sanitizeVoiceReply removes markdown and keeps a few short sentences', () => {
+  assert.equal(
+    sanitizeVoiceReply('1. **One.**\n2. __Two.__\n3. `Three`.\n4. Four.\n5. Five.'),
+    'One. Two. Three. Four.',
+  );
+  assert.equal(
+    sanitizeVoiceReply('Open https://example.com/very/long/link and read more.'),
+    'Open and read more.',
+  );
+  assert.equal(sanitizeVoiceReply('   '), '');
+  const long = sanitizeVoiceReply('This is a long sentence that goes on and on. '.repeat(30));
+  assert.ok(long.length <= 600);
+});
+
+test('/voice/transcribe returns text for raw and multipart audio, with token checks', async (t) => {
+  const ctx = await startTestServer({
+    transcribe: async () => 'what time is it?',
+  });
+  t.after(ctx.close);
+
+  const noToken = await postAudio(ctx.baseUrl, Buffer.from('fake-audio'), { token: null });
+  assert.equal(noToken.status, 401);
+  const wrongToken = await postAudio(ctx.baseUrl, Buffer.from('fake-audio'), { token: 'bad' });
+  assert.equal(wrongToken.status, 401);
+  assert.equal(ctx.calls.transcribe.length, 0);
+
+  const raw = await postAudio(ctx.baseUrl, Buffer.from('fake-audio'), {
+    contentType: 'audio/webm;codecs=opus',
+  });
+  assert.equal(raw.status, 200);
+  assert.deepEqual(await raw.json(), { text: 'what time is it?' });
+  assert.equal(ctx.calls.transcribe.length, 1);
+  assert.equal(ctx.calls.transcribe[0].audio.toString(), 'fake-audio');
+  assert.equal(ctx.calls.transcribe[0].mimeType, 'audio/webm');
+  assert.equal(ctx.calls.transcribe[0].filename, 'voice.webm');
+
+  const boundary = '----testboundary';
+  const multipartBody = Buffer.concat([
+    Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="clip.webm"\r\nContent-Type: audio/webm\r\n\r\n`,
+    ),
+    Buffer.from('more-audio'),
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+  const multipart = await postAudio(ctx.baseUrl, multipartBody, {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  });
+  assert.equal(multipart.status, 200);
+  assert.deepEqual(await multipart.json(), { text: 'what time is it?' });
+  assert.equal(ctx.calls.transcribe[1].audio.toString(), 'more-audio');
+  assert.equal(ctx.calls.transcribe[1].mimeType, 'audio/webm');
+
+  const notAudio = await postAudio(ctx.baseUrl, Buffer.from('hi'), {
+    contentType: 'text/plain',
+  });
+  assert.equal(notAudio.status, 415);
+});
+
+test('/voice/transcribe handles missing Groq, errors, empty text, and large audio', async (t) => {
+  const noService = await startTestServer();
+  t.after(noService.close);
+  const missing = await postAudio(noService.baseUrl, Buffer.from('fake-audio'));
+  assert.equal(missing.status, 503);
+  assert.deepEqual(await missing.json(), { error: VOICE_TRANSCRIBE_NOT_CONFIGURED });
+
+  const failing = await startTestServer({
+    transcribe: async () => {
+      throw new Error('mock Groq outage');
+    },
+  });
+  t.after(failing.close);
+  const failed = await postAudio(failing.baseUrl, Buffer.from('fake-audio'));
+  assert.equal(failed.status, 502);
+  assert.deepEqual(await failed.json(), { error: VOICE_TRANSCRIBE_FAILED });
+
+  const empty = await startTestServer({ transcribe: async () => '   ' });
+  t.after(empty.close);
+  const emptyResponse = await postAudio(empty.baseUrl, Buffer.from('fake-audio'));
+  assert.equal(emptyResponse.status, 422);
+
+  const big = await startTestServer({ transcribe: async () => 'should not run' });
+  t.after(big.close);
+  const tooBig = await postAudio(big.baseUrl, Buffer.alloc(MAX_AUDIO_BYTES + 1));
+  assert.equal(tooBig.status, 413);
+  assert.equal(big.calls.transcribe.length, 0);
+});
