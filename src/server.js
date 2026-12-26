@@ -15,9 +15,14 @@ import {
   GOOGLE_OAUTH_START_URL,
 } from './google.js';
 import { createGroqService, DEFAULT_GROQ_MODEL } from './groq.js';
-import { postSlackMessage, uploadSlackFile } from './slack.js';
+import {
+  downloadSlackFile,
+  postSlackMessage,
+  uploadSlackFile,
+} from './slack.js';
 import { createSpeech } from './speech.js';
 import { createToolbox, createTodoStore } from './tools.js';
+import { createTranscriptionService } from './transcribe.js';
 
 function requireEnv(env, name) {
   const value = env[name]?.trim();
@@ -132,14 +137,18 @@ function main() {
   }
 
   let backupAi;
+  let transcribe;
   if (config.groqApiKey) {
     backupAi = createGroqService({
       apiKey: config.groqApiKey,
       model: config.groqModel,
     });
+    transcribe = createTranscriptionService({
+      apiKey: config.groqApiKey,
+    });
   } else {
     console.warn(
-      'Warning: GROQ_API_KEY is not set. Plain fallback answers use Gemini only.',
+      'Warning: GROQ_API_KEY is not set. Plain fallback answers use Gemini only, and voice clips cannot be transcribed.',
     );
   }
 
@@ -164,6 +173,12 @@ function main() {
       uploadSlackFile({
         token: config.slackBotToken,
         ...file,
+      }),
+    transcribe,
+    downloadFile: (file) =>
+      downloadSlackFile({
+        token: config.slackBotToken,
+        url: file?.url_private,
       }),
     dialogflowWebhookToken: config.dialogflowWebhookToken,
   });
@@ -194,6 +209,11 @@ function main() {
       speech.geminiTtsModel
         ? `Voice clips on: Gemini TTS (${speech.geminiTtsModel}) first, Google Translate as fallback.`
         : 'Voice clips on: Google Translate TTS (no GEMINI_API_KEY for Gemini TTS).',
+    );
+    console.log(
+      transcribe
+        ? `Voice clip transcription on: Groq Whisper (${transcribe.model}).`
+        : 'Voice clip transcription off. Set GROQ_API_KEY to turn it on.',
     );
     console.log(
       google.configured
