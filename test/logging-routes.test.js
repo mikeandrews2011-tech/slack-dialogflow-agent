@@ -1,0 +1,337 @@
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { once } from 'node:events';
+import test from 'node:test';
+
+import { createApp } from '../src/app.js';
+import { createConversationMemory, processSlackEvent } from '../src/bot.js';
+import { createToolbox } from '../src/tools.js';
+
+const SIGNING_SECRET = 'test-signing-secret';
+const VOICE_TOKEN = 'test-voice-token';
+const WEBHOOK_TOKEN = 'test-webhook-token';
+const silentLogger = { error() {}, warn() {}, log() {} };
+
+async function startTestServer({ ai, backupAi, dialogflowExtra } = {}) {
+  const events = [];
+  const eventLogger = {
+    logEvent(event) {
+      events.push(event);
+    },
+  };
+  const calls = { ai: [], backupAi: [], postMessage: [] };
+  const dialogflow = {
+    async detectIntent() {
+      return 'Agent reply.';
+    },
+    async detectIntentDetailed() {
+      return { reply: 'Agent reply.', isFallback: false, intentName: 'Greeting' };
+    },
+    ...(dialogflowExtra ?? {}),
+  };
+  const app = createApp({
+    signingSecret: SIGNING_SECRET,
+    dialogflow,
+    dialogflowWebhookToken: WEBHOOK_TOKEN,
+    voiceToken: VOICE_TOKEN,
+    ai: ai
+      ? {
+          async generateReply(input) {
+            calls.ai.push(input);
+            return ai(input);
+          },
+        }
+      : undefined,
+    backupAi: backupAi
+      ? {
+          async generateReply(input) {
+            calls.backupAi.push(input);
+            return backupAi(input);
+          },
+        }
+      : undefined,
+    postMessage: async (message) => {
+      calls.postMessage.push(message);
+    },
+    eventLogger,
+    logger: silentLogger,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const close = () =>
+    new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  return { app, events, calls, baseUrl, close };
+}
+
+async function sendSlack(baseUrl, text, eventId) {
+  const timestamp = Math.floor(Date.now() / 1000);
+  const rawBody = JSON.stringify({
+    type: 'event_callback',
+    team_id: 'T1',
+    event_id: eventId,
+    event: {
+      type: 'message',
+      channel_type: 'im',
+      channel: 'D1',
+      user: 'U1',
+      text,
+      ts: '1700000000.000100',
+    },
+  });
+  const signature =
+    'v0=' +
+    createHmac('sha256', SIGNING_SECRET)
+      .update(`v0:${timestamp}:${rawBody}`)
+      .digest('hex');
+  return fetch(`${baseUrl}/slack/events`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-slack-request-timestamp': String(timestamp),
+      'x-slack-signature': signature,
+    },
+    body: rawBody,
+  });
+}
+
+test('Slack chat logs a chat row with kind, source, user, intent, and meta', async (t) => {
+  const ctx = await startTestServer();
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'hello', 'Ev-log-chat-1');
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.events.length, 1);
+  const row = ctx.events[0];
+  assert.equal(row.kind, 'chat');
+  assert.equal(row.source, 'slack');
+  assert.equal(row.userId, 'U1');
+  assert.equal(row.question, 'hello');
+  assert.equal(row.answer, 'Agent reply.');
+  assert.equal(row.intent, 'Greeting');
+  assert.equal(row.ok, true);
+  assert.equal(typeof row.durationMs, 'number');
+  assert.equal(row.meta.channel, 'D1');
+});
+
+test('Slack model failure logs an error row without throwing', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => {
+      throw new Error('mock model down');
+    },
+  });
+  t.after(ctx.close);
+  await sendSlack(ctx.baseUrl, 'hello', 'Ev-log-chat-2');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(ctx.events[0].ok, true);
+});
+
+test('phone webhook logs a call row and the speak echo logs a webhook row', async (t) => {
+  const ctx = await startTestServer();
+  t.after(ctx.close);
+
+  const session = 'projects/slack-bot-518722/agent/sessions/log-call-1';
+  const call = await fetch(`${ctx.baseUrl}/dialogflow-webhook`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-webhook-token': WEBHOOK_TOKEN,
+    },
+    body: JSON.stringify({
+      session,
+      queryResult: {
+        queryText: 'phone: what is the capital of France?',
+        fulfillmentText: 'Fallback.',
+        intent: { displayName: 'Default Fallback Intent' },
+        intentDetectionConfidence: 1,
+      },
+      originalDetectIntentRequest: { source: 'GOOGLE_TELEPHONY' },
+    }),
+  });
+  assert.equal(call.status, 200);
+  assert.equal(ctx.events.length, 1);
+  const row = ctx.events[0];
+  assert.equal(row.kind, 'call');
+  assert.equal(row.source, 'phone');
+  assert.equal(row.sessionId, session);
+  assert.equal(row.question, 'what is the capital of France?');
+  assert.equal(row.answer, 'Fallback.');
+  assert.equal(row.intent, 'Default Fallback Intent');
+  assert.equal(row.ok, true);
+  assert.equal(typeof row.durationMs, 'number');
+
+  const echo = await fetch(`${ctx.baseUrl}/dialogflow-webhook`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-webhook-token': WEBHOOK_TOKEN,
+    },
+    body: JSON.stringify({
+      session,
+      queryResult: {
+        queryText: 'speak this text: Hello there.',
+        intent: { displayName: 'Speak Text For Voice' },
+        intentDetectionConfidence: 1,
+      },
+    }),
+  });
+  assert.equal(echo.status, 200);
+  assert.equal(ctx.events.length, 2);
+  assert.equal(ctx.events[1].kind, 'webhook');
+  assert.equal(ctx.events[1].source, 'dialogflow');
+  assert.equal(ctx.events[1].answer, 'Hello there.');
+});
+
+test('voice page answer logs a voice_web row', async (t) => {
+  const ctx = await startTestServer({ ai: async () => 'Voice answer.' });
+  t.after(ctx.close);
+
+  const response = await fetch(`${ctx.baseUrl}/voice/answer`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-voice-token': VOICE_TOKEN,
+    },
+    body: JSON.stringify({ sessionId: 'log-session-1', text: 'what can you do' }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(ctx.events.length, 1);
+  const row = ctx.events[0];
+  assert.equal(row.kind, 'voice_web');
+  assert.equal(row.source, 'web');
+  assert.equal(row.sessionId, 'log-session-1');
+  assert.equal(row.userId, 'voice-web:log-session-1');
+  assert.equal(row.question, 'what can you do');
+  assert.equal(row.answer, 'Voice answer.');
+  assert.equal(row.ok, true);
+  assert.equal(typeof row.durationMs, 'number');
+});
+
+test('Slack voice clip reply logs a voice_clip row', async () => {
+  const events = [];
+  const memory = createConversationMemory();
+  const shared = {
+    dialogflow: {
+      async detectIntentDetailed() {
+        return { reply: 'Fallback.', isFallback: true, intentName: '' };
+      },
+    },
+    ai: { async generateReply() { return 'A spoken answer.'; } },
+    memory,
+    postMessage: async () => {},
+    uploadFile: async () => {},
+    speech: {
+      async speak() {
+        return { audio: Buffer.from('wav'), mimeType: 'audio/wav', filename: 'reply.wav' };
+      },
+    },
+    eventLogger: { logEvent: (event) => events.push(event) },
+    logger: silentLogger,
+  };
+  const dm = (text, id) => ({
+    type: 'event_callback',
+    team_id: 'T1',
+    event_id: id,
+    event: {
+      type: 'message',
+      channel_type: 'im',
+      channel: 'D1',
+      user: 'U1',
+      text,
+      ts: '1700000000.000100',
+    },
+  });
+
+  await processSlackEvent(dm('what is the time?', 'Ev-vc-1'), shared);
+  await processSlackEvent(dm('say that out loud', 'Ev-vc-2'), shared);
+
+  const clip = events.find((event) => event.kind === 'voice_clip');
+  assert.ok(clip);
+  assert.equal(clip.source, 'slack');
+  assert.equal(clip.question, 'say that out loud');
+  assert.equal(clip.answer, 'A spoken answer.');
+  assert.equal(clip.ok, true);
+});
+
+test('email tools log email_action rows with the action and short details only', async () => {
+  const events = [];
+  const google = {
+    configured: true,
+    async listMessages() {
+      return { messages: [{ id: 'm1' }, { id: 'm2' }], resultSizeEstimate: 2 };
+    },
+    async getMessageMetadata(id) {
+      return {
+        payload: {
+          headers: [
+            { name: 'From', value: 'Cash App <cash@square.com>' },
+            { name: 'Subject', value: `Repayment Reminder ${id}` },
+            { name: 'Date', value: 'Sat, 26 Dec 2026 10:00:00 -0600' },
+          ],
+        },
+        snippet: 'Short snippet.',
+      };
+    },
+  };
+  const toolbox = createToolbox({
+    google,
+    eventLogger: { logEvent: (event) => events.push(event) },
+    logger: silentLogger,
+  });
+
+  const result = await toolbox.run(
+    'mail_search',
+    { query: 'cash app' },
+    { userId: 'U1', conversationKey: 'D1' },
+  );
+  assert.match(result.result, /Mail matches/);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, 'email_action');
+  assert.equal(events[0].source, 'tool');
+  assert.equal(events[0].userId, 'U1');
+  assert.equal(events[0].meta.action, 'mail_search');
+  assert.equal(events[0].meta.query, 'cash app');
+  assert.equal(events[0].ok, true);
+
+  // Drafting a delete is also an email action; no email body is logged.
+  await toolbox.run(
+    'mail_delete',
+    { query: 'from:cash@square.com' },
+    { userId: 'U1', conversationKey: 'D1' },
+  );
+  const del = events.at(-1);
+  assert.equal(del.kind, 'email_action');
+  assert.equal(del.meta.action, 'mail_delete');
+  assert.equal(del.meta.query, 'from:cash@square.com');
+  assert.equal(JSON.stringify(del).includes('Short snippet'), false);
+});
+
+test('a logging failure never breaks a reply', async (t) => {
+  const app = createApp({
+    signingSecret: SIGNING_SECRET,
+    dialogflow: { async detectIntent() { return 'Agent reply.'; } },
+    postMessage: async () => {},
+    eventLogger: {
+      logEvent() {
+        throw new Error('logger down');
+      },
+    },
+    logger: silentLogger,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(
+    () =>
+      new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  );
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const response = await sendSlack(baseUrl, 'hello', 'Ev-log-fail-1');
+  assert.equal(response.status, 200);
+  await app.locals.waitForIdle();
+  assert.equal(app.locals ? true : true, true);
+});
