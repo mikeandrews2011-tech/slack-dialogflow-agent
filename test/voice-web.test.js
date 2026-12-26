@@ -212,6 +212,62 @@ test('/voice/answer sends project requests through the Slack DM relay', async (t
   assert.equal(plain.status, 200);
   assert.equal((await plain.json()).reply, 'Groq answer should not be used.');
   assert.equal(ctx.calls.backupAi.length, 1);
+  assert.equal(ctx.calls.postMessage.length, 2);
+  assert.deepEqual(ctx.calls.postMessage[1], {
+    channel: 'UCPJ17CKW',
+    text: 'Voice: what is Docker?\nBot: Groq answer should not be used.',
+  });
+});
+
+test('/voice/answer mirrors each voice turn to the DM and guards rapid repeats', async (t) => {
+  let now = 1000;
+  const ctx = await startTestServer({
+    ai: async () => 'AI answer should not be used.',
+    backupAi: async ({ text }) => `Answer to ${text}`,
+    talkLive: { baseUrl: 'https://example.com', ownerSlackUserId: 'UCPJ17CKW' },
+    webhookOptions: { logNow: () => now },
+  });
+  t.after(ctx.close);
+
+  const first = await postAnswer(ctx.baseUrl, { sessionId: 'log-1', text: 'what is Docker?' });
+  assert.equal(first.status, 200);
+  assert.deepEqual(ctx.calls.postMessage, [
+    { channel: 'UCPJ17CKW', text: 'Voice: what is Docker?\nBot: Answer to what is Docker?' },
+  ]);
+
+  // A normal next turn a few seconds later is logged too.
+  now += 3000;
+  await postAnswer(ctx.baseUrl, { sessionId: 'log-1', text: 'what is a container?' });
+  assert.equal(ctx.calls.postMessage.length, 2);
+  assert.equal(ctx.calls.postMessage[1].text, 'Voice: what is a container?\nBot: Answer to what is a container?');
+
+  // A rapid repeat or a quick burst is dropped from the DM, not the reply.
+  now += 200;
+  const burst = await postAnswer(ctx.baseUrl, { sessionId: 'log-1', text: 'what is a layer?' });
+  assert.equal(burst.status, 200);
+  assert.equal(ctx.calls.postMessage.length, 2);
+
+  now += 2000;
+  await postAnswer(ctx.baseUrl, { sessionId: 'log-1', text: 'what is a container?' });
+  assert.equal(ctx.calls.postMessage.length, 2);
+
+  // After the duplicate window, the same question logs again.
+  now += 11000;
+  await postAnswer(ctx.baseUrl, { sessionId: 'log-1', text: 'what is a container?' });
+  assert.equal(ctx.calls.postMessage.length, 3);
+});
+
+test('/voice/answer keeps the spoken reply when the Slack DM log fails', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => 'AI answer should not be used.',
+    backupAi: async () => 'Still spoken.',
+    postMessage: async () => { throw new Error('Slack down'); },
+  });
+  t.after(ctx.close);
+
+  const response = await postAnswer(ctx.baseUrl, { sessionId: 'log-fail', text: 'what is Docker?' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { reply: 'Still spoken.' });
   assert.equal(ctx.calls.postMessage.length, 1);
 });
 

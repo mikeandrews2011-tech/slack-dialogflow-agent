@@ -97,7 +97,7 @@ export function createSlackHistory({
       'SELECT question, answer FROM',
       source,
       `WHERE user_id = '${userId}'`,
-      "AND kind IN ('chat', 'project_request')",
+      "AND kind IN ('chat', 'voice_web', 'project_request')",
       'AND ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 7 DAY)',
       'ORDER BY ts DESC',
       `LIMIT ${Number(maxRows) || HISTORY_MAX_ROWS}`,
@@ -159,6 +159,15 @@ export function createSlackHistory({
 
   return {
     load,
+    /** Drop one cached user so the next Slack reply sees fresh voice turns. */
+    invalidate(userId) {
+      const id = typeof userId === 'string' ? userId.trim() : '';
+      if (id) {
+        cache.delete(id);
+      } else {
+        cache.clear();
+      }
+    },
     clear() {
       cache.clear();
     },

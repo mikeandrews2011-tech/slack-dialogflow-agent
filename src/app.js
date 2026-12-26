@@ -40,7 +40,9 @@ import { MAX_AUDIO_BYTES } from './transcribe.js';
 import { lookupPhoneWeather } from './weather.js';
 import {
   createVoiceToken,
+  createVoiceTurnGuard,
   extractVoiceAudio,
+  formatVoiceTurnLog,
   MAX_VOICE_SESSION_CHARS,
   MAX_VOICE_TEXT_CHARS,
   renderTalkHandoff,
@@ -261,6 +263,11 @@ export function createApp({
       typeof talkLive.ownerSlackUserId === 'string' &&
       talkLive.ownerSlackUserId.trim()) ||
     DEFAULT_OWNER_SLACK_USER_ID;
+  const voiceTurnGuard = createVoiceTurnGuard({
+    ...(typeof webhookOptions.logNow === 'function'
+      ? { now: webhookOptions.logNow }
+      : {}),
+  });
   const talkLiveUrl = talkLiveEnabled
     ? buildTalkLiveUrl({
         baseUrl: talkLiveBaseUrl,
@@ -307,6 +314,43 @@ export function createApp({
       logger.warn?.('Agent voice synthesis failed: %s', error?.message ?? error);
     }
     return null;
+  }
+
+  // Mirror one voice exchange into Mike's CASE11 DM in a short fixed format.
+  // Slack errors and the small spam guard never break the spoken reply.
+  async function mirrorVoiceTurn(sessionId, text, reply) {
+    const messageText = formatVoiceTurnLog(text, reply);
+    if (!messageText) {
+      return 'empty';
+    }
+    if (!voiceTurnGuard.allow({ key: sessionId, text: messageText })) {
+      return 'throttled';
+    }
+    try {
+      await postMessage({ channel: talkLiveUserId, text: messageText });
+      return 'posted';
+    } catch (error) {
+      logger.error('Voice turn Slack log failed: %s', error?.message ?? error);
+      return 'failed';
+    }
+  }
+
+  // A voice turn is fresh in BigQuery only after the buffered log flush, and
+  // the Slack history cache must not hide it. Both steps are best effort.
+  function refreshHistoryAfterVoiceTurn() {
+    try {
+      slackHistory?.invalidate?.(talkLiveUserId);
+    } catch {
+      // ignore cache errors
+    }
+    try {
+      const pending = eventLogger?.flush?.();
+      if (pending && typeof pending.catch === 'function') {
+        pending.catch(() => {});
+      }
+    } catch {
+      // ignore flush errors
+    }
   }
 
   function requireVoiceToken(req, res, next) {
@@ -383,7 +427,7 @@ export function createApp({
           kind: 'project_request',
           source: 'web',
           sessionId,
-          userId: memoryKey,
+          userId: talkLiveUserId,
           question: text,
           answer: reply,
           intent: 'project_request',
@@ -396,6 +440,9 @@ export function createApp({
             ...(projectRequest.details ? {} : { noDetails: true }),
           },
         });
+        if (sent) {
+          refreshHistoryAfterVoiceTurn();
+        }
         res.status(200).json({ reply });
         return;
       }
@@ -417,19 +464,23 @@ export function createApp({
             voiceMemory.add(memoryKey, 'user', text);
             voiceMemory.add(memoryKey, 'model', reply);
           }
-          const audio = await readReplyWithAgentVoice(reply);
+          const [audio, dmLog] = await Promise.all([
+            readReplyWithAgentVoice(reply),
+            mirrorVoiceTurn(sessionId, text, reply),
+          ]);
           logEvent({
             kind: 'voice_web',
             source: 'web',
             sessionId,
-            userId: memoryKey,
+            userId: talkLiveUserId,
             question: text,
             answer: reply,
             intent: 'fast_path',
             durationMs: Date.now() - startedAt,
             ok: true,
-            meta: { fastPath: true, path: 'fast_path', hasAudio: Boolean(audio) },
+            meta: { fastPath: true, path: 'fast_path', hasAudio: Boolean(audio), dmLog },
           });
+          refreshHistoryAfterVoiceTurn();
           res.status(200).json({ reply, ...(audio ?? {}) });
           return;
         }
@@ -453,19 +504,23 @@ export function createApp({
           logger,
         });
         const reply = sanitizeVoiceReply(outcome?.reply) || VOICE_FALLBACK_REPLY;
-        const audio = await readReplyWithAgentVoice(reply);
+        const [audio, dmLog] = await Promise.all([
+          readReplyWithAgentVoice(reply),
+          mirrorVoiceTurn(sessionId, text, reply),
+        ]);
         logEvent({
           kind: 'voice_web',
           source: 'web',
           sessionId,
-          userId: memoryKey,
+          userId: talkLiveUserId,
           question: text,
           answer: reply,
           intent: outcome?.intentName || undefined,
           durationMs: Date.now() - startedAt,
           ok: true,
-          meta: { fastPath: false, path: outcome?.path || 'ai', hasAudio: Boolean(audio) },
+          meta: { fastPath: false, path: outcome?.path || 'ai', hasAudio: Boolean(audio), dmLog },
         });
+        refreshHistoryAfterVoiceTurn();
         res.status(200).json({ reply, ...(audio ?? {}) });
       } catch (error) {
         logger.error('Voice answer failed: %s', error?.message ?? error);

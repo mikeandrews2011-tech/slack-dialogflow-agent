@@ -71,7 +71,7 @@ test('Slack history loads recent rows oldest first and builds the context block'
   assert.equal(body.useLegacySql, false);
   assert.match(body.query, /FROM `slack-bot-518722\.slack_bot_logs\.bot_events`/);
   assert.match(body.query, /user_id = 'U1'/);
-  assert.match(body.query, /kind IN \('chat', 'project_request'\)/);
+  assert.match(body.query, /kind IN \('chat', 'voice_web', 'project_request'\)/);
   assert.match(body.query, /INTERVAL 7 DAY/);
   assert.match(body.query, /ORDER BY ts DESC LIMIT 20/);
   assert.match(
@@ -113,6 +113,15 @@ test('Slack history is cached per user for about 60 seconds', async () => {
   now += 61000;
   await history.load('U1');
   assert.equal(calls.query.length, 3);
+  await history.load('U2');
+  assert.equal(calls.query.length, 4);
+
+  // A new voice turn invalidates only that user's cached history.
+  history.invalidate('U1');
+  await history.load('U1');
+  assert.equal(calls.query.length, 5);
+  await history.load('U2');
+  assert.equal(calls.query.length, 5);
 });
 
 test('Slack history returns an honest empty context when the query has no rows', async () => {

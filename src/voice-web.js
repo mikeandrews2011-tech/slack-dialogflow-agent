@@ -20,6 +20,74 @@ export const VOICE_TRANSCRIBE_EMPTY =
 export const VOICE_TRANSCRIBE_BAD_TYPE =
   'I could not read that recording. Please try again.';
 
+export const VOICE_LOG_QUESTION_MAX_CHARS = 300;
+export const VOICE_LOG_ANSWER_MAX_CHARS = 400;
+export const VOICE_LOG_MIN_INTERVAL_MS = 1000;
+export const VOICE_LOG_DUPLICATE_WINDOW_MS = 10 * 1000;
+export const VOICE_LOG_WINDOW_MS = 60 * 1000;
+export const VOICE_LOG_MAX_PER_WINDOW = 20;
+
+function clipText(value, max) {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) {
+    return '';
+  }
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** One short Slack DM line pair for a voiced question and its answer. */
+export function formatVoiceTurnLog(question, answer) {
+  const q = clipText(question, VOICE_LOG_QUESTION_MAX_CHARS);
+  const a = clipText(answer, VOICE_LOG_ANSWER_MAX_CHARS);
+  if (!q || !a) {
+    return '';
+  }
+  return `Voice: ${q}\nBot: ${a}`;
+}
+
+/**
+ * Small guard for the voice DM mirror. Rapid repeats are dropped, but a
+ * normal one-at-a-time spoken exchange passes. All state is per process.
+ */
+export function createVoiceTurnGuard({
+  now = () => Date.now(),
+  minIntervalMs = VOICE_LOG_MIN_INTERVAL_MS,
+  duplicateWindowMs = VOICE_LOG_DUPLICATE_WINDOW_MS,
+  windowMs = VOICE_LOG_WINDOW_MS,
+  maxPerWindow = VOICE_LOG_MAX_PER_WINDOW,
+} = {}) {
+  let lastAt = -Infinity;
+  const times = [];
+  const seen = new Map();
+
+  return {
+    allow({ key = '', text = '' } = {}) {
+      const current = Number(now());
+      const stamp = `${key}\n${text}`;
+      const lastSeen = seen.get(stamp);
+      if (lastSeen !== undefined && current - lastSeen < duplicateWindowMs) {
+        return false;
+      }
+      if (current - lastAt < minIntervalMs) {
+        return false;
+      }
+      while (times.length > 0 && current - times[0] > windowMs) {
+        times.shift();
+      }
+      if (times.length >= maxPerWindow) {
+        return false;
+      }
+      lastAt = current;
+      times.push(current);
+      seen.set(stamp, current);
+      while (seen.size > 500) {
+        seen.delete(seen.keys().next().value);
+      }
+      return true;
+    },
+  };
+}
+
 /** Random per-process token that keeps the voice API away from random callers. */
 export function createVoiceToken() {
   return randomBytes(24).toString('hex');

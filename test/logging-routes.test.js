@@ -232,12 +232,15 @@ test('voice page answer logs a voice_web row', async (t) => {
   assert.equal(row.kind, 'voice_web');
   assert.equal(row.source, 'web');
   assert.equal(row.sessionId, 'log-session-1');
-  assert.equal(row.userId, 'voice-web:log-session-1');
+  assert.equal(row.userId, 'UCPJ17CKW');
   assert.equal(row.question, 'what can you do');
   assert.equal(row.answer, 'Voice answer.');
   assert.equal(row.ok, true);
   assert.equal(typeof row.durationMs, 'number');
   assert.equal(row.meta.path, 'ai');
+  assert.equal(row.meta.dmLog, 'posted');
+  assert.equal(ctx.calls.postMessage[0].channel, 'UCPJ17CKW');
+  assert.equal(ctx.calls.postMessage[0].text, 'Voice: what can you do\nBot: Voice answer.');
 
   const fast = await fetch(`${ctx.baseUrl}/voice/answer`, {
     method: 'POST',
