@@ -4,7 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.CASE11_WIDGET_PORT || 47832);
@@ -16,6 +16,38 @@ let listenCounter = 1;
 let lastHeartbeat = 0;
 let cachedToken = '';
 let browserProcess = null;
+let schemeRegistered = false;
+
+const SCHEME = 'case11voice';
+
+// Register case11voice://talk for the current Windows user. No admin is needed.
+function registerProtocol() {
+  if (process.platform !== 'win32') return false;
+  const exe = process.execPath;
+  const key = `HKCU\\Software\\Classes\\${SCHEME}`;
+  const baseArgs = ['add', key];
+  const run = (args) => {
+    try {
+      const result = spawnSync('reg.exe', args, { windowsHide: true });
+      return result.status === 0;
+    } catch {
+      return false;
+    }
+  };
+  const ok1 = run([...baseArgs, '/ve', '/d', 'URL:CASE11 Voice Protocol', '/f']);
+  const ok2 = run([...baseArgs, '/v', 'URL Protocol', '/d', '', '/f']);
+  const ok3 = run([
+    'add',
+    `${key}\\shell\\open\\command`,
+    '/ve',
+    '/d',
+    `"${exe}" "%1"`,
+    '/f',
+  ]);
+  return ok1 && ok2 && ok3;
+}
+
+schemeRegistered = registerProtocol();
 
 const widgetHtml = fs.readFileSync(path.join(__dirname, 'widget.html'), 'utf8');
 const openHtml = fs.readFileSync(path.join(__dirname, 'open.html'), 'utf8');
@@ -226,6 +258,17 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (req.method === 'GET' && route === '/api/status') {
+    sendJson(res, 200, { ready: true, scheme: SCHEME, schemeRegistered });
+    return;
+  }
+
+  if (req.method === 'POST' && route === '/api/register') {
+    schemeRegistered = registerProtocol();
+    sendJson(res, 200, { ready: true, scheme: SCHEME, schemeRegistered });
+    return;
+  }
+
   if (req.method === 'GET' && route === '/api/config') {
     proxy(req, res, '/voice/config');
     return;
@@ -247,7 +290,12 @@ const server = http.createServer((req, res) => {
 
 server.on('error', (error) => {
   if (error && error.code === 'EADDRINUSE') {
-    process.exit(0);
+    // A second launch (for example from case11voice://talk) tells the running
+    // widget to open and listen, then exits. No new window is created here.
+    fetch(`http://${HOST}:${PORT}/open`)
+      .catch(() => {})
+      .finally(() => process.exit(0));
+    return;
   }
   process.exit(1);
 });

@@ -27,7 +27,7 @@ const VOICE_TOKEN = 'test-voice-token';
 const OWNER = 'UCPJ17CKW';
 const DM_CHANNEL = 'D0B2JMUH43B';
 const BASE = 'https://slack-bot-luu5.onrender.com';
-const TALK_LIVE_URL = `${BASE}/voice/open?key=${VOICE_TOKEN}`;
+const TALK_LIVE_URL = 'case11voice://talk';
 const silentLogger = { error() {}, warn() {}, log() {} };
 
 function dmEvent(
@@ -122,15 +122,13 @@ function signRequest(rawBody, timestamp = Math.floor(Date.now() / 1000)) {
   return { timestamp: String(timestamp), signature };
 }
 
-test('Talk live URL uses the handoff path and keeps the access key', () => {
+test('Talk live URL is the one custom link for Windows and Android', () => {
   assert.equal(
     buildTalkLiveUrl({ baseUrl: `${BASE}/`, token: 'abc123' }),
-    `${BASE}/voice/open?key=abc123`,
+    'case11voice://talk',
   );
-  assert.equal(
-    buildTalkLiveUrl({ token: '' }),
-    `${BASE}/voice/open`,
-  );
+  assert.equal(buildTalkLiveUrl({ token: '' }), 'case11voice://talk');
+  assert.equal(buildTalkLiveUrl(), 'case11voice://talk');
 });
 
 test('talkLiveBlocks keeps the reply text and adds the Talk live URL button', () => {
@@ -266,7 +264,7 @@ test('a Mike DM text reply gets the Talk live button with the voice key', async 
   assert.equal(button.type, 'button');
   assert.equal(button.text.text, 'Talk live');
   assert.equal(button.url, TALK_LIVE_URL);
-  assert.match(button.url, /\/voice\/open\?key=/);
+  assert.equal(button.url, 'case11voice://talk');
 });
 
 test('the Talk live button stays off channels, threads, other users, help, and errors', async () => {
@@ -384,7 +382,7 @@ test('the signed Slack webhook path builds the live button from the voice token'
   assert.equal(posted[0].text, 'Hello Mike.');
   const button = posted[0].blocks[1].elements[0];
   assert.equal(button.text.text, 'Talk live');
-  assert.equal(button.url, `${BASE}/voice/open?key=${VOICE_TOKEN}`);
+  assert.equal(button.url, 'case11voice://talk');
 
   const launcher = await fetch(`${baseUrl}/voice/open`);
   assert.equal(launcher.status, 200);

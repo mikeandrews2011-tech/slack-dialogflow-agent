@@ -33,6 +33,8 @@
   .entry.bot { align-self: flex-start; background: var(--bot-bg); color: var(--bot-text); }
   .entry.note { align-self: center; background: var(--note-bg); color: var(--note-text); font-size: 0.74rem; text-align: center; }
   .who { display: block; font-size: 0.64rem; opacity: 0.75; margin-bottom: 2px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .ready { margin: 0; font-size: 0.76rem; line-height: 1.3; color: var(--muted); text-align: center; }
+  button.linkbtn { margin-top: 4px; padding: 5px 10px; border: 1px solid var(--card-border); border-radius: 9px; background: transparent; color: var(--text); font-size: 0.72rem; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -41,6 +43,8 @@
     <span class="badge">CASE11</span>
     <h1>Talk to Mike's App</h1>
   </header>
+  <p id="readyLine" class="ready">Ready.</p>
+  <button id="registerBtn" type="button" class="linkbtn hidden">Set Talk live link</button>
   <div class="mic-wrap">
     <button id="micBtn" class="mic" type="button" aria-label="Start talking" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 15.5a3.5 3.5 0 0 0 3.5-3.5V6a3.5 3.5 0 1 0-7 0v6a3.5 3.5 0 0 0 3.5 3.5Zm5.25-3.5a.75.75 0 0 0-1.5 0 3.75 3.75 0 0 1-7.5 0 .75.75 0 0 0-1.5 0 5.25 5.25 0 0 0 4.5 5.2V19h-2a.75.75 0 0 0 0 1.5h5.5a.75.75 0 0 0 0-1.5h-2v-1.8a5.25 5.25 0 0 0 4.5-5.2Z"/></svg>
@@ -294,6 +298,31 @@
     sendBtn.classList.add('hidden');
     try { recorder.stop(); } catch (e) {}
   });
+
+  function refreshStatus() {
+    fetch('/api/status', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        var line = document.getElementById('readyLine');
+        var btn = document.getElementById('registerBtn');
+        if (data && data.schemeRegistered) {
+          line.textContent = 'Ready. Talk live link is set.';
+          btn.classList.add('hidden');
+        } else if (data && data.scheme) {
+          line.textContent = 'Ready. Tap to set the Talk live link.';
+          btn.classList.remove('hidden');
+        } else {
+          line.textContent = 'Ready.';
+        }
+      })
+      .catch(function () { document.getElementById('readyLine').textContent = 'Ready.'; });
+  }
+  document.getElementById('registerBtn').addEventListener('click', function () {
+    fetch('/api/register', { method: 'POST' })
+      .catch(function () {})
+      .finally(refreshStatus);
+  });
+  refreshStatus();
 
   // Start listening on first load and each time the Slack Talk live handoff runs.
   var handledListen = 0;

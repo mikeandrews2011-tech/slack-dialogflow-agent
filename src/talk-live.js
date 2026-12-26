@@ -17,9 +17,12 @@ function buildUrl(path, { baseUrl = DEFAULT_PUBLIC_BASE_URL, token } = {}) {
   return url.toString();
 }
 
-/** The handoff URL used by the Slack button. It opens the Windows widget. */
-export function buildTalkLiveUrl(options = {}) {
-  return buildUrl('/voice/open', options);
+/** One custom link that opens the Windows widget or the Android app. */
+export const TALK_LIVE_SCHEME_URL = 'case11voice://talk';
+
+/** The Talk live button URL. It opens the voice app with no browser page. */
+export function buildTalkLiveUrl() {
+  return TALK_LIVE_SCHEME_URL;
 }
 
 function textSectionBlocks(rawText) {
