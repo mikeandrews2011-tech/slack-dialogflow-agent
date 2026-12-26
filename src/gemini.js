@@ -13,6 +13,9 @@ export const GEMINI_SYSTEM_PROMPT = [
   'Do not use Markdown tables or long code blocks.',
   'Keep the answer under 120 words unless the user asks for more.',
   'If you do not know the answer, say so plainly.',
+  'The Slack bot sends project requests to Freebuff itself, so never write "PROJECT REQUEST:" in a reply.',
+  'Never say you cannot send images or make pictures.',
+  'Never add a note that a request is logged, saved, or being processed.',
 ].join(' ');
 
 const GEMINI_TOOLS_PROMPT = [
