@@ -74,6 +74,7 @@ function loadConfig(env = process.env) {
     geminiApiKey: env.GEMINI_API_KEY?.trim() || undefined,
     geminiModel: env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL,
     geminiTtsModel: env.GEMINI_TTS_MODEL?.trim() || undefined,
+    dialogflowWebhookToken: env.DIALOGFLOW_WEBHOOK_TOKEN?.trim() || undefined,
     googleClientId: env.GOOGLE_CLIENT_ID?.trim() || undefined,
     googleClientSecret: env.GOOGLE_CLIENT_SECRET?.trim() || undefined,
     googleRefreshToken: env.GOOGLE_REFRESH_TOKEN?.trim() || undefined,
@@ -148,6 +149,7 @@ function main() {
         token: config.slackBotToken,
         ...file,
       }),
+    dialogflowWebhookToken: config.dialogflowWebhookToken,
   });
 
   const server = app.listen(config.port, '0.0.0.0', () => {
@@ -176,6 +178,11 @@ function main() {
       google.configured
         ? 'Google tools on: Gmail, Calendar, Drive, Sheets.'
         : `Google tools are off. Open ${GOOGLE_OAUTH_START_URL} once to connect.`,
+    );
+    console.log(
+      config.dialogflowWebhookToken
+        ? 'Phone webhook on: POST /dialogflow-webhook (token required).'
+        : 'Phone webhook off. Set DIALOGFLOW_WEBHOOK_TOKEN to turn on /dialogflow-webhook.',
     );
   });
 

@@ -5,6 +5,7 @@ import {
   createEventDeduplicator,
   processSlackEvent,
 } from './bot.js';
+import { answerMessage } from './brain.js';
 import {
   buildGoogleAuthUrl,
   createGoogleClient,
@@ -13,6 +14,16 @@ import {
   GOOGLE_OAUTH_START_URL,
 } from './google.js';
 import { verifySlackSignature } from './slack.js';
+import {
+  buildWebhookResponse,
+  parseWebhookRequest,
+  tokenMatches,
+  WEBHOOK_TOKEN_HEADER,
+  WEBHOOK_UNAVAILABLE_REPLY,
+} from './webhook.js';
+
+const WEBHOOK_MEMORY_TTL_MS = 30 * 60 * 1000;
+const WEBHOOK_MAX_CONVERSATIONS = 200;
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => {
@@ -56,6 +67,8 @@ export function createApp({
   postMessage,
   speech,
   uploadFile,
+  dialogflowWebhookToken,
+  webhookMemory,
   googleAuth = {},
   logger = console,
 }) {
@@ -76,12 +89,64 @@ export function createApp({
   const pending = new Set();
   const deduplicator = createEventDeduplicator();
   const memory = createConversationMemory();
+  const callMemory =
+    webhookMemory ??
+    createConversationMemory({
+      maxMessages: 6,
+      maxConversations: WEBHOOK_MAX_CONVERSATIONS,
+      ttlMs: WEBHOOK_MEMORY_TTL_MS,
+    });
 
   app.disable('x-powered-by');
 
   app.get('/healthz', (req, res) => {
     res.json({ status: 'ok' });
   });
+
+  // Dialogflow ES webhook for phone gateways and other voice integrations.
+  // The shared secret header keeps the route closed. Caller text is not logged.
+  app.post(
+    '/dialogflow-webhook',
+    express.json({ type: ['application/json', 'application/*+json'], limit: '100kb' }),
+    async (req, res) => {
+      if (
+        !tokenMatches(
+          dialogflowWebhookToken,
+          req.get(WEBHOOK_TOKEN_HEADER),
+        )
+      ) {
+        res.status(401).json({ error: 'Unauthorized.' });
+        return;
+      }
+
+      const request = parseWebhookRequest(req.body);
+      if (!request.session || !request.text) {
+        res.status(400).json({ error: 'Missing session or queryResult.queryText.' });
+        return;
+      }
+
+      let reply = WEBHOOK_UNAVAILABLE_REPLY;
+      try {
+        const outcome = await answerMessage({
+          text: request.text,
+          userId: request.session,
+          conversationKey: request.session,
+          sessionId: request.session,
+          dialogflow,
+          ai,
+          memory: callMemory,
+          logger,
+        });
+        reply = outcome.reply;
+      } catch (error) {
+        logger.error('Dialogflow webhook failed: %s', error?.message ?? error);
+      }
+
+      res.status(200).json(
+        buildWebhookResponse({ reply, source: request.source }),
+      );
+    },
+  );
 
   app.get('/oauth2/start', (req, res) => {
     const clientId =
