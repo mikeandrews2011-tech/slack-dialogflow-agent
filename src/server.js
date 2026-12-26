@@ -14,6 +14,7 @@ import {
   DEFAULT_GOOGLE_REDIRECT_URI,
   GOOGLE_OAUTH_START_URL,
 } from './google.js';
+import { createGroqService, DEFAULT_GROQ_MODEL } from './groq.js';
 import { postSlackMessage, uploadSlackFile } from './slack.js';
 import { createSpeech } from './speech.js';
 import { createToolbox, createTodoStore } from './tools.js';
@@ -71,6 +72,8 @@ function loadConfig(env = process.env) {
     dialogflowLanguageCode: env.DIALOGFLOW_LANGUAGE_CODE?.trim() || 'en',
     keyFilename: inlineJson ? undefined : keyFilename,
     credentials: inlineJson ? parseServiceAccountJson(inlineJson) : undefined,
+    groqApiKey: env.GROQ_API_KEY?.trim() || undefined,
+    groqModel: env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL,
     geminiApiKey: env.GEMINI_API_KEY?.trim() || undefined,
     geminiModel: env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL,
     geminiTtsModel: env.GEMINI_TTS_MODEL?.trim() || undefined,
@@ -128,10 +131,23 @@ function main() {
     );
   }
 
+  let backupAi;
+  if (config.groqApiKey) {
+    backupAi = createGroqService({
+      apiKey: config.groqApiKey,
+      model: config.groqModel,
+    });
+  } else {
+    console.warn(
+      'Warning: GROQ_API_KEY is not set. Plain fallback answers use Gemini only.',
+    );
+  }
+
   const app = createApp({
     signingSecret: config.slackSigningSecret,
     dialogflow,
     ai,
+    backupAi,
     googleAuth: {
       clientId: config.googleClientId,
       clientSecret: config.googleClientSecret,
@@ -160,8 +176,13 @@ function main() {
       `Slack Events URL: https://<your-public-host>/slack/events`,
     );
     console.log(
+      backupAi
+        ? `Plain fallback answers use Groq model first: ${backupAi.model}, then Gemini.`
+        : 'Groq backup is off. Set GROQ_API_KEY to turn it on.',
+    );
+    console.log(
       ai
-        ? `Dialogflow fallback answers use Gemini model: ${ai.model}`
+        ? `Dialogflow fallback and tool answers use Gemini model: ${ai.model}`
         : 'Gemini fallback is off. Set GEMINI_API_KEY to turn it on.',
     );
     if (ai) {

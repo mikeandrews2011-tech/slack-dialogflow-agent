@@ -90,6 +90,7 @@ export function createApp({
   signingSecret,
   dialogflow,
   ai,
+  backupAi,
   postMessage,
   speech,
   uploadFile,
@@ -107,6 +108,9 @@ export function createApp({
   }
   if (ai && typeof ai.generateReply !== 'function') {
     throw new Error('The AI service must provide generateReply.');
+  }
+  if (backupAi && typeof backupAi.generateReply !== 'function') {
+    throw new Error('The backup AI service must provide generateReply.');
   }
   if (typeof postMessage !== 'function') {
     throw new Error('A Slack postMessage function is required.');
@@ -258,6 +262,7 @@ export function createApp({
           sessionId: request.session,
           dialogflow: requestDialogflow,
           ai,
+          backupAi,
           memory: callMemory,
           ...(isTelephony ? { limits: webhookGeminiLimits } : {}),
           logger,
@@ -479,6 +484,7 @@ export function createApp({
       const task = processSlackEvent(payload, {
         dialogflow,
         ai,
+        backupAi,
         memory,
         postMessage,
         speech,
