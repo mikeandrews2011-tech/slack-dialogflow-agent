@@ -1,11 +1,12 @@
 import { searchNewsItems } from './search.js';
-import { fetchSportsSummaries } from './sports.js';
+import { fetchSportsSummaries, lookupNextGame } from './sports.js';
 import { DEFAULT_WEATHER_CITY, lookupPhoneWeather } from './weather.js';
 
 export const WEATHER_CACHE_TTL_MS = 15 * 60 * 1000;
 export const NEWS_CACHE_TTL_MS = 60 * 60 * 1000;
 export const SPORTS_CACHE_TTL_MS = 60 * 60 * 1000;
 export const SPORTS_MAX_AGE_MS = 2 * 60 * 60 * 1000;
+export const NEXT_GAME_TTL_MS = 10 * 60 * 1000;
 export const SEEN_CITY_TTL_MS = 24 * 60 * 60 * 1000;
 export const WARM_TIMEOUT_MS = 8000;
 
@@ -29,10 +30,12 @@ export function createPreloadCache({
   weatherLookup = lookupPhoneWeather,
   newsSearch = searchNewsItems,
   sportsFetcher = fetchSportsSummaries,
+  nextGameLookup = lookupNextGame,
   logger = console,
 } = {}) {
   const weather = new Map();
   const seenCities = new Map();
+  const nextGames = new Map();
   let news = null;
   let sports = null;
 
@@ -101,6 +104,60 @@ export function createPreloadCache({
       updatedAt: isoTime(sports?.updatedAt),
       items: fresh ? sports.data : [],
     };
+  }
+
+  /**
+   * Fetch fresh scoreboard summaries on demand and replace the cache. Used by
+   * the Slack fast path when the cache is cold; phone keeps cache-only reads.
+   */
+  async function getSports({ timeoutMs } = {}) {
+    const items = await sportsFetcher(
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {},
+    );
+    if (!Array.isArray(items) || items.length === 0) {
+      throw new Error('Sports lookup returned no items.');
+    }
+    sports = { data: items, updatedAt: now() };
+    return sports.data;
+  }
+
+  /**
+   * Next game for one team from ESPN, cached per team for 10 minutes. A good
+   * answer also refreshes the matching sports cache entry.
+   */
+  async function getNextGame(teamKey, { timeoutMs } = {}) {
+    const key = String(teamKey ?? '').trim();
+    if (!key) {
+      throw new Error('A team is required.');
+    }
+    const entry = nextGames.get(key);
+    const age = entry ? Math.max(0, now() - entry.updatedAt) : Infinity;
+    if (entry && age < NEXT_GAME_TTL_MS) {
+      return entry.summary;
+    }
+    const summary = await nextGameLookup(
+      key,
+      Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {},
+    );
+    const text = typeof summary === 'string' ? summary.trim() : '';
+    if (!text) {
+      throw new Error('Next game lookup returned no text.');
+    }
+    nextGames.set(key, { summary: text, updatedAt: now() });
+    if (sports && Array.isArray(sports.data)) {
+      let changed = false;
+      const data = sports.data.map((item) => {
+        if (item?.key === key && item.summary !== text) {
+          changed = true;
+          return { ...item, summary: text };
+        }
+        return item;
+      });
+      if (changed) {
+        sports = { data, updatedAt: now() };
+      }
+    }
+    return text;
   }
 
   async function refreshWeather(results) {
@@ -253,6 +310,8 @@ export function createPreloadCache({
   return {
     getWeather,
     getNews,
+    getSports,
+    getNextGame,
     readSports,
     refreshAll,
     status,
