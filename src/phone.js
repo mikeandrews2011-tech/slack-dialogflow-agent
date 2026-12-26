@@ -6,7 +6,7 @@ import {
   STATION_SEARCH_FAILED_REPLY,
 } from './radio.js';
 import { searchNewsItems } from './search.js';
-import { SPORTS_STALE_REPLY } from './sports.js';
+import { SPORTS_SERVICE_FAILED_REPLY, SPORTS_STALE_REPLY } from './sports.js';
 import { CHICAGO_TIME_ZONE } from './tools.js';
 import {
   DEFAULT_WEATHER_CITY,
@@ -24,6 +24,12 @@ export const PHONE_GEMINI_TOOL_ROUNDS = 2;
 
 export const PHONE_NEWS_FAILED_REPLY =
   'Sorry, I could not get the news right now. Please try again in a moment.';
+
+// Slack on-demand sports lookups stay short so a reply is not delayed.
+export const SPORTS_LOOKUP_TIMEOUT_MS = 2500;
+
+export const WHICH_TEAM_REPLY =
+  'Which Minnesota team do you mean? I can check the Vikings, Timberwolves, Twins, Wild, Lynx, or Minnesota United.';
 
 const NEWS_PHRASES = new Set([
   'news',
@@ -111,7 +117,7 @@ export function parseWeatherQuestion(text) {
 
 const SPORTS_TEAM_PATTERNS = [
   ['vikings', /\bvikings\b/],
-  ['timberwolves', /\btimberwolves\b/],
+  ['timberwolves', /\b(?:timberwolves|wolves)\b/],
   ['twins', /\btwins\b/],
   ['wild', /\bwild\b/],
   ['lynx', /\blynx\b/],
@@ -121,18 +127,63 @@ const SPORTS_TEAM_PATTERNS = [
 const SPORTS_HINT =
   /\b(?:scores?|doing|plays?|playing|played|games?|won|win|lose|lost|results?|how's|how are|how did|how is|update|latest)\b/;
 
+function isNextGameQuestion(value) {
+  return (
+    /\bnext (?:game|match|one|time)\b/.test(value) ||
+    /\bwhen\b.*\b(?:play|plays|playing|game|match)\b/.test(value) ||
+    /\bwho\b.*\b(?:play|plays|playing)\b/.test(value) ||
+    /\bnext (?:play|plays|playing|opponent)\b/.test(value)
+  );
+}
+
+// Short follow-ups with no team name: the team comes from recent history.
+const SPORTS_FOLLOW_UP_RE =
+  /^(?:so |and |ok(?:ay)? |hey |please )*(?:when(?:'s| is) (?:there |the |their )?next (?:game|match|one)|when (?:is|are) (?:there|the|their) next (?:game|match)|when do they play(?: next)?|when do (?:they|we) play next|who do they play(?: next)?|what about (?:them|their next game|next game|that)|next game|and next game)\b/;
+
+/** Find a Minnesota team key in any text, or '' when none is named. */
+export function teamFromText(text) {
+  const value = normalizeText(text);
+  if (!value) {
+    return '';
+  }
+  for (const [team, pattern] of SPORTS_TEAM_PATTERNS) {
+    if (pattern.test(value)) {
+      return team;
+    }
+  }
+  return '';
+}
+
 /**
- * Find a phone sports question. A team name gives that team, otherwise the
+ * Find a sports question. A team name gives that team; a short follow-up such
+ * as "when is there next game" returns matched with no team and followUp true
+ * so the caller can resolve the team from recent history. Otherwise the
  * question asks about Minnesota sports in general.
  */
 export function parseSportsQuestion(text) {
   const value = normalizeText(text);
   if (!value) {
-    return { matched: false, team: '' };
+    return { matched: false, team: '', nextGame: false, followUp: false };
   }
   for (const [team, pattern] of SPORTS_TEAM_PATTERNS) {
-    if (pattern.test(value) && SPORTS_HINT.test(value)) {
-      return { matched: true, team };
+    if (!pattern.test(value)) {
+      continue;
+    }
+    if (SPORTS_HINT.test(value) || isNextGameQuestion(value)) {
+      return {
+        matched: true,
+        team,
+        nextGame: isNextGameQuestion(value),
+        followUp: false,
+      };
+    }
+    if (/^(?:what about|how about|and)\b/.test(value)) {
+      return {
+        matched: true,
+        team,
+        nextGame: /\bnext\b/.test(value),
+        followUp: true,
+      };
     }
   }
   if (
@@ -140,9 +191,17 @@ export function parseSportsQuestion(text) {
     /^(?:minnesota )?scores(?: today)?$/.test(value) ||
     /^how are (?:the )?(?:minnesota )?teams(?: doing)?$/.test(value)
   ) {
-    return { matched: true, team: '' };
+    return {
+      matched: true,
+      team: '',
+      nextGame: isNextGameQuestion(value),
+      followUp: false,
+    };
   }
-  return { matched: false, team: '' };
+  if (SPORTS_FOLLOW_UP_RE.test(value)) {
+    return { matched: true, team: '', nextGame: true, followUp: true };
+  }
+  return { matched: false, team: '', nextGame: false, followUp: false };
 }
 
 /**
@@ -276,6 +335,9 @@ export async function runPhoneFastPath({
   newsSearch = searchNewsItems,
   weatherLookup = lookupPhoneWeather,
   readSports = () => ({ fresh: false, ageMs: null, items: [] }),
+  sportsFetch,
+  nextGameLookup,
+  sportsTeam = '',
   logger = console,
 } = {}) {
   const raw = String(text ?? '').trim();
@@ -312,6 +374,31 @@ export async function runPhoneFastPath({
 
   const sports = parseSportsQuestion(normalized);
   if (sports.matched) {
+    const team = sports.team || sportsTeam || '';
+    // A follow-up with no team and no resolved team goes to the AI, which
+    // has the recent conversation to work with.
+    if (!team && sports.followUp) {
+      return { handled: false, reply: '' };
+    }
+    // Next-game questions use the ESPN team schedule when the caller allows
+    // a live lookup (Slack). A failed call says the score service did not
+    // answer, never the stale line.
+    if (team && sports.nextGame && typeof nextGameLookup === 'function') {
+      try {
+        const summary = await nextGameLookup(team, {
+          timeoutMs: SPORTS_LOOKUP_TIMEOUT_MS,
+        });
+        if (summary) {
+          return { handled: true, reply: summary };
+        }
+      } catch (error) {
+        logger?.error?.(
+          'Sports next game lookup failed: %s',
+          error?.message ?? error,
+        );
+        return { handled: true, reply: SPORTS_SERVICE_FAILED_REPLY };
+      }
+    }
     let cache = { fresh: false, items: [] };
     try {
       cache = await readSports();
@@ -321,12 +408,31 @@ export async function runPhoneFastPath({
         error?.message ?? error,
       );
     }
-    if (!cache?.fresh || !Array.isArray(cache.items) || cache.items.length === 0) {
+    let items =
+      cache?.fresh && Array.isArray(cache.items) ? cache.items : [];
+    // Cold cache: fetch fresh summaries on demand when allowed (Slack).
+    if (items.length === 0 && typeof sportsFetch === 'function') {
+      try {
+        const fetched = await sportsFetch({
+          timeoutMs: SPORTS_LOOKUP_TIMEOUT_MS,
+        });
+        if (Array.isArray(fetched) && fetched.length > 0) {
+          items = fetched;
+        }
+      } catch (error) {
+        logger?.error?.(
+          'Sports on-demand lookup failed: %s',
+          error?.message ?? error,
+        );
+        return { handled: true, reply: SPORTS_SERVICE_FAILED_REPLY };
+      }
+    }
+    if (items.length === 0) {
       return { handled: true, reply: SPORTS_STALE_REPLY };
     }
     return {
       handled: true,
-      reply: formatSportsReply(cache.items, sports.team),
+      reply: formatSportsReply(items, team),
     };
   }
 
