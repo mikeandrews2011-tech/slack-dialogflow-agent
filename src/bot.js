@@ -30,6 +30,70 @@ export { DIALOGFLOW_ERROR_REPLY } from './brain.js';
 const MAX_SEEN_EVENTS = 1000;
 const DEFAULT_MEMORY_TTL_MS = 30 * 60 * 1000;
 
+// Project requests are relay commands for the Freebuff agent. They go to the
+// relay, not the AI or Dialogflow. "start a project ..." always counts.
+// Natural asks like "make me a song" or "picture of a green house" count too,
+// but questions and small chat asks stay with the AI.
+const START_PROJECT_RE = /^start\s+a\s+project(?:\s+|$)/i;
+const PROJECT_QUESTION_RE =
+  /^(?:what|why|how|who|when|where|which|is|are|was|were|do|does|did|should)\b/i;
+const PROJECT_ASK_VERB_RE =
+  /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you)\s+(?:please\s+)?)?(make|create|build|draw|design|generate)\b/i;
+const MAKE_NOT_PROJECT_RE =
+  /\b(?:list|sentence|summary|note|decision|choice|guess|joke|laugh|suggestion|recommend\w*|comparison|calculation|plan|schedule|point|difference|correction|excuse|prediction|estimate|mistake|sense|sure|it|this|that)\b|^the\b/i;
+const PROJECT_NOUN_RE =
+  /^(?:a\s+|an\s+|some\s+)?(?:(?:picture|image|drawing|painting|photo)\s+of\b|(?:song|video|game|app|website|web\s+page|web\s+app|logo|poster)\b)/i;
+const NOUN_NOT_PROJECT_RE =
+  /\b(?:lyrics|meaning|release|date|cast|trailer|price|review|reviews|store|recap|summary|ending|plot)\b|^of\b/i;
+
+/**
+ * Return the project request details for a Slack DM text, or null when the
+ * text is not a project request. The text is collapsed to one line so the
+ * first reply line can start with "PROJECT REQUEST:".
+ */
+export function parseProjectRequest(text) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!value) {
+    return null;
+  }
+
+  const start = value.match(START_PROJECT_RE);
+  if (start) {
+    return { details: value.slice(start[0].length).trim(), explicit: true };
+  }
+
+  if (PROJECT_QUESTION_RE.test(value)) {
+    return null;
+  }
+
+  const verb = value.match(PROJECT_ASK_VERB_RE);
+  if (verb) {
+    const rest = value.slice(verb[0].length).trim();
+    if (!rest) {
+      return null;
+    }
+    if (verb[1].toLowerCase() === 'make' && MAKE_NOT_PROJECT_RE.test(rest)) {
+      return null;
+    }
+    return { details: value, explicit: false };
+  }
+
+  if (value.endsWith('?')) {
+    return null;
+  }
+
+  const noun = value.match(PROJECT_NOUN_RE);
+  if (noun) {
+    const rest = value.slice(noun[0].length).trim();
+    if (!rest || NOUN_NOT_PROJECT_RE.test(rest)) {
+      return null;
+    }
+    return { details: value, explicit: false };
+  }
+
+  return null;
+}
+
 function createSessionId(parts) {
   return createHash('sha256').update(parts.join(':')).digest('hex').slice(0, 32);
 }
@@ -314,13 +378,14 @@ export async function processSlackEvent(
     return true;
   }
 
-  // "start a project ..." is a relay command for the Freebuff agent. It does
-  // not go to the AI or Dialogflow. Only Slack DMs use it.
-  const projectMatch = message.isDm
-    ? messageText.match(/^start\s+a\s+project(?:\s+|$)/i)
+  // Project requests are relay commands for the Freebuff agent. They do not
+  // go to the AI or Dialogflow. Only Slack DMs use them. The reply is a normal
+  // bot DM message so the relay watcher can read it.
+  const projectRequest = message.isDm
+    ? parseProjectRequest(messageText)
     : null;
-  if (projectMatch) {
-    const details = messageText.slice(projectMatch[0].length).trim();
+  if (projectRequest) {
+    const details = projectRequest.details;
     // The first line must start with "PROJECT REQUEST:" so the relay watcher
     // still matches it. The second line tells Mike the bot heard him.
     const projectReply = `PROJECT REQUEST: ${details || '(no details yet)'}\nGot it. I sent this to Freebuff. I'll tell you when it is under way.`;
