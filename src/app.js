@@ -94,6 +94,8 @@ export function createApp({
   postMessage,
   speech,
   uploadFile,
+  transcribe,
+  downloadFile,
   dialogflowWebhookToken,
   webhookMemory,
   webhookOptions = {},
@@ -111,6 +113,12 @@ export function createApp({
   }
   if (backupAi && typeof backupAi.generateReply !== 'function') {
     throw new Error('The backup AI service must provide generateReply.');
+  }
+  if (transcribe && typeof transcribe.transcribe !== 'function') {
+    throw new Error('The transcription service must provide transcribe.');
+  }
+  if (downloadFile && typeof downloadFile !== 'function') {
+    throw new Error('A downloadFile function must be a function when set.');
   }
   if (typeof postMessage !== 'function') {
     throw new Error('A Slack postMessage function is required.');
@@ -489,6 +497,8 @@ export function createApp({
         postMessage,
         speech,
         uploadFile,
+        transcribe,
+        downloadFile,
         logger,
       }).catch((error) => {
         logger.error('Unhandled Slack event error: %s', error?.message ?? error);
