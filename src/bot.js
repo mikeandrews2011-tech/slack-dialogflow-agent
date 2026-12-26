@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { HELP_REPLY, isHelpRequest } from './help.js';
+import { answerMessage } from './brain.js';
 import {
   parseVoiceRequest,
   sendVoiceClip,
@@ -8,10 +8,10 @@ import {
   VOICE_NO_REPLY_TO_READ,
 } from './voice.js';
 
-export const DIALOGFLOW_ERROR_REPLY =
-  'Sorry, I could not get a reply from Dialogflow right now. Please try again later.';
+export { DIALOGFLOW_ERROR_REPLY } from './brain.js';
 
 const MAX_SEEN_EVENTS = 1000;
+const DEFAULT_MEMORY_TTL_MS = 30 * 60 * 1000;
 
 function createSessionId(parts) {
   return createHash('sha256').update(parts.join(':')).digest('hex').slice(0, 32);
@@ -92,9 +92,8 @@ export function extractSlackMessage(payload) {
 }
 
 /**
- * Send one Slack message to Dialogflow and post the reply back to Slack.
- * A Dialogflow fallback or low-confidence match goes to the AI model when one
- * is configured. A failure gets a short, user-safe reply instead of silence.
+ * Send one Slack message to the shared brain and post the reply back to Slack.
+ * Voice commands stay Slack-only; all other replies use answerMessage.
  */
 export async function processSlackEvent(
   payload,
@@ -177,111 +176,53 @@ export async function processSlackEvent(
     });
   }
 
-  // A pending draft needs a clear yes or no before Dialogflow sees the message.
-  if (typeof ai?.handleConfirmation === 'function') {
-    try {
-      const confirmation = await ai.handleConfirmation({
-        conversationKey: message.conversationKey,
-        userId: message.userId,
-        text: inputText,
-      });
-      if (confirmation?.handled) {
-        const confirmationReply = confirmation.reply ?? '';
-        try {
-          await replyToSlack(confirmationReply);
-        } catch (error) {
-          logger.error('Slack reply failed: %s', error?.message ?? error);
-        }
-
-        if (memory) {
-          memory.add(message.conversationKey, 'user', inputText);
-          memory.add(message.conversationKey, 'model', confirmationReply);
-        }
-
-        return true;
-      }
-    } catch (error) {
-      logger.error('Pending action check failed: %s', error?.message ?? error);
-    }
-  }
-
-  // Help and command questions get the real command list, before Dialogflow.
-  if (isHelpRequest(inputText)) {
-    try {
-      await replyToSlack(HELP_REPLY);
-    } catch (error) {
-      logger.error('Slack reply failed: %s', error?.message ?? error);
-    }
-    if (memory) {
-      memory.add(message.conversationKey, 'user', inputText);
-      memory.add(message.conversationKey, 'model', HELP_REPLY);
-    }
-    return true;
-  }
-
-  let result;
-  let dialogflowFailed = false;
+  let fallbackReply = '';
   try {
-    result =
-      typeof dialogflow.detectIntentDetailed === 'function'
-        ? await dialogflow.detectIntentDetailed({
-            sessionId: message.sessionId,
-            text: inputText,
-          })
-        : {
-            reply: await dialogflow.detectIntent({
-              sessionId: message.sessionId,
-              text: inputText,
-            }),
-            isFallback: false,
-          };
+    const outcome = await answerMessage({
+      text: inputText,
+      userId: message.userId,
+      conversationKey: message.conversationKey,
+      sessionId: message.sessionId,
+      dialogflow,
+      ai,
+      memory,
+      logger,
+    });
+    fallbackReply = outcome.reply;
   } catch (error) {
-    logger.error('Dialogflow request failed: %s', error?.message ?? error);
-    dialogflowFailed = true;
-    result = { reply: DIALOGFLOW_ERROR_REPLY, isFallback: false };
-  }
-
-  let reply = result?.reply ?? DIALOGFLOW_ERROR_REPLY;
-  let modelFailed = false;
-
-  if (!dialogflowFailed && result?.isFallback && ai) {
-    try {
-      reply = await ai.generateReply({
-        text: inputText,
-        history: memory?.get(message.conversationKey) ?? [],
-        userId: message.userId,
-        conversationKey: message.conversationKey,
-      });
-    } catch (error) {
-      logger.error('Gemini request failed: %s', error?.message ?? error);
-      modelFailed = true;
-      reply = result.reply;
-    }
+    logger.error('Message handling failed: %s', error?.message ?? error);
   }
 
   try {
-    await replyToSlack(reply);
+    await replyToSlack(fallbackReply);
   } catch (error) {
     logger.error('Slack reply failed: %s', error?.message ?? error);
-  }
-
-  if (memory && !dialogflowFailed && !modelFailed) {
-    memory.add(message.conversationKey, 'user', inputText);
-    memory.add(message.conversationKey, 'model', reply);
   }
 
   return true;
 }
 
 /**
- * Short in-memory history for each DM or channel thread. This helps the model
- * understand follow-up messages. It is per-process and bounded.
+ * Short in-memory history for each DM, channel thread, or phone call. This
+ * helps the model understand follow-up messages. It is per-process, bounded,
+ * and drops sessions that go quiet after ttlMs.
  */
 export function createConversationMemory({
   maxMessages = 8,
   maxConversations = 500,
+  ttlMs = DEFAULT_MEMORY_TTL_MS,
+  now = () => Date.now(),
 } = {}) {
   const conversations = new Map();
+
+  function prune() {
+    const current = now();
+    for (const [key, entry] of conversations) {
+      if (current - entry.updatedAt > ttlMs) {
+        conversations.delete(key);
+      }
+    }
+  }
 
   return {
     get(key) {
@@ -289,7 +230,9 @@ export function createConversationMemory({
         return [];
       }
 
-      return (conversations.get(key) ?? []).map((entry) => ({ ...entry }));
+      prune();
+      const entry = conversations.get(key);
+      return entry ? entry.messages.map((item) => ({ ...item })) : [];
     },
 
     add(key, role, text) {
@@ -302,14 +245,19 @@ export function createConversationMemory({
         return;
       }
 
-      const history = conversations.get(key) ?? [];
-      history.push({ role, text: value });
-      while (history.length > maxMessages) {
-        history.shift();
+      prune();
+      const entry = conversations.get(key) ?? {
+        messages: [],
+        updatedAt: now(),
+      };
+      entry.messages.push({ role, text: value });
+      while (entry.messages.length > maxMessages) {
+        entry.messages.shift();
       }
+      entry.updatedAt = now();
 
       conversations.delete(key);
-      conversations.set(key, history);
+      conversations.set(key, entry);
       while (conversations.size > maxConversations) {
         conversations.delete(conversations.keys().next().value);
       }
