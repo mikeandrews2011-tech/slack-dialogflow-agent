@@ -861,10 +861,41 @@ export function createToolbox({
   google,
   now = () => new Date(),
   timeZone = CHICAGO_TIME_ZONE,
+  eventLogger,
   logger = console,
 } = {}) {
   const lastMailIds = new Map();
   const spreadsheets = new Map();
+
+  // Email rows keep only the action and short details, never full bodies.
+  function logEmail(action, details, ok = true, error, userId) {
+    if (typeof eventLogger?.logEvent !== 'function') {
+      return;
+    }
+    try {
+      eventLogger.logEvent({
+        kind: 'email_action',
+        source: 'tool',
+        userId: userId ?? details?.userId,
+        question: action,
+        intent: action,
+        ok,
+        error: error ? String(error?.message ?? error).slice(0, 200) : undefined,
+        meta: {
+          action,
+          ...(details?.query ? { query: details.query } : {}),
+          ...(details?.id ? { id: details.id } : {}),
+          ...(details?.to ? { to: details.to } : {}),
+          ...(details?.subject
+            ? { subject: String(details.subject).slice(0, 120) }
+            : {}),
+          ...(details?.count !== undefined ? { count: details.count } : {}),
+        },
+      });
+    } catch {
+      // Logging must never break a tool result.
+    }
+  }
 
   function ensureGoogle() {
     if (!google || !google.configured) {
@@ -937,7 +968,13 @@ export function createToolbox({
       pendingActions.clear(key);
       try {
         if (pending.kind === 'mail_send') {
-          await ensureGoogle().sendMessage(pending.args);
+          try {
+            await ensureGoogle().sendMessage(pending.args);
+          } catch (error) {
+            logEmail('mail_send', { to: pending.args.to, subject: pending.args.subject }, false, error, userId);
+            throw error;
+          }
+          logEmail('mail_send', { to: pending.args.to, subject: pending.args.subject }, true, null, userId);
           return {
             handled: true,
             reply: `Email sent to ${pending.args.to}.`,
@@ -951,7 +988,13 @@ export function createToolbox({
           };
         }
         if (pending.kind === 'mail_delete') {
-          await ensureGoogle().trashMessage(pending.args.id);
+          try {
+            await ensureGoogle().trashMessage(pending.args.id);
+          } catch (error) {
+            logEmail('mail_delete', { id: pending.args.id, subject: pending.args.subject }, false, error, userId);
+            throw error;
+          }
+          logEmail('mail_delete', { id: pending.args.id, subject: pending.args.subject }, true, null, userId);
           for (const [listKey, ids] of lastMailIds) {
             const next = ids.filter((id) => id !== pending.args.id);
             if (next.length > 0) {
@@ -1484,9 +1527,24 @@ export function createToolbox({
     handleConfirmation,
 
     async run(name, args, context = {}) {
+      const emailAction = typeof name === 'string' && name.startsWith('mail_');
+      const details = {
+        query: args?.query,
+        id: args?.id,
+        to: args?.to,
+        subject: args?.subject,
+        userId: context?.userId,
+      };
       try {
-        return await execute(name, args, context);
+        const result = await execute(name, args, context);
+        if (emailAction) {
+          logEmail(name, details, true, null, context?.userId);
+        }
+        return result;
       } catch (error) {
+        if (emailAction) {
+          logEmail(name, details, false, error, context?.userId);
+        }
         if (typeof error?.userMessage === 'string') {
           return { result: error.userMessage, direct: true };
         }
