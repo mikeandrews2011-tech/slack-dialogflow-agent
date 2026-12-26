@@ -125,6 +125,7 @@ export function createApp({
   webhookMemory,
   webhookOptions = {},
   googleAuth = {},
+  slackHistory,
   eventLogger,
   logger = console,
 }) {
@@ -866,6 +867,7 @@ export function createApp({
             readSports: () => preloadCache.readSports(),
             logger,
           }),
+        ...(slackHistory ? { history: slackHistory } : {}),
         eventLogger,
         logger,
       }).catch((error) => {
