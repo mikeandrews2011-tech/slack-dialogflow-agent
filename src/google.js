@@ -42,12 +42,19 @@ function notConnectedError() {
   return userError('Google is not connected.', GOOGLE_NOT_CONNECTED_REPLY);
 }
 
-function authError(status) {
-  return userError(
+function authError(status, info = {}) {
+  const error = userError(
     `Google token refresh returned HTTP ${status}.`,
     `Google sign-in failed. Open ${GOOGLE_OAUTH_START_URL} once, then try again.`,
     status,
   );
+  const detail = [info.error || info.status, info.message]
+    .filter(Boolean)
+    .join(': ');
+  if (detail) {
+    error.googleDetail = shortText(detail, 240);
+  }
+  return error;
 }
 
 function shortText(value, max = 400) {
@@ -281,7 +288,7 @@ export function createGoogleClient({
             'Google token refresh failed: %s',
             JSON.stringify({ httpStatus: response.status, ...info }),
           );
-          throw authError(response.status);
+          throw authError(response.status, info);
         }
 
         const data = await response.json().catch(() => null);

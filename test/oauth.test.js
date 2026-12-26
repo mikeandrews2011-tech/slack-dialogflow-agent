@@ -124,6 +124,9 @@ test('GET /oauth2/callback exchanges the code and shows the refresh token', asyn
       access_token: 'access-xyz-999',
       expires_in: 3600,
       token_type: 'Bearer',
+      scope:
+        'https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/tasks ' +
+        'https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/youtube.readonly',
     }),
   );
   const ctx = await startOAuthServer({
@@ -147,10 +150,13 @@ test('GET /oauth2/callback exchanges the code and shows the refresh token', asyn
   assert.match(page, /GOOGLE_REFRESH_TOKEN=refresh-abc-123/);
   assert.match(page, /font-family: monospace/);
   assert.match(page, /Copy this into GOOGLE_REFRESH_TOKEN/);
+  assert.match(page, /Refresh token ID \(not secret\): <code>[a-f0-9]{12}<\/code>/);
+  assert.match(page, /Scopes Google granted: <code>[^<]*auth\/tasks[^<]*auth\/contacts\.readonly[^<]*auth\/youtube\.readonly[^<]*<\/code>/);
   assert.doesNotMatch(page, /client-secret-456/);
   assert.doesNotMatch(page, /access-xyz-999/);
 
   assert.ok(ctx.logs.includes('GOOGLE_REFRESH_TOKEN=refresh-abc-123'));
+  assert.ok(ctx.logs.some((line) => /Google callback refresh token ID [a-f0-9]{12}; scopes: .*auth\/tasks/.test(line)));
   assert.ok(ctx.logs.every((line) => !line.includes(CLIENT_SECRET)));
   assert.ok(ctx.logs.every((line) => !line.includes('access-xyz-999')));
 
@@ -247,6 +253,9 @@ test('GET /oauth2/status refreshes the token and checks the Gmail profile', asyn
   assert.match(text, /Token refresh: ok/);
   assert.match(text, /mikeandrews2011@gmail\.com/);
   assert.match(text, /Token scopes: tasks yes, contacts yes, youtube yes/);
+  assert.match(text, /Token scope string: .*auth\/tasks .*auth\/contacts\.readonly .*auth\/youtube\.readonly/);
+  assert.match(text, /Refresh token ID \(not secret\): [a-f0-9]{12}/);
+  assert.match(text, /Server process started: \d{4}-/);
   assert.doesNotMatch(text, /refresh-secret-value/);
   assert.doesNotMatch(text, /access-1/);
 
@@ -280,6 +289,7 @@ test('GET /oauth2/status reports a failed token refresh without secrets', async 
   assert.match(text, /GOOGLE_REFRESH_TOKEN: set/);
   assert.match(text, /Token refresh: failed/);
   assert.match(text, /HTTP 400/);
+  assert.match(text, /invalid_grant/);
   assert.doesNotMatch(text, /refresh-secret-value/);
   assert.doesNotMatch(text, /client-secret-456/);
 });

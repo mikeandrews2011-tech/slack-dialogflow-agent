@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import express from 'express';
 
@@ -104,8 +105,13 @@ function escapeHtml(value) {
   });
 }
 
-function renderCallbackPage(token) {
+function refreshTokenId(token) {
+  return createHash('sha256').update(String(token)).digest('hex').slice(0, 12);
+}
+
+function renderCallbackPage(token, scope = '') {
   const safeToken = escapeHtml(token);
+  const safeScope = escapeHtml(String(scope ?? '').trim()) || '(Google did not send a scope list)';
   return [
     '<!doctype html>',
     '<html><head><meta charset="utf-8"><title>Google connected</title></head>',
@@ -114,6 +120,8 @@ function renderCallbackPage(token) {
     '<p>Copy this into GOOGLE_REFRESH_TOKEN in Render, then save and redeploy.</p>',
     `<pre id="refresh-token" style="font-size: 20px; font-family: monospace; white-space: pre-wrap; word-break: break-all; background: #f4f4f4; padding: 16px; border: 1px solid #ccc;">${safeToken}</pre>`,
     `<p>GOOGLE_REFRESH_TOKEN=${safeToken}</p>`,
+    `<p>Refresh token ID (not secret): <code>${escapeHtml(refreshTokenId(token))}</code></p>`,
+    `<p>Scopes Google granted: <code>${safeScope}</code></p>`,
     '</body></html>',
   ].join('\n');
 }
@@ -942,7 +950,14 @@ export function createApp({
 
     // The owner copies this line from the Render logs.
     logger.log?.(`GOOGLE_REFRESH_TOKEN=${refreshToken}`);
-    res.status(200).type('html').send(renderCallbackPage(refreshToken));
+    const grantedScope = typeof tokens?.scope === 'string' ? tokens.scope.trim() : '';
+    logger.log?.(
+      `Google callback refresh token ID ${refreshTokenId(refreshToken)}; scopes: ${grantedScope || '(none returned)'}`,
+    );
+    res
+      .status(200)
+      .type('html')
+      .send(renderCallbackPage(refreshToken, grantedScope));
   });
 
   app.get('/oauth2/status', async (req, res) => {
@@ -957,8 +972,19 @@ export function createApp({
         ? googleAuth.refreshToken.trim()
         : '';
 
+    const processStartedAt = new Date(
+      Date.now() - Math.round(process.uptime() * 1000),
+    ).toISOString();
+    const renderCommit = String(process.env.RENDER_GIT_COMMIT ?? '')
+      .trim()
+      .slice(0, 12);
     const lines = [
       `GOOGLE_REFRESH_TOKEN: ${refreshToken ? 'set' : 'not set'}`,
+      ...(refreshToken
+        ? [`Refresh token ID (not secret): ${refreshTokenId(refreshToken)}`]
+        : []),
+      `Server process started: ${processStartedAt}`,
+      `Render commit: ${renderCommit || 'unknown'}`,
     ];
 
     if (!refreshToken) {
@@ -1002,9 +1028,9 @@ export function createApp({
         );
         if (tokenInfoResponse.ok) {
           const info = await tokenInfoResponse.json().catch(() => null);
-          const granted = new Set(
-            String(info?.scope ?? '').split(/\s+/).filter(Boolean),
-          );
+          const rawScope = String(info?.scope ?? '').trim();
+          const granted = new Set(rawScope.split(/\s+/).filter(Boolean));
+          lines.push(`Token scope string: ${rawScope || '(empty)'}`);
           const checks = [
             ['tasks', 'https://www.googleapis.com/auth/tasks'],
             ['contacts', 'https://www.googleapis.com/auth/contacts.readonly'],
@@ -1016,13 +1042,25 @@ export function createApp({
               .join(', ')}`,
           );
         } else {
-          lines.push('Token scopes: could not read');
+          const detail = String(await tokenInfoResponse.text().catch(() => ''))
+            .split(accessToken)
+            .join('[token]')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 200);
+          lines.push(
+            `Token scope string: could not read (HTTP ${tokenInfoResponse.status}${detail ? `: ${detail}` : ''})`,
+          );
         }
-      } catch {
-        lines.push('Token scopes: could not read');
+      } catch (error) {
+        lines.push(
+          `Token scope string: could not read (${String(error?.message ?? error).slice(0, 200)})`,
+        );
       }
     } catch (error) {
-      lines.push(`Token refresh: failed (${error?.message ?? 'error'})`);
+      lines.push(
+        `Token refresh: failed (${error?.message ?? 'error'}${error?.googleDetail ? `; Google said: ${error.googleDetail}` : ''})`,
+      );
     }
 
     res.type('text/plain').send(lines.join('\n'));
