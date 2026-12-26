@@ -41,16 +41,16 @@ test('formatWeatherReply gives one short sentence with no links', () => {
     formatWeatherReply({
       temperature: 34.4,
       phrase: 'cloudy',
-      place: 'Chicago',
+      place: 'Minneapolis',
     }),
-    'It is 34 degrees and cloudy in Chicago right now.',
+    'It is 34 degrees and cloudy in Minneapolis right now.',
   );
   assert.equal(
     formatWeatherReply({ temperature: 71, phrase: '', place: 'Austin' }),
     'It is 71 degrees in Austin right now.',
   );
   assert.equal(
-    formatWeatherReply({ temperature: 'nope', phrase: 'clear', place: 'Chicago' }),
+    formatWeatherReply({ temperature: 'nope', phrase: 'clear', place: 'Minneapolis' }),
     PHONE_WEATHER_FAILED_REPLY,
   );
 });
@@ -63,6 +63,7 @@ test('parseWeatherQuestion matches phone phrases and extracts the city', () => {
     ['What is the weather', DEFAULT_WEATHER_CITY],
     ['How is the weather in New York?', 'new york'],
     ['weather in Chicago', 'chicago'],
+    ['weather in Minneapolis', 'minneapolis'],
     ['Is it snowing in Denver?', 'denver'],
     ['is it raining in Seattle', 'seattle'],
     ['Can you tell me the weather?', DEFAULT_WEATHER_CITY],
@@ -132,13 +133,13 @@ test('lookupPhoneWeather geocodes a city and reads the current forecast', async 
   assert.equal(forecastUrl.searchParams.get('timezone'), 'auto');
 });
 
-test('lookupPhoneWeather defaults to Chicago with no city and fails cleanly', async () => {
+test('lookupPhoneWeather defaults to Minneapolis with no city and fails cleanly', async () => {
   const urls = [];
   const fetchImpl = async (url) => {
     urls.push(url);
     if (url.startsWith(GEOCODING_API_URL)) {
       return jsonResponse({
-        results: [{ name: 'Chicago', latitude: 41.85, longitude: -87.65 }],
+        results: [{ name: 'Minneapolis', latitude: 44.98, longitude: -93.26 }],
       });
     }
     return jsonResponse({
@@ -147,7 +148,8 @@ test('lookupPhoneWeather defaults to Chicago with no city and fails cleanly', as
   };
   const result = await lookupPhoneWeather('', { fetchImpl });
   assert.equal(result.phrase, 'clear');
-  assert.equal(new URL(urls[0]).searchParams.get('name'), 'Chicago');
+  assert.equal(new URL(urls[0]).searchParams.get('name'), 'Minneapolis');
+  assert.equal(result.place, 'Minneapolis');
 
   await assert.rejects(
     lookupPhoneWeather('Nowhere', {
@@ -157,18 +159,18 @@ test('lookupPhoneWeather defaults to Chicago with no city and fails cleanly', as
   );
 
   await assert.rejects(
-    lookupPhoneWeather('Chicago', {
+    lookupPhoneWeather('Minneapolis', {
       fetchImpl: async () => jsonResponse({ error: true }, 500),
     }),
     /Weather API returned HTTP 500/,
   );
 
   await assert.rejects(
-    lookupPhoneWeather('Chicago', {
+    lookupPhoneWeather('Minneapolis', {
       fetchImpl: async (url) =>
         url.startsWith(GEOCODING_API_URL)
           ? jsonResponse({
-              results: [{ name: 'Chicago', latitude: 41.85, longitude: -87.65 }],
+              results: [{ name: 'Minneapolis', latitude: 44.98, longitude: -93.26 }],
             })
           : jsonResponse({ current: {} }),
     }),

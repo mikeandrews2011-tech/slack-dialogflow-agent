@@ -39,7 +39,7 @@ test('help reply lists the real commands with example phrases', () => {
   assert.match(HELP_REPLY, /open link 3/i);
   assert.match(HELP_REPLY, /"back"/i);
   assert.match(HELP_REPLY, /open a website/i);
-  assert.match(HELP_REPLY, /search for Chicago weather/i);
+  assert.match(HELP_REPLY, /search for Minneapolis weather/i);
   assert.match(HELP_REPLY, /current news/i);
   assert.match(HELP_REPLY, /play z100 chicago/i);
   assert.match(HELP_REPLY, /any unread mail/i);

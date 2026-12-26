@@ -33,7 +33,7 @@ test('todo store adds, lists, and completes tasks for each user', () => {
   assert.throws(() => store.add('U1', '   '), /required/);
 });
 
-test('time tool shows the current date and time in Chicago', async () => {
+test('time tool shows the current date and time in Minneapolis', async () => {
   const toolbox = createToolbox({
     now: () => new Date('2026-12-25T20:05:00Z'),
     logger: silentLogger,
@@ -43,7 +43,7 @@ test('time tool shows the current date and time in Chicago', async () => {
 
   assert.match(outcome.result, /December 25, 2026/);
   assert.match(outcome.result, /2:05 PM CST/);
-  assert.match(outcome.result, /America\/Chicago|Chicago/);
+  assert.match(outcome.result, /Minneapolis/);
   assert.match(formatChicagoTime(new Date('2026-07-04T17:00:00Z')), /CDT/);
 });
 

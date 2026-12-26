@@ -19,7 +19,7 @@ const GEMINI_TOOLS_PROMPT = [
   'You can use tools to look up current facts on the web with Google Search (web_lookup). Always call web_lookup when the user asks to search the internet, search for something, look something up, or asks for current news or headlines.',
   'open a web page to read its title, summary, and numbered links (web_open) and go back with web_back (when the user says "open a website" with no address, it opens https://www.iheart.com),',
   'find iHeartRadio station links with iheart_station for "play z100 chicago" or "iheart z100",',
-  'keep a short to-do list for each Slack user, tell the current date and time in Chicago,',
+  'keep a short to-do list for each Slack user, tell the current date and time in Minneapolis,',
   'and work with Gmail, Google Calendar, Google Drive, and Google Sheets.',
   'Use a tool only when it helps answer the user.',
   'After a tool result, give a short plain answer.',
