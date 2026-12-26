@@ -75,7 +75,7 @@ export function createGroqService({
   return {
     model: modelName,
 
-    async generateReply({ text, history = [], timeoutMs: timeoutOverride } = {}) {
+    async generateReply({ text, history = [], context = '', timeoutMs: timeoutOverride } = {}) {
       const message = typeof text === 'string' ? text.trim() : '';
       if (!message) {
         throw new Error('Message text must not be empty.');
@@ -85,7 +85,15 @@ export function createGroqService({
           ? timeoutOverride
           : timeoutMs;
 
-      const messages = [{ role: 'system', content: GROQ_SYSTEM_PROMPT }];
+      const contextBlock = typeof context === 'string' ? context.trim() : '';
+      const messages = [
+        {
+          role: 'system',
+          content: contextBlock
+            ? `${GROQ_SYSTEM_PROMPT}\n\n${contextBlock}`
+            : GROQ_SYSTEM_PROMPT,
+        },
+      ];
       for (const entry of Array.isArray(history) ? history : []) {
         if (
           (entry?.role === 'user' || entry?.role === 'model') &&
