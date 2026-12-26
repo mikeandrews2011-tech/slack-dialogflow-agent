@@ -28,6 +28,7 @@ import {
   tokenMatches,
   TELEPHONY_SOURCE,
   WEBHOOK_DEADLINE_MS,
+  WEBHOOK_EMPTY_INPUT_REPLY,
   WEBHOOK_TOKEN_HEADER,
   WEBHOOK_TIMEOUT_REPLY,
   WEBHOOK_UNAVAILABLE_REPLY,
@@ -174,8 +175,22 @@ export function createApp({
       }
 
       const request = parseWebhookRequest(req.body);
-      if (!request.session || !request.text) {
-        res.status(400).json({ error: 'Missing session or queryResult.queryText.' });
+      if (!request.session) {
+        res.status(400).json({ error: 'Missing session.' });
+        return;
+      }
+
+      // Phone gateways send empty queryText on silence and no-input turns.
+      // Answer 200 with a short line so Dialogflow does not repeat its
+      // static fallback forever.
+      if (!request.text) {
+        const reply =
+          request.source === TELEPHONY_SOURCE
+            ? WEBHOOK_EMPTY_INPUT_REPLY
+            : String(req.body?.queryResult?.fulfillmentText ?? '').trim();
+        res
+          .status(200)
+          .json(buildWebhookResponse({ reply, source: request.source }));
         return;
       }
 
