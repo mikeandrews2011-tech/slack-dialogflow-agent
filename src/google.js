@@ -4,6 +4,10 @@ export const GOOGLE_OAUTH_SCOPES = [
   'https://www.googleapis.com/auth/calendar',
   'https://www.googleapis.com/auth/drive.readonly',
   'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/drive.file',
+  'https://www.googleapis.com/auth/tasks',
+  'https://www.googleapis.com/auth/contacts.readonly',
+  'https://www.googleapis.com/auth/youtube.readonly',
 ];
 
 export const DEFAULT_GOOGLE_REDIRECT_URI =
@@ -19,7 +23,11 @@ const GMAIL_API = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const CALENDAR_API =
   'https://www.googleapis.com/calendar/v3/calendars/primary/events';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
+const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3/files';
 const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
+const TASKS_API = 'https://tasks.googleapis.com/tasks/v1/lists/@default/tasks';
+const PEOPLE_API = 'https://people.googleapis.com/v1/people/me/connections';
+const YOUTUBE_API = 'https://www.googleapis.com/youtube/v3';
 
 function userError(message, userMessage, status) {
   const error = new Error(message);
@@ -243,6 +251,44 @@ export function createGoogleClient({
     return response.json().catch(() => null);
   }
 
+  async function getMyYouTubeChannel() {
+    const data = await apiFetch(`${YOUTUBE_API}/channels`, {
+      query: { part: 'contentDetails,snippet', mine: 'true' },
+    });
+    return Array.isArray(data?.items) ? data.items[0] ?? null : null;
+  }
+
+  async function listMyYouTubeVideos({ maxResults = 10 } = {}) {
+    const channel = await getMyYouTubeChannel();
+    const playlistId = channel?.contentDetails?.relatedPlaylists?.uploads;
+    if (!playlistId) {
+      return [];
+    }
+    const data = await apiFetch(`${YOUTUBE_API}/playlistItems`, {
+      query: {
+        part: 'snippet,contentDetails',
+        playlistId,
+        maxResults: String(Math.min(Math.max(Number(maxResults) || 10, 1), 25)),
+      },
+    });
+    return (data?.items ?? [])
+      .map((item) => {
+        const videoId =
+          item?.contentDetails?.videoId ?? item?.snippet?.resourceId?.videoId ?? '';
+        return {
+          videoId,
+          title: String(item?.snippet?.title ?? '').trim(),
+          publishedAt:
+            item?.contentDetails?.videoPublishedAt ??
+            item?.snippet?.publishedAt ??
+            '',
+          channelTitle: String(item?.snippet?.channelTitle ?? '').trim(),
+          url: videoId ? `https://youtu.be/${videoId}` : '',
+        };
+      })
+      .filter((item) => item.videoId);
+  }
+
   return {
     configured,
     redirectUri: redirect,
@@ -412,6 +458,194 @@ export function createGoogleClient({
           body: { values: [values] },
         },
       );
+    },
+
+    async createSpreadsheet({ title }) {
+      return apiFetch(SHEETS_API, {
+        method: 'POST',
+        body: { properties: { title: String(title ?? 'Spending').slice(0, 200) } },
+      });
+    },
+
+    async createDocument({ title, text }) {
+      const token = await refreshAccessToken();
+      const boundary = `case11-${Date.now().toString(36)}`;
+      const name = String(title ?? 'Note').trim().slice(0, 200) || 'Note';
+      const metadata = JSON.stringify({
+        name,
+        mimeType: 'application/vnd.google-apps.document',
+      });
+      const body = [
+        `--${boundary}`,
+        'Content-Type: application/json; charset=UTF-8',
+        '',
+        metadata,
+        '',
+        `--${boundary}`,
+        'Content-Type: text/plain; charset=UTF-8',
+        '',
+        String(text ?? ''),
+        '',
+        `--${boundary}--`,
+        '',
+      ].join('\r\n');
+      let response;
+      try {
+        response = await fetchImpl(
+          `${DRIVE_UPLOAD_API}?uploadType=multipart&fields=id,name,mimeType,webViewLink`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': `multipart/related; boundary=${boundary}`,
+            },
+            body,
+            signal: AbortSignal.timeout(timeoutMs),
+          },
+        );
+      } catch (error) {
+        throw userError(
+          `Google Drive upload failed: ${error?.message ?? error}`,
+          'Google could not be reached right now. Please try again.',
+        );
+      }
+      if (!response.ok) {
+        throw apiError(response.status);
+      }
+      return response.json().catch(() => null);
+    },
+
+    async listTasks({ maxResults = 50, showCompleted = false } = {}) {
+      return apiFetch(TASKS_API, {
+        query: {
+          maxResults: String(Math.min(Math.max(Number(maxResults) || 50, 1), 100)),
+          showCompleted: String(Boolean(showCompleted)),
+          showHidden: 'false',
+        },
+      });
+    },
+
+    async addTask({ title, notes, due }) {
+      const cleanTitle = String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+      if (!cleanTitle) {
+        throw userError('A task title is required.', 'Tell me what task to add.');
+      }
+      return apiFetch(TASKS_API, {
+        method: 'POST',
+        body: {
+          title: cleanTitle,
+          ...(notes ? { notes: String(notes).slice(0, 1000) } : {}),
+          ...(due ? { due: due } : {}),
+        },
+      });
+    },
+
+    async completeTask({ taskId }) {
+      return apiFetch(`${TASKS_API}/${encodeURIComponent(taskId)}`, {
+        method: 'PATCH',
+        body: { status: 'completed' },
+      });
+    },
+
+    async searchContacts({ query }) {
+      const wanted = String(query ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+      if (!wanted) {
+        return [];
+      }
+      const data = await apiFetch(PEOPLE_API, {
+        query: {
+          personFields: 'names,nicknames,emailAddresses,phoneNumbers,relations',
+          pageSize: '100',
+          sortOrder: 'FIRST_NAME_ASCENDING',
+        },
+      });
+      const relationAliases = {
+        mom: ['mother'],
+        mother: ['mother'],
+        dad: ['father'],
+        father: ['father'],
+        boss: ['manager'],
+        manager: ['manager'],
+        wife: ['spouse', 'wife'],
+        husband: ['spouse', 'husband'],
+        spouse: ['spouse'],
+        son: ['son', 'child'],
+        daughter: ['daughter', 'child'],
+        friend: ['friend'],
+        brother: ['brother'],
+        sister: ['sister'],
+        coworker: ['colleague'],
+        colleague: ['colleague'],
+      };
+      const wantedRelations = relationAliases[wanted] ?? [wanted];
+      const results = [];
+      for (const person of data?.connections ?? []) {
+        const names = Array.isArray(person?.names) ? person.names : [];
+        const displayName =
+          String(names[0]?.displayName ?? names[0]?.unstructuredName ?? '').trim();
+        const given = String(names[0]?.givenName ?? '').trim();
+        const family = String(names[0]?.familyName ?? '').trim();
+        const nicknames = (Array.isArray(person?.nicknames) ? person.nicknames : [])
+          .map((item) => String(item?.value ?? '').trim())
+          .filter(Boolean);
+        const relations = (Array.isArray(person?.relations) ? person.relations : [])
+          .map((item) => ({
+            type: String(item?.type ?? '').toLowerCase(),
+            label: String(item?.formattedType ?? item?.type ?? '').trim(),
+            name: String(item?.person?.displayName ?? '').trim(),
+          }))
+          .filter((item) => item.type || item.label || item.name);
+        const nameParts = [displayName, given, family, ...nicknames]
+          .join(' ')
+          .toLowerCase()
+          .replace(/[^a-z0-9\s'-]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        let score = 0;
+        if (given && given.toLowerCase() === wanted) score = 4;
+        else if (displayName.toLowerCase() === wanted) score = 4;
+        else if (nameParts.split(' ').includes(wanted)) score = 3;
+        else if (nameParts.startsWith(wanted)) score = 2;
+        else if (nameParts.includes(wanted)) score = 1;
+        else if (nicknames.some((n) => n.toLowerCase() === wanted)) score = 4;
+        else if (
+          relations.some(
+            (relation) =>
+              wantedRelations.includes(relation.type) ||
+              wantedRelations.some((value) => relation.label.toLowerCase().includes(value)),
+          )
+        ) {
+          score = 3;
+        }
+        if (!score) {
+          continue;
+        }
+        results.push({
+          score,
+          name: displayName || [given, family].filter(Boolean).join(' ') || nicknames[0] || 'Contact',
+          givenName: given,
+          emails: (person?.emailAddresses ?? []).map((item) => String(item?.value ?? '').trim()).filter(Boolean),
+          phones: (person?.phoneNumbers ?? []).map((item) => String(item?.value ?? '').trim()).filter(Boolean),
+          relations: relations.map((item) => item.label).filter(Boolean),
+        });
+      }
+      return results
+        .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
+        .slice(0, 5)
+        .map(({ score, ...rest }) => rest);
+    },
+
+    getMyYouTubeChannel,
+    listMyYouTubeVideos,
+    async getMyLatestVideo() {
+      const videos = await listMyYouTubeVideos({ maxResults: 1 });
+      return videos[0] ?? null;
+    },
+    async getYouTubeVideo(videoId) {
+      const data = await apiFetch(`${YOUTUBE_API}/videos`, {
+        query: { part: 'snippet,contentDetails', id: String(videoId) },
+      });
+      return Array.isArray(data?.items) ? data.items[0] ?? null : null;
     },
   };
 }

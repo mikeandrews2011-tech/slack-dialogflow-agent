@@ -562,6 +562,27 @@ export function extractPage(html, pageUrl) {
   return { title, summary, links };
 }
 
+/** Longer plain page text kept for follow-up questions after a link summary. */
+export function extractReadableText(html, max = 8000) {
+  const source = String(html ?? '');
+  const mainScope = tagScope(source, 'main');
+  const articleScope = tagScope(source, 'article');
+  const bodyScope = tagScope(source, 'body');
+  const scope = mainScope ?? articleScope ?? bodyScope ?? source;
+  const cleaned = stripBlockTags(scope, [
+    'script',
+    'style',
+    'noscript',
+    'svg',
+    'template',
+    'nav',
+    'header',
+    'footer',
+    'aside',
+  ]);
+  return htmlToText(cleaned, max);
+}
+
 export function formatPage(entry) {
   const lines = [
     `Title: ${entry.title}`,
@@ -610,6 +631,7 @@ export function createWebBrowser({
   maxSessions = MAX_SESSIONS,
 } = {}) {
   const sessions = new Map();
+  const summaries = new Map();
 
   function getSession(key, create = false) {
     let session = sessions.get(key);
@@ -680,6 +702,50 @@ export function createWebBrowser({
       } catch (error) {
         return failureReply(error);
       }
+    },
+
+    async summarize({ key, url } = {}) {
+      const sessionKey = key || 'default';
+      const parsed = normalizeUrl(url);
+      if (!parsed) {
+        return { ok: false, reply: WEB_BAD_URL_REPLY };
+      }
+      try {
+        const { url: finalUrl, html } = await fetchHtml(parsed, {
+          fetchImpl,
+          lookupImpl,
+          timeoutMs,
+          maxBytes,
+        });
+        const entry = { url: finalUrl, ...extractPage(html, finalUrl) };
+        const session = getSession(sessionKey, true);
+        const last = session.at(-1);
+        if (!last || last.url !== entry.url) {
+          session.push(entry);
+          while (session.length > maxHistory) {
+            session.shift();
+          }
+        } else {
+          session[session.length - 1] = entry;
+        }
+        const full = {
+          ...entry,
+          text: extractReadableText(html),
+        };
+        summaries.delete(sessionKey);
+        summaries.set(sessionKey, full);
+        while (summaries.size > maxSessions) {
+          summaries.delete(summaries.keys().next().value);
+        }
+        return { ok: true, ...full };
+      } catch (error) {
+        return { ok: false, reply: failureReply(error) };
+      }
+    },
+
+    summaryFor(key) {
+      const entry = summaries.get(key || 'default');
+      return entry ? { ...entry } : null;
     },
 
     async back({ key } = {}) {
