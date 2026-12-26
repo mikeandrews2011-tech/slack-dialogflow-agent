@@ -4,6 +4,9 @@ export const TELEPHONY_SOURCE = 'GOOGLE_TELEPHONY';
 export const WEBHOOK_TOKEN_HEADER = 'x-webhook-token';
 export const WEBHOOK_UNAVAILABLE_REPLY =
   'Sorry, I could not do that right now.';
+export const WEBHOOK_TIMEOUT_REPLY =
+  'Sorry, I could not look that up in time. Please try again.';
+export const WEBHOOK_DEADLINE_MS = 3500;
 
 const MAX_SPOKEN_CHARS = 400;
 const MAX_SPOKEN_SENTENCES = 3;

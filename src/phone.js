@@ -1,0 +1,218 @@
+import {
+  lookupIheartStations,
+  normalizeStationQuery,
+  STATION_EMPTY_QUERY_REPLY,
+  STATION_NOT_FOUND_REPLY,
+  STATION_SEARCH_FAILED_REPLY,
+} from './radio.js';
+import { searchNewsItems } from './search.js';
+import { CHICAGO_TIME_ZONE } from './tools.js';
+
+// Phone webhooks must answer before Dialogflow's short timeout.
+export const PHONE_RADIO_TIMEOUT_MS = 1200;
+export const PHONE_NEWS_TIMEOUT_MS = 1500;
+export const PHONE_GEMINI_TIMEOUT_MS = 3000;
+export const PHONE_GEMINI_TOOL_ROUNDS = 2;
+
+export const PHONE_NEWS_FAILED_REPLY =
+  'Sorry, I could not get the news right now. Please try again in a moment.';
+
+const NEWS_PHRASES = new Set([
+  'news',
+  'current news',
+  'latest news',
+  "today's news",
+  'todays news',
+  'headlines',
+  'latest headlines',
+  'current headlines',
+  "today's headlines",
+  'top headlines',
+  'breaking news',
+  'top news',
+  'world news',
+  'us news',
+  'national news',
+]);
+
+function normalizeText(text) {
+  return String(text ?? '')
+    .toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[^a-z0-9'\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isTimeQuestion(text) {
+  return (
+    /^(?:what(?:'s| is| was)? )?(?:the )?(?:current )?time(?: is it| now)?$/.test(
+      text,
+    ) ||
+    /^what time is it(?: right now| now)?$/.test(text) ||
+    /^(?:tell|give) me (?:the )?(?:current )?time$/.test(text)
+  );
+}
+
+function isDateQuestion(text) {
+  return (
+    /^(?:what(?:'s| is| was)? )?(?:the )?(?:today'?s )?date(?: today| is it)?$/.test(
+      text,
+    ) ||
+    /^what (?:day|date)(?: of the week)? is it(?: today)?$/.test(text) ||
+    /^today'?s date$/.test(text)
+  );
+}
+
+function isMusicRequest(rawText) {
+  return /^(?:please\s+)?(?:play|put\s+on|iheart(?:radio)?|stream)\b/i.test(
+    String(rawText ?? '').trim(),
+  );
+}
+
+function isNewsQuestion(text) {
+  if (NEWS_PHRASES.has(text)) {
+    return true;
+  }
+  const withoutPrefix = text
+    .replace(
+      /^(?:what(?:'s| is| are)|tell me|give me|show me|read me|get me|do you have any|any)\s+/,
+      '',
+    )
+    .replace(/^(?:the|some|me)\s+/, '')
+    .replace(/\s+(?:right now|now|today|please|for me)$/, '')
+    .trim();
+  return NEWS_PHRASES.has(withoutPrefix);
+}
+
+function formatTimeReply(now, timeZone = CHICAGO_TIME_ZONE) {
+  const time = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  }).format(now);
+  return `It is ${time} in Chicago.`;
+}
+
+function formatDateReply(now, timeZone = CHICAGO_TIME_ZONE) {
+  const date = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    weekday: 'long',
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  }).format(now);
+  return `Today is ${date} in Chicago.`;
+}
+
+/**
+ * Short spoken station list: up to 3 station names with city and frequency,
+ * never raw links.
+ */
+export function formatStationSpeech(stations) {
+  const list = (Array.isArray(stations) ? stations : []).slice(0, 3);
+  if (list.length === 0) {
+    return STATION_NOT_FOUND_REPLY;
+  }
+  const items = list.map((station) => {
+    const name =
+      String(station?.name ?? '')
+        .replace(/\s+/g, ' ')
+        .trim() || 'iHeartRadio station';
+    const detail = String(station?.detail ?? '')
+      .replace(/\s*·\s*/g, ', ')
+      .replace(/\s+,/g, ',')
+      .replace(/,\s*,/g, ',')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return detail ? `${name}, ${detail}` : name;
+  });
+  const label =
+    list.length === 1
+      ? 'I found this station: '
+      : `I found ${list.length} stations: `;
+  return `${label}${items.join('. ')}.`;
+}
+
+/**
+ * Short spoken headlines: up to 3 plain titles, no links.
+ */
+export function formatNewsSpeech(items) {
+  const titles = (Array.isArray(items) ? items : [])
+    .map((item) =>
+      String(item?.title ?? '')
+        .replace(/\s+/g, ' ')
+        .replace(/[.!?]+$/, '')
+        .trim(),
+    )
+    .filter(Boolean)
+    .slice(0, 3);
+  if (titles.length === 0) {
+    return PHONE_NEWS_FAILED_REPLY;
+  }
+  return `Headlines: ${titles.join('. ')}.`;
+}
+
+/**
+ * Phone-only fast paths. They run before Dialogflow and Gemini so a call gets
+ * a quick spoken answer. Returns { handled: true, reply } when it answers, or
+ * { handled: false } to let the shared brain handle the question.
+ */
+export async function runPhoneFastPath({
+  text,
+  now = () => new Date(),
+  radioLookup = lookupIheartStations,
+  newsSearch = searchNewsItems,
+  logger = console,
+} = {}) {
+  const raw = String(text ?? '').trim();
+  const normalized = normalizeText(raw);
+  if (!normalized) {
+    return { handled: false, reply: '' };
+  }
+
+  if (isTimeQuestion(normalized)) {
+    return { handled: true, reply: formatTimeReply(now()) };
+  }
+  if (isDateQuestion(normalized)) {
+    return { handled: true, reply: formatDateReply(now()) };
+  }
+
+  if (isMusicRequest(raw)) {
+    let query = normalizeStationQuery(raw);
+    if (/^(?:music|some music|songs|some songs|a song|anything|something)$/i.test(query)) {
+      query = 'top hits';
+    }
+    if (!query) {
+      return { handled: true, reply: STATION_EMPTY_QUERY_REPLY };
+    }
+    try {
+      const stations = await radioLookup(query, {
+        timeoutMs: PHONE_RADIO_TIMEOUT_MS,
+        maxMatches: 3,
+      });
+      return { handled: true, reply: formatStationSpeech(stations) };
+    } catch (error) {
+      logger?.error?.(
+        'Phone radio lookup failed: %s',
+        error?.message ?? error,
+      );
+      return { handled: true, reply: STATION_SEARCH_FAILED_REPLY };
+    }
+  }
+
+  if (isNewsQuestion(normalized)) {
+    try {
+      const items = await newsSearch('current news', {
+        timeoutMs: PHONE_NEWS_TIMEOUT_MS,
+      });
+      return { handled: true, reply: formatNewsSpeech(items) };
+    } catch (error) {
+      logger?.error?.('Phone news lookup failed: %s', error?.message ?? error);
+      return { handled: true, reply: PHONE_NEWS_FAILED_REPLY };
+    }
+  }
+
+  return { handled: false, reply: '' };
+}

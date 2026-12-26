@@ -16,6 +16,7 @@ export async function answerMessage({
   dialogflow,
   ai,
   memory,
+  limits = {},
   logger = console,
 }) {
   const inputText = typeof text === 'string' ? text.trim() : '';
@@ -87,6 +88,7 @@ export async function answerMessage({
         history: memory?.get(memoryKey) ?? [],
         userId,
         conversationKey: memoryKey,
+        ...limits,
       });
     } catch (error) {
       logger.error('Gemini request failed: %s', error?.message ?? error);

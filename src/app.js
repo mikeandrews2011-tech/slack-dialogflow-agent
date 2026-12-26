@@ -14,17 +14,41 @@ import {
   exchangeCodeForTokens,
   GOOGLE_OAUTH_START_URL,
 } from './google.js';
+import {
+  PHONE_GEMINI_TIMEOUT_MS,
+  PHONE_GEMINI_TOOL_ROUNDS,
+  runPhoneFastPath,
+} from './phone.js';
+import { lookupIheartStations } from './radio.js';
+import { searchNewsItems } from './search.js';
 import { verifySlackSignature } from './slack.js';
 import {
   buildWebhookResponse,
   parseWebhookRequest,
   tokenMatches,
+  TELEPHONY_SOURCE,
+  WEBHOOK_DEADLINE_MS,
   WEBHOOK_TOKEN_HEADER,
+  WEBHOOK_TIMEOUT_REPLY,
   WEBHOOK_UNAVAILABLE_REPLY,
 } from './webhook.js';
 
 const WEBHOOK_MEMORY_TTL_MS = 30 * 60 * 1000;
 const WEBHOOK_MAX_CONVERSATIONS = 200;
+const DEADLINE_REACHED = Symbol('deadline');
+
+/**
+ * Run a task with a hard time limit. A late rejection is caught so it cannot
+ * crash the process after the deadline reply is sent.
+ */
+function withDeadline(task, ms) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(DEADLINE_REACHED), ms);
+  });
+  const guarded = Promise.resolve(task).catch((error) => ({ error }));
+  return Promise.race([guarded, timeout]).finally(() => clearTimeout(timer));
+}
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/g, (char) => {
@@ -70,6 +94,7 @@ export function createApp({
   uploadFile,
   dialogflowWebhookToken,
   webhookMemory,
+  webhookOptions = {},
   googleAuth = {},
   logger = console,
 }) {
@@ -97,6 +122,34 @@ export function createApp({
       maxConversations: WEBHOOK_MAX_CONVERSATIONS,
       ttlMs: WEBHOOK_MEMORY_TTL_MS,
     });
+  const webhookDeadlineMs =
+    Number.isFinite(webhookOptions.deadlineMs) && webhookOptions.deadlineMs > 0
+      ? webhookOptions.deadlineMs
+      : WEBHOOK_DEADLINE_MS;
+  const webhookGeminiLimits = {
+    timeoutMs:
+      Number.isFinite(webhookOptions.geminiTimeoutMs) &&
+      webhookOptions.geminiTimeoutMs > 0
+        ? webhookOptions.geminiTimeoutMs
+        : PHONE_GEMINI_TIMEOUT_MS,
+    maxToolRounds:
+      Number.isInteger(webhookOptions.geminiToolRounds) &&
+      webhookOptions.geminiToolRounds >= 0
+        ? webhookOptions.geminiToolRounds
+        : PHONE_GEMINI_TOOL_ROUNDS,
+  };
+  const webhookNow =
+    typeof webhookOptions.now === 'function'
+      ? webhookOptions.now
+      : () => new Date();
+  const webhookRadioLookup =
+    typeof webhookOptions.radioLookup === 'function'
+      ? webhookOptions.radioLookup
+      : lookupIheartStations;
+  const webhookNewsSearch =
+    typeof webhookOptions.newsSearch === 'function'
+      ? webhookOptions.newsSearch
+      : searchNewsItems;
 
   app.disable('x-powered-by');
 
@@ -138,9 +191,52 @@ export function createApp({
         },
       };
 
+      const { source } = request;
+      const isTelephony = source === TELEPHONY_SOURCE;
+      const startedAt = Date.now();
+      const remainingMs = () =>
+        Math.max(1, webhookDeadlineMs - (Date.now() - startedAt));
+
+      // Phone-only fast paths (time, music, news) skip Dialogflow and Gemini so
+      // the caller gets a quick spoken answer.
+      if (isTelephony) {
+        const fastOutcome = await withDeadline(
+          Promise.resolve().then(() =>
+            runPhoneFastPath({
+              text: request.text,
+              now: webhookNow,
+              radioLookup: webhookRadioLookup,
+              newsSearch: webhookNewsSearch,
+              logger,
+            }),
+          ),
+          remainingMs(),
+        );
+        if (fastOutcome === DEADLINE_REACHED) {
+          res.status(200).json(
+            buildWebhookResponse({ reply: WEBHOOK_TIMEOUT_REPLY, source }),
+          );
+          return;
+        }
+        if (fastOutcome?.error) {
+          logger.error(
+            'Phone fast path failed: %s',
+            fastOutcome.error?.message ?? fastOutcome.error,
+          );
+        }
+        if (fastOutcome?.handled && fastOutcome.reply) {
+          res.status(200).json(
+            buildWebhookResponse({ reply: fastOutcome.reply, source }),
+          );
+          return;
+        }
+      }
+
+      // Never let Dialogflow time out with an error response. If the brain is
+      // not done by the hard deadline, answer 200 with a short spoken line.
       let reply = WEBHOOK_UNAVAILABLE_REPLY;
-      try {
-        const outcome = await answerMessage({
+      const outcome = await withDeadline(
+        answerMessage({
           text: request.text,
           userId: request.session,
           conversationKey: request.session,
@@ -148,16 +244,24 @@ export function createApp({
           dialogflow: requestDialogflow,
           ai,
           memory: callMemory,
+          ...(isTelephony ? { limits: webhookGeminiLimits } : {}),
           logger,
-        });
+        }),
+        remainingMs(),
+      );
+
+      if (outcome === DEADLINE_REACHED) {
+        reply = WEBHOOK_TIMEOUT_REPLY;
+      } else if (outcome?.error) {
+        logger.error(
+          'Dialogflow webhook failed: %s',
+          outcome.error?.message ?? outcome.error,
+        );
+      } else {
         reply = outcome.reply;
-      } catch (error) {
-        logger.error('Dialogflow webhook failed: %s', error?.message ?? error);
       }
 
-      res.status(200).json(
-        buildWebhookResponse({ reply, source: request.source }),
-      );
+      res.status(200).json(buildWebhookResponse({ reply, source }));
     },
   );
 
