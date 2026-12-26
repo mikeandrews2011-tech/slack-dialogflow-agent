@@ -1,0 +1,283 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  createPreloadCache,
+  NEWS_CACHE_TTL_MS,
+  SPORTS_CACHE_TTL_MS,
+  SPORTS_MAX_AGE_MS,
+  WEATHER_CACHE_TTL_MS,
+} from '../src/cache.js';
+import {
+  ESPN_SCOREBOARD_URLS,
+  fetchSportsSummaries,
+  SPORTS_STALE_REPLY,
+  summarizeTeam,
+} from '../src/sports.js';
+
+function scoreboardEvent({
+  date = '2026-12-20T18:00:00Z',
+  state = 'post',
+  completed = state === 'post',
+  home = { abbreviation: 'CHI', displayName: 'Chicago Bears', score: '24' },
+  away = { abbreviation: 'GB', displayName: 'Green Bay Packers', score: '17' },
+} = {}) {
+  return {
+    date,
+    status: { type: { state, completed } },
+    competitions: [
+      {
+        status: { type: { state, completed } },
+        competitors: [
+          { homeAway: 'home', score: home.score, team: { abbreviation: home.abbreviation, displayName: home.displayName } },
+          { homeAway: 'away', score: away.score, team: { abbreviation: away.abbreviation, displayName: away.displayName } },
+        ],
+      },
+    ],
+  };
+}
+
+const bears = { key: 'bears', name: 'Bears', league: 'nfl', abbreviation: 'CHI' };
+
+test('weather cache uses a copy under 15 minutes and refetches after that', async () => {
+  let now = 1_000_000;
+  const calls = [];
+  const cache = createPreloadCache({
+    now: () => now,
+    weatherLookup: async (city) => {
+      calls.push(city);
+      return { temperature: 34, phrase: 'cloudy', place: 'Chicago' };
+    },
+  });
+
+  const first = await cache.getWeather('Chicago', { timeoutMs: 1500 });
+  assert.equal(first.temperature, 34);
+  assert.equal(calls.length, 1);
+
+  now += 60_000;
+  const second = await cache.getWeather('chicago', { timeoutMs: 1500 });
+  assert.equal(second.phrase, 'cloudy');
+  assert.equal(calls.length, 1, 'under 15 minutes uses the cached copy');
+
+  now += WEATHER_CACHE_TTL_MS;
+  await cache.getWeather('Chicago');
+  assert.equal(calls.length, 2, 'after 15 minutes fetches again');
+
+  const status = cache.status();
+  assert.equal(status.weather.fresh, true);
+  assert.equal(status.weather.ageSeconds, 0);
+  assert.ok(status.weather.cities.chicago.lastUpdated);
+});
+
+test('news cache serves a copy under 60 minutes and refetches after that', async () => {
+  let now = 5_000_000;
+  const calls = [];
+  const cache = createPreloadCache({
+    now: () => now,
+    newsSearch: async (query) => {
+      calls.push(query);
+      return [{ title: 'Headline one', source: '', published: '' }];
+    },
+  });
+
+  await cache.getNews('current news', { timeoutMs: 1500 });
+  now += 30 * 60 * 1000;
+  const cached = await cache.getNews('current news', { timeoutMs: 1500 });
+  assert.equal(cached[0].title, 'Headline one');
+  assert.equal(calls.length, 1);
+
+  now += NEWS_CACHE_TTL_MS;
+  await cache.getNews('current news', { timeoutMs: 1500 });
+  assert.equal(calls.length, 2, 'after 60 minutes fetches again');
+
+  const status = cache.status();
+  assert.equal(status.news.fresh, true);
+  assert.equal(status.news.items, 1);
+  assert.equal(status.news.ageSeconds, 0);
+});
+
+test('sports summaries cover final scores, live games, next games, and empty data', () => {
+  const win = summarizeTeam(
+    bears,
+    [scoreboardEvent({ state: 'post', completed: true })],
+  );
+  assert.equal(
+    win,
+    'The Bears last played the Green Bay Packers and won 24 to 17.',
+  );
+
+  const loss = summarizeTeam(bears, [
+    scoreboardEvent({
+      state: 'post',
+      completed: true,
+      home: { abbreviation: 'CHI', displayName: 'Chicago Bears', score: '10' },
+      away: { abbreviation: 'GB', displayName: 'Green Bay Packers', score: '31' },
+    }),
+  ]);
+  assert.equal(
+    loss,
+    'The Bears last played the Green Bay Packers and lost 10 to 31.',
+  );
+
+  const live = summarizeTeam(bears, [
+    scoreboardEvent({
+      state: 'in',
+      completed: false,
+      home: { abbreviation: 'CHI', displayName: 'Chicago Bears', score: '14' },
+      away: { abbreviation: 'GB', displayName: 'Green Bay Packers', score: '7' },
+    }),
+  ]);
+  assert.equal(
+    live,
+    'The Bears are playing the Green Bay Packers and lead 14 to 7.',
+  );
+
+  const next = summarizeTeam(bears, [
+    scoreboardEvent({
+      state: 'pre',
+      completed: false,
+      date: '2026-12-27T18:00:00Z',
+      home: { abbreviation: 'CHI', displayName: 'Chicago Bears' },
+      away: { abbreviation: 'GB', displayName: 'Green Bay Packers' },
+    }),
+  ]);
+  assert.match(next, /^The Bears next play the Green Bay Packers on /);
+  assert.match(next, /at /);
+
+  const latestFinalWins = summarizeTeam(bears, [
+    scoreboardEvent({
+      state: 'post',
+      completed: true,
+      date: '2026-12-01T18:00:00Z',
+      home: { abbreviation: 'CHI', displayName: 'Chicago Bears', score: '3' },
+      away: { abbreviation: 'GB', displayName: 'Green Bay Packers', score: '99' },
+    }),
+    scoreboardEvent({ state: 'post', completed: true, date: '2026-12-20T18:00:00Z' }),
+  ]);
+  assert.match(latestFinalWins, /and won 24 to 17/);
+
+  assert.equal(summarizeTeam(bears, []), 'The Bears have no recent games.');
+});
+
+test('fetchSportsSummaries reads ESPN scoreboards for all Chicago teams', async () => {
+  const requests = [];
+  const fetchImpl = async (url) => {
+    requests.push(url);
+    const events = url === ESPN_SCOREBOARD_URLS.nfl
+      ? [scoreboardEvent({ state: 'post', completed: true })]
+      : [];
+    return new Response(JSON.stringify({ events }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+
+  const items = await fetchSportsSummaries({ fetchImpl });
+  assert.equal(items.length, 5);
+  assert.deepEqual(
+    items.map((item) => item.key),
+    ['bears', 'bulls', 'cubs', 'white-sox', 'blackhawks'],
+  );
+  assert.equal(
+    items[0].summary,
+    'The Bears last played the Green Bay Packers and won 24 to 17.',
+  );
+  assert.equal(items[1].summary, 'The Bulls have no recent games.');
+  assert.equal(requests.length, 4);
+
+  await assert.rejects(
+    fetchSportsSummaries({
+      fetchImpl: async () => new Response('nope', { status: 503 }),
+    }),
+    /ESPN API returned HTTP 503/,
+  );
+});
+
+test('warm refresh updates Chicago plus seen cities, news, and sports', async () => {
+  let now = 10_000_000;
+  const weatherCalls = [];
+  const newsCalls = [];
+  const sportsCalls = [];
+  const cache = createPreloadCache({
+    now: () => now,
+    weatherLookup: async (city) => {
+      weatherCalls.push(city);
+      return { temperature: 34, phrase: 'cloudy', place: city };
+    },
+    newsSearch: async (query) => {
+      newsCalls.push(query);
+      return [{ title: 'Headline', source: '', published: '' }];
+    },
+    sportsFetcher: async () => {
+      sportsCalls.push('sports');
+      return [{ key: 'bears', team: 'Bears', summary: 'The Bears won.' }];
+    },
+  });
+
+  // A phone weather question marks Austin as a seen city.
+  await cache.getWeather('Austin');
+  weatherCalls.length = 0;
+
+  const report = await cache.refreshAll();
+  assert.ok(report.refreshedAt);
+  assert.ok(report.weather.chicago.ok);
+  assert.ok(report.weather.austin.ok);
+  assert.deepEqual(weatherCalls, ['Chicago', 'Austin']);
+  assert.equal(report.news.ok, true);
+  assert.equal(report.news.items, 1);
+  assert.equal(newsCalls[0], 'current news');
+  assert.equal(report.sports.ok, true);
+  assert.equal(report.sports.teams, 1);
+  assert.equal(sportsCalls.length, 1);
+
+  const status = cache.status();
+  assert.equal(status.weather.fresh, true);
+  assert.equal(status.weather.ageSeconds, 0);
+  assert.equal(status.news.ageSeconds, 0);
+  assert.equal(status.sports.ageSeconds, 0);
+
+  // Cities not seen for 24 hours drop out of warm targets.
+  now += 24 * 60 * 60 * 1000 + 1;
+  weatherCalls.length = 0;
+  await cache.refreshAll();
+  assert.ok(!weatherCalls.includes('Austin'));
+});
+
+test('warm failures keep the last good cache and readSports goes stale after 2 hours', async () => {
+  let now = 20_000_000;
+  let failSports = false;
+  const sportsFetcher = async () => {
+    if (failSports) {
+      throw new Error('mock ESPN outage');
+    }
+    return [{ key: 'bears', team: 'Bears', summary: 'The Bears won.' }];
+  };
+  const logger = { error() {} };
+  const cache = createPreloadCache({
+    now: () => now,
+    weatherLookup: async () => ({ temperature: 34, phrase: 'cloudy', place: 'Chicago' }),
+    newsSearch: async () => [{ title: 'Headline', source: '', published: '' }],
+    sportsFetcher,
+    logger,
+  });
+
+  await cache.refreshAll();
+  assert.equal(cache.readSports().fresh, true);
+  assert.equal(cache.readSports().items[0].key, 'bears');
+
+  now += 30 * 60 * 1000;
+  failSports = true;
+  const report = await cache.refreshAll();
+  assert.equal(report.sports.ok, false);
+  assert.equal(report.sports.keptLastGood, true);
+  assert.match(report.sports.error, /mock ESPN outage/);
+  assert.equal(cache.status().sports.ageSeconds, 1800);
+  assert.equal(cache.readSports().fresh, true, 'last good copy stays usable');
+
+  now += SPORTS_MAX_AGE_MS;
+  const stale = cache.readSports();
+  assert.equal(stale.fresh, false);
+  assert.deepEqual(stale.items, []);
+  assert.equal(SPORTS_STALE_REPLY, 'I do not have a fresh score right now. Please try again in a few minutes.');
+  assert.ok(SPORTS_CACHE_TTL_MS < SPORTS_MAX_AGE_MS);
+});

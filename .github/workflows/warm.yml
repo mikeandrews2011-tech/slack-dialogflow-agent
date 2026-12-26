@@ -1,0 +1,20 @@
+name: Warm phone caches
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  warm:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call warm endpoint
+        run: |
+          status=$(curl -sS -o /tmp/warm.json -w "%{http_code}" -X POST "https://slack-bot-luu5.onrender.com/warm" -H "X-Webhook-Token: ${{ secrets.WARM_TOKEN }}")
+          cat /tmp/warm.json
+          echo
+          if [ "$status" != "200" ]; then
+            echo "Warm failed with HTTP $status"
+            exit 1
+          fi
