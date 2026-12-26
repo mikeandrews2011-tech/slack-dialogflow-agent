@@ -28,10 +28,11 @@ async function startTestServer({
   webhookToken = TOKEN,
   detectIntentDetailed,
   ai,
+  backupAi,
   logger,
   webhookOptions,
 } = {}) {
-  const calls = { detectIntentDetailed: [], ai: [], postMessage: [] };
+  const calls = { detectIntentDetailed: [], ai: [], backupAi: [], postMessage: [] };
   const dialogflow = {
     async detectIntent() {
       throw new Error('detectIntent should not be used when detailed exists');
@@ -54,10 +55,21 @@ async function startTestServer({
     };
   }
 
+  let backupAiService;
+  if (backupAi) {
+    backupAiService = {
+      async generateReply(input) {
+        calls.backupAi.push(input);
+        return backupAi(input);
+      },
+    };
+  }
+
   const app = createApp({
     signingSecret: SIGNING_SECRET,
     dialogflow,
     ai: aiService,
+    backupAi: backupAiService,
     postMessage: async (message) => {
       calls.postMessage.push(message);
     },
@@ -134,10 +146,8 @@ test('GOOGLE_TELEPHONY gets a TELEPHONY message with short clean speech', async 
 
   assert.equal(response.status, 200);
   const data = await response.json();
-  assert.equal(data.fulfillmentMessages.length, 1);
-  assert.equal(data.fulfillmentMessages[0].platform, 'TELEPHONY');
-  const spoken = data.fulfillmentMessages[0].telephonySynthesizeSpeech.text;
-  assert.equal(data.fulfillmentText, spoken);
+  assert.deepEqual(Object.keys(data), ['fulfillmentText']);
+  const spoken = data.fulfillmentText;
   assert.match(spoken, /Z100/);
   assert.match(spoken, /New York/);
   assert.doesNotMatch(spoken, /https?:\/\//);
@@ -265,8 +275,7 @@ test('caller text is not logged and bad requests are rejected', async (t) => {
   );
   assert.equal(telephony.status, 200);
   const data = await telephony.json();
-  assert.equal(data.fulfillmentText, 'Fallback.');
-  assert.equal(data.fulfillmentMessages[0].platform, 'TELEPHONY');
+  assert.deepEqual(data, { fulfillmentText: 'Fallback.' });
   assert.ok(DIALOGFLOW_ERROR_REPLY.length > 0);
   assert.ok(WEBHOOK_UNAVAILABLE_REPLY.length > 0);
 });
@@ -289,12 +298,7 @@ test('empty queryText returns 200 instead of 400', async (t) => {
   );
   assert.equal(phone.status, 200);
   const phoneData = await phone.json();
-  assert.equal(phoneData.fulfillmentMessages[0].platform, 'TELEPHONY');
-  assert.equal(
-    phoneData.fulfillmentMessages[0].telephonySynthesizeSpeech.text,
-    WEBHOOK_EMPTY_INPUT_REPLY,
-  );
-  assert.equal(phoneData.fulfillmentText, WEBHOOK_EMPTY_INPUT_REPLY);
+  assert.deepEqual(phoneData, { fulfillmentText: WEBHOOK_EMPTY_INPUT_REPLY });
 
   const other = await postWebhook(
     ctx.baseUrl,
@@ -360,8 +364,8 @@ test('phone music requests use the radio fast path and speak up to 3 stations', 
   );
   assert.equal(music.status, 200);
   const musicData = await music.json();
-  assert.equal(musicData.fulfillmentMessages[0].platform, 'TELEPHONY');
-  const musicSpoken = musicData.fulfillmentMessages[0].telephonySynthesizeSpeech.text;
+  assert.deepEqual(Object.keys(musicData), ['fulfillmentText']);
+  const musicSpoken = musicData.fulfillmentText;
   assert.match(musicSpoken, /Z100/);
   assert.match(musicSpoken, /103\.5 Kiss FM/);
   assert.match(musicSpoken, /KIIS FM/);
@@ -403,8 +407,8 @@ test('phone news requests use keyless Google News RSS and speak 2 to 3 headlines
   );
   assert.equal(response.status, 200);
   const data = await response.json();
-  assert.equal(data.fulfillmentMessages[0].platform, 'TELEPHONY');
-  const spoken = data.fulfillmentMessages[0].telephonySynthesizeSpeech.text;
+  assert.deepEqual(Object.keys(data), ['fulfillmentText']);
+  const spoken = data.fulfillmentText;
   assert.match(spoken, /Storm hits Chicago & suburbs/);
   assert.match(spoken, /City council votes on budget/);
   assert.match(spoken, /Third headline/);
@@ -423,6 +427,39 @@ test('phone news requests use keyless Google News RSS and speak 2 to 3 headlines
   assert.equal(newsCalls.length, 2);
 });
 
+test('phone plain questions use Groq with the phone timeout, and fast paths skip it', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: 'Fallback.', isFallback: true }),
+    ai: async () => 'Gemini answer.',
+    backupAi: async () => 'Groq phone answer.',
+    webhookOptions: {
+      radioLookup: async () => [
+        { name: 'Z100', detail: 'New York, NY' },
+      ],
+    },
+  });
+  t.after(ctx.close);
+
+  const music = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'play music', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(music.status, 200);
+  assert.equal(ctx.calls.backupAi.length, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+
+  const plain = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'what is the capital of France?', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(plain.status, 200);
+  const data = await plain.json();
+  assert.deepEqual(data, { fulfillmentText: 'Groq phone answer.' });
+  assert.equal(ctx.calls.backupAi.length, 1);
+  assert.equal(ctx.calls.backupAi[0].timeoutMs, PHONE_GEMINI_TIMEOUT_MS);
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
 test('phone time and date questions answer in Chicago time without the model', async (t) => {
   const ctx = await startTestServer({
     webhookOptions: {
@@ -436,8 +473,7 @@ test('phone time and date questions answer in Chicago time without the model', a
     webhookBody({ text: 'What time is it?', source: TELEPHONY_SOURCE }),
   );
   assert.equal(time.status, 200);
-  const timeSpoken =
-    (await time.json()).fulfillmentMessages[0].telephonySynthesizeSpeech.text;
+  const timeSpoken = (await time.json()).fulfillmentText;
   assert.match(timeSpoken, /2:05 PM/);
   assert.match(timeSpoken, /Chicago/);
 
@@ -446,8 +482,7 @@ test('phone time and date questions answer in Chicago time without the model', a
     webhookBody({ text: 'What is the date?', source: TELEPHONY_SOURCE }),
   );
   assert.equal(date.status, 200);
-  const dateSpoken =
-    (await date.json()).fulfillmentMessages[0].telephonySynthesizeSpeech.text;
+  const dateSpoken = (await date.json()).fulfillmentText;
   assert.match(dateSpoken, /December 26, 2026/);
   assert.match(dateSpoken, /Chicago/);
   assert.equal(ctx.calls.ai.length, 0);
@@ -474,12 +509,7 @@ test('phone webhook returns a short 200 reply when the brain passes the deadline
   assert.equal(response.status, 200);
   assert.ok(elapsed < 1000, `deadline reply took ${elapsed}ms`);
   const data = await response.json();
-  assert.equal(data.fulfillmentMessages[0].platform, 'TELEPHONY');
-  assert.equal(
-    data.fulfillmentMessages[0].telephonySynthesizeSpeech.text,
-    WEBHOOK_TIMEOUT_REPLY,
-  );
-  assert.equal(data.fulfillmentText, WEBHOOK_TIMEOUT_REPLY);
+  assert.deepEqual(data, { fulfillmentText: WEBHOOK_TIMEOUT_REPLY });
   // Phone Gemini calls use shorter timeout and fewer tool rounds than Slack.
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].timeoutMs, PHONE_GEMINI_TIMEOUT_MS);
