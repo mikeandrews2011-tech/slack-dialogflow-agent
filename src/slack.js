@@ -6,6 +6,7 @@ const SLACK_GET_UPLOAD_URL =
   'https://slack.com/api/files.getUploadURLExternal';
 const SLACK_COMPLETE_UPLOAD_URL =
   'https://slack.com/api/files.completeUploadExternal';
+const MAX_SLACK_FILE_BYTES = 20 * 1024 * 1024;
 
 /**
  * Check that a request really came from Slack.
@@ -85,6 +86,60 @@ export async function postSlackMessage({
   }
 
   return result;
+}
+
+/**
+ * Download a private Slack file, such as a voice clip, with the bot token in
+ * an Authorization header. The URL must be a Slack host, and the file size is
+ * capped so a large upload cannot use too much memory.
+ */
+export async function downloadSlackFile({
+  token,
+  url,
+  maxBytes = MAX_SLACK_FILE_BYTES,
+  fetchImpl = fetch,
+}) {
+  if (!token) {
+    throw new Error('A Slack bot token is required to download files.');
+  }
+  let fileUrl;
+  try {
+    fileUrl = new URL(url);
+  } catch {
+    throw new Error('Slack file URL is missing or invalid.');
+  }
+  if (
+    fileUrl.protocol !== 'https:' ||
+    !(
+      fileUrl.hostname === 'slack.com' ||
+      fileUrl.hostname.endsWith('.slack.com')
+    )
+  ) {
+    throw new Error('Slack returned an unexpected file URL.');
+  }
+
+  const response = await fetchImpl(fileUrl.toString(), {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${token}` },
+    redirect: 'manual',
+  });
+  if (!response.ok) {
+    throw new Error(`Slack file download returned HTTP ${response.status}.`);
+  }
+
+  const declaredLength = Number(response.headers?.get?.('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    throw new Error('Slack file is too large.');
+  }
+
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length === 0) {
+    throw new Error('Slack file is empty.');
+  }
+  if (bytes.length > maxBytes) {
+    throw new Error('Slack file is too large.');
+  }
+  return bytes;
 }
 
 async function readSlackResult(response, method) {
