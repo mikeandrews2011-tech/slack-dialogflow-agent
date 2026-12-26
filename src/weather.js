@@ -1,11 +1,31 @@
 export const GEOCODING_API_URL =
   'https://geocoding-api.open-meteo.com/v1/search';
 export const FORECAST_API_URL = 'https://api.open-meteo.com/v1/forecast';
+export const FORECAST_FALLBACK_API_URLS = [
+  'https://previous-runs-api.open-meteo.com/v1/forecast',
+  'https://historical-forecast-api.open-meteo.com/v1/forecast',
+];
+export const WTTR_API_URL = 'https://wttr.in';
 export const PHONE_WEATHER_TIMEOUT_MS = 2500;
 export const DEFAULT_WEATHER_CITY = 'Minneapolis';
 
 export const PHONE_WEATHER_FAILED_REPLY =
   'Sorry, I could not get the weather right now. Please try again in a moment.';
+
+// Common cities skip the geocoding request. Minneapolis is the default city.
+const KNOWN_LOCATIONS = new Map([
+  ['minneapolis', { place: 'Minneapolis', latitude: 44.9778, longitude: -93.265 }],
+  ['minneapolis mn', { place: 'Minneapolis', latitude: 44.9778, longitude: -93.265 }],
+  [
+    'minneapolis minnesota',
+    { place: 'Minneapolis', latitude: 44.9778, longitude: -93.265 },
+  ],
+]);
+
+const WEATHER_HEADERS = {
+  Accept: 'application/json',
+  'User-Agent': 'slack-dialogflow-bot (weather lookup)',
+};
 
 /**
  * Map a WMO weather code from Open-Meteo to a short plain phrase.
@@ -72,8 +92,8 @@ export function formatWeatherReply({ temperature, phrase, place, stale } = {}) {
 async function getJson(url, fetchImpl, timeoutMs) {
   const response = await fetchImpl(url, {
     method: 'GET',
-    headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(timeoutMs),
+    headers: WEATHER_HEADERS,
+    signal: AbortSignal.timeout(Math.max(1, Math.round(timeoutMs))),
   });
   if (!response.ok) {
     try {
@@ -90,25 +110,19 @@ async function getJson(url, fetchImpl, timeoutMs) {
   return data;
 }
 
-/**
- * Free, keyless current weather from Open-Meteo. The city is geocoded first,
- * then the forecast is fetched. Both requests share one short time budget.
- */
-export async function lookupPhoneWeather(
-  city = DEFAULT_WEATHER_CITY,
-  { fetchImpl = fetch, timeoutMs = PHONE_WEATHER_TIMEOUT_MS } = {},
-) {
-  const query = String(city ?? '').trim() || DEFAULT_WEATHER_CITY;
-  const deadline = Date.now() + timeoutMs;
-  const remainingMs = () => Math.max(1, deadline - Date.now());
+function knownLocation(query) {
+  const key = query.toLowerCase().replace(/\s+/g, ' ').trim();
+  return KNOWN_LOCATIONS.get(key) ?? null;
+}
 
+async function geocodeCity(query, fetchImpl, timeoutMs) {
   const geocodeUrl = new URL(GEOCODING_API_URL);
   geocodeUrl.searchParams.set('name', query);
   geocodeUrl.searchParams.set('count', '1');
   geocodeUrl.searchParams.set('language', 'en');
   geocodeUrl.searchParams.set('format', 'json');
 
-  const geo = await getJson(geocodeUrl.toString(), fetchImpl, remainingMs());
+  const geo = await getJson(geocodeUrl.toString(), fetchImpl, timeoutMs);
   const match = Array.isArray(geo.results) ? geo.results[0] : null;
   const latitude = Number(match?.latitude);
   const longitude = Number(match?.longitude);
@@ -119,8 +133,11 @@ export async function lookupPhoneWeather(
     String(match.name ?? '')
       .replace(/\s+/g, ' ')
       .trim() || query;
+  return { latitude, longitude, place };
+}
 
-  const forecastUrl = new URL(FORECAST_API_URL);
+function buildForecastUrl(baseUrl, latitude, longitude) {
+  const forecastUrl = new URL(baseUrl);
   forecastUrl.searchParams.set('latitude', String(latitude));
   forecastUrl.searchParams.set('longitude', String(longitude));
   forecastUrl.searchParams.set(
@@ -129,21 +146,104 @@ export async function lookupPhoneWeather(
   );
   forecastUrl.searchParams.set('temperature_unit', 'fahrenheit');
   forecastUrl.searchParams.set('timezone', 'auto');
+  return forecastUrl.toString();
+}
 
-  const forecast = await getJson(
-    forecastUrl.toString(),
-    fetchImpl,
-    remainingMs(),
-  );
-  const current = forecast.current ?? {};
-  const temperature = Number(current.temperature_2m);
-  if (!Number.isFinite(temperature)) {
-    throw new Error('Weather API returned no temperature.');
+/**
+ * Free, keyless current weather. Open-Meteo is tried first over three hosts
+ * because its free API shares one limit per host and Render's outbound
+ * address is often rate-limited. If every Open-Meteo host fails, wttr.in
+ * supplies a real reading without geocoding.
+ */
+export async function lookupPhoneWeather(
+  city = DEFAULT_WEATHER_CITY,
+  { fetchImpl = fetch, timeoutMs = PHONE_WEATHER_TIMEOUT_MS } = {},
+) {
+  const query = String(city ?? '').trim() || DEFAULT_WEATHER_CITY;
+  const totalBudget =
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : PHONE_WEATHER_TIMEOUT_MS;
+  const deadline = Date.now() + totalBudget;
+  const remainingMs = () => Math.max(1, deadline - Date.now());
+  // Leave part of the phone budget for the backup provider.
+  const openMeteoDeadline = Date.now() + Math.max(1, Math.floor(totalBudget * 0.55));
+  const openMeteoRemainingMs = () =>
+    Math.max(1, Math.min(openMeteoDeadline - Date.now(), deadline - Date.now()));
+
+  const failures = [];
+  let location = knownLocation(query);
+
+  if (!location && openMeteoDeadline > Date.now()) {
+    try {
+      location = await geocodeCity(query, fetchImpl, openMeteoRemainingMs());
+    } catch (error) {
+      failures.push(`Open-Meteo geocoding: ${error?.message ?? error}`);
+    }
   }
 
-  return {
-    temperature,
-    phrase: weatherCodeToPhrase(current.weather_code),
-    place,
-  };
+  if (location) {
+    const forecastUrls = [FORECAST_API_URL, ...FORECAST_FALLBACK_API_URLS];
+    for (const baseUrl of forecastUrls) {
+      if (openMeteoDeadline - Date.now() <= 5) {
+        failures.push('Open-Meteo forecast: time budget used');
+        break;
+      }
+      try {
+        const forecast = await getJson(
+          buildForecastUrl(baseUrl, location.latitude, location.longitude),
+          fetchImpl,
+          openMeteoRemainingMs(),
+        );
+        const current = forecast.current ?? {};
+        const temperature = Number(current.temperature_2m);
+        if (!Number.isFinite(temperature)) {
+          throw new Error('Weather API returned no temperature.');
+        }
+        return {
+          temperature,
+          phrase: weatherCodeToPhrase(current.weather_code),
+          place: location.place,
+        };
+      } catch (error) {
+        failures.push(
+          `Open-Meteo ${new URL(baseUrl).host}: ${error?.message ?? error}`,
+        );
+      }
+    }
+  }
+
+  try {
+    if (deadline - Date.now() <= 5) {
+      throw new Error('time budget used');
+    }
+    const wttrUrl = new URL(`${WTTR_API_URL}/${encodeURIComponent(query)}`);
+    wttrUrl.searchParams.set('format', 'j1');
+    const data = await getJson(wttrUrl.toString(), fetchImpl, remainingMs());
+    const current = Array.isArray(data.current_condition)
+      ? data.current_condition[0]
+      : null;
+    const temperature = Number(current?.temp_F);
+    if (!Number.isFinite(temperature)) {
+      throw new Error('Weather API returned no temperature.');
+    }
+    const phrase = String(current?.weatherDesc?.[0]?.value ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+    const area = String(data.nearest_area?.[0]?.areaName?.[0]?.value ?? '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return {
+      temperature,
+      phrase,
+      place: area || location?.place || query,
+    };
+  } catch (error) {
+    failures.push(`wttr.in: ${error?.message ?? error}`);
+  }
+
+  throw new Error(
+    `Weather lookup failed for ${query}: ${failures.join('; ') || 'no provider answered'}`,
+  );
 }

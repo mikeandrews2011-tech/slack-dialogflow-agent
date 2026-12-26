@@ -383,6 +383,9 @@ export async function runPhoneFastPath({
           }),
         PHONE_WEATHER_TIMEOUT_MS + PHONE_WEATHER_GUARD_MS,
       );
+      if (!current || !Number.isFinite(Number(current.temperature))) {
+        throw new Error('Weather lookup returned no temperature.');
+      }
       return { handled: true, reply: formatWeatherReply(current) };
     } catch (error) {
       logger?.error?.(
