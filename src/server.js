@@ -17,6 +17,11 @@ import {
   SCHEDULER_USER_ID,
   SCHEDULER_TIME_ZONE,
 } from './system-check.js';
+import {
+  buildTalkLiveUrl,
+  talkLiveBlocks,
+  DEFAULT_PUBLIC_BASE_URL,
+} from './talk-live.js';
 import { createDialogflowService } from './dialogflow.js';
 import {
   createGeminiService,
@@ -37,6 +42,7 @@ import {
 import { createSpeech } from './speech.js';
 import { createToolbox, createTodoStore } from './tools.js';
 import { createTranscriptionService } from './transcribe.js';
+import { deriveVoiceToken } from './voice-web.js';
 
 function requireEnv(env, name) {
   const value = env[name]?.trim();
@@ -97,6 +103,9 @@ function loadConfig(env = process.env) {
     geminiModel: env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL,
     geminiTtsModel: env.GEMINI_TTS_MODEL?.trim() || undefined,
     dialogflowWebhookToken: env.DIALOGFLOW_WEBHOOK_TOKEN?.trim() || undefined,
+    voiceToken: env.VOICE_TOKEN?.trim() || undefined,
+    publicBaseUrl: env.PUBLIC_BASE_URL?.trim() || DEFAULT_PUBLIC_BASE_URL,
+    ownerSlackUserId: env.OWNER_SLACK_USER_ID?.trim() || SCHEDULER_USER_ID,
     bigQueryProjectId: env.BIGQUERY_PROJECT_ID?.trim() || undefined,
     bigQueryDataset: env.BIGQUERY_DATASET?.trim() || undefined,
     googleClientId: env.GOOGLE_CLIENT_ID?.trim() || undefined,
@@ -131,6 +140,15 @@ function main() {
     credentials: config.credentials,
   });
 
+  // The voice widget keeps one stable key across restarts. A fixed VOICE_TOKEN
+  // wins; otherwise it is derived from the existing Slack signing secret.
+  const resolvedVoiceToken =
+    config.voiceToken || deriveVoiceToken(config.slackSigningSecret);
+  const talkLiveUrl = buildTalkLiveUrl({
+    baseUrl: config.publicBaseUrl,
+    token: resolvedVoiceToken,
+  });
+
   // System check: one report from the last 24 hours, used by the Slack
   // "system check" DM and the daily 8 AM Chicago DM.
   const runSystemCheckNow = () =>
@@ -158,12 +176,18 @@ function main() {
       });
       return Number(rows[0]?.n ?? 0) > 0;
     },
-    send: (text) =>
-      postSlackMessage({
+    send: (text) => {
+      const blocks =
+        systemCheckUserId === config.ownerSlackUserId
+          ? talkLiveBlocks(talkLiveUrl, { text })
+          : undefined;
+      return postSlackMessage({
         token: config.slackBotToken,
         channel: systemCheckUserId,
         text,
-      }),
+        ...(blocks ? { blocks } : {}),
+      });
+    },
     record: (event) => eventLogger.logEvent?.(event),
     logger: console,
   });
@@ -250,6 +274,11 @@ function main() {
         url: file?.url_private,
       }),
     dialogflowWebhookToken: config.dialogflowWebhookToken,
+    voiceToken: resolvedVoiceToken,
+    talkLive: {
+      baseUrl: config.publicBaseUrl,
+      ownerSlackUserId: config.ownerSlackUserId,
+    },
     webhookOptions: { warmOnStart: true },
     slackHistory,
     systemCheck: runSystemCheckNow,
