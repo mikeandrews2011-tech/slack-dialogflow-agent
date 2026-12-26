@@ -18,7 +18,7 @@ function getReplyText(queryResult) {
   return parts.length > 0 ? parts.join('\n') : NO_REPLY_TEXT;
 }
 
-function summarizeQueryResult(queryResult) {
+export function summarizeQueryResult(queryResult) {
   const intent = queryResult?.intent;
   const intentName =
     typeof intent?.displayName === 'string' ? intent.displayName.trim() : '';

@@ -6,6 +6,7 @@ import {
   processSlackEvent,
 } from './bot.js';
 import { answerMessage } from './brain.js';
+import { summarizeQueryResult } from './dialogflow.js';
 import {
   buildGoogleAuthUrl,
   createGoogleClient,
@@ -125,6 +126,18 @@ export function createApp({
         return;
       }
 
+      // Use the intent result Dialogflow already put in this request. Calling
+      // Dialogflow again could loop back into this webhook.
+      const queryResult = req.body?.queryResult;
+      const requestDialogflow = {
+        async detectIntentDetailed() {
+          return summarizeQueryResult(queryResult);
+        },
+        async detectIntent() {
+          return summarizeQueryResult(queryResult).reply;
+        },
+      };
+
       let reply = WEBHOOK_UNAVAILABLE_REPLY;
       try {
         const outcome = await answerMessage({
@@ -132,7 +145,7 @@ export function createApp({
           userId: request.session,
           conversationKey: request.session,
           sessionId: request.session,
-          dialogflow,
+          dialogflow: requestDialogflow,
           ai,
           memory: callMemory,
           logger,

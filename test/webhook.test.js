@@ -74,13 +74,17 @@ function webhookBody({
   text = 'hello',
   source,
   intent = 'Default Fallback Intent',
+  fulfillmentText = 'Fallback.',
+  confidence = 1,
 } = {}) {
   const body = {
     session,
     queryResult: {
       queryText: text,
       parameters: {},
+      fulfillmentText,
       intent: { displayName: intent },
+      intentDetectionConfidence: confidence,
     },
   };
   if (source) {
@@ -137,22 +141,24 @@ test('GOOGLE_TELEPHONY gets a TELEPHONY message with short clean speech', async 
 });
 
 test('other webhook callers get plain fulfillmentText from the shared brain', async (t) => {
-  const ctx = await startTestServer({
-    detectIntentDetailed: async ({ text }) => {
-      assert.equal(text, 'what time is it');
-      return { reply: 'It is 2:05 PM in Chicago.', isFallback: false };
-    },
-  });
+  const ctx = await startTestServer();
   t.after(ctx.close);
 
-  const response = await postWebhook(ctx.baseUrl, webhookBody({ text: 'what time is it' }));
+  const response = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'what time is it',
+      intent: 'Time',
+      fulfillmentText: 'It is 2:05 PM in Chicago.',
+    }),
+  );
 
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.deepEqual(data, { fulfillmentText: 'It is 2:05 PM in Chicago.' });
-  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
-  assert.equal(ctx.calls.detectIntentDetailed[0].sessionId, SESSION);
-  assert.equal(ctx.calls.detectIntentDetailed[0].text, 'what time is it');
+  // The route uses the intent result in the request, so Dialogflow is not called again.
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.ai.length, 0);
 });
 
 test('the webhook rejects a missing or wrong token and stays closed with no token', async (t) => {
@@ -167,13 +173,12 @@ test('the webhook rejects a missing or wrong token and stays closed with no toke
 
   const ok = await postWebhook(ctx.baseUrl, webhookBody());
   assert.equal(ok.status, 200);
-  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
 
   const closed = await startTestServer({ webhookToken: '' });
   t.after(closed.close);
   const noConfig = await postWebhook(closed.baseUrl, webhookBody());
   assert.equal(noConfig.status, 401);
-  assert.equal(closed.calls.detectIntentDetailed.length, 0);
+  assert.equal(closed.calls.ai.length, 0);
 });
 
 test('session history is kept per call and passed to the model', async (t) => {
@@ -246,21 +251,15 @@ test('caller text is not logged and bad requests are rejected', async (t) => {
   const bad = await postWebhook(ctx.baseUrl, { queryResult: {} });
   assert.equal(bad.status, 400);
 
-  const telephonyDown = await startTestServer({
-    detectIntentDetailed: async () => {
-      throw new Error('mock Dialogflow outage');
-    },
-  });
-  t.after(telephonyDown.close);
-  const fallback = await postWebhook(
-    telephonyDown.baseUrl,
+  const telephony = await postWebhook(
+    ctx.baseUrl,
     webhookBody({ source: TELEPHONY_SOURCE }),
   );
-  assert.equal(fallback.status, 200);
-  const data = await fallback.json();
-  assert.equal(data.fulfillmentText, DIALOGFLOW_ERROR_REPLY);
+  assert.equal(telephony.status, 200);
+  const data = await telephony.json();
+  assert.equal(data.fulfillmentText, 'Fallback.');
   assert.equal(data.fulfillmentMessages[0].platform, 'TELEPHONY');
-  assert.ok(data.fulfillmentText.length < 200);
+  assert.ok(DIALOGFLOW_ERROR_REPLY.length > 0);
   assert.ok(WEBHOOK_UNAVAILABLE_REPLY.length > 0);
 });
 
