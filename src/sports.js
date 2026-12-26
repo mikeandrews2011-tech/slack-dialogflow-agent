@@ -1,10 +1,23 @@
+const ESPN_SITE_BASE = 'https://site.web.api.espn.com/apis/site/v2/sports';
+
 export const ESPN_SCOREBOARD_URLS = {
-  nfl: 'https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard',
-  nba: 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard',
-  mlb: 'https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard',
-  nhl: 'https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard',
-  wnba: 'https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/scoreboard',
-  mls: 'https://site.api.espn.com/apis/site/v2/sports/soccer/usa.1/scoreboard',
+  nfl: `${ESPN_SITE_BASE}/football/nfl/scoreboard`,
+  nba: `${ESPN_SITE_BASE}/basketball/nba/scoreboard`,
+  mlb: `${ESPN_SITE_BASE}/baseball/mlb/scoreboard`,
+  nhl: `${ESPN_SITE_BASE}/hockey/nhl/scoreboard`,
+  wnba: `${ESPN_SITE_BASE}/basketball/wnba/scoreboard`,
+  mls: `${ESPN_SITE_BASE}/soccer/usa.1/scoreboard`,
+};
+
+// Full season schedule for each Minnesota team. Used for next-game questions
+// that the scoreboard cannot answer.
+export const ESPN_TEAM_SCHEDULE_URLS = {
+  nfl: `${ESPN_SITE_BASE}/football/nfl/teams/min/schedule`,
+  nba: `${ESPN_SITE_BASE}/basketball/nba/teams/min/schedule`,
+  mlb: `${ESPN_SITE_BASE}/baseball/mlb/teams/min/schedule`,
+  nhl: `${ESPN_SITE_BASE}/hockey/nhl/teams/min/schedule`,
+  wnba: `${ESPN_SITE_BASE}/basketball/wnba/teams/min/schedule`,
+  mls: `${ESPN_SITE_BASE}/soccer/usa.1/teams/min/schedule`,
 };
 
 export const SPORTS_TEAMS = [
@@ -19,7 +32,16 @@ export const SPORTS_TEAMS = [
 export const SPORTS_STALE_REPLY =
   'I do not have a fresh score right now. Please try again in a few minutes.';
 
+export const SPORTS_SERVICE_FAILED_REPLY =
+  'The score service did not answer. Please try again in a moment.';
+
 const DEFAULT_TIMEOUT_MS = 8000;
+const NEXT_GAME_TIMEOUT_MS = 4000;
+
+export function findSportsTeam(key) {
+  const want = String(key ?? '').trim().toLowerCase();
+  return SPORTS_TEAMS.find((team) => team.key === want) ?? null;
+}
 
 async function getJson(url, fetchImpl, timeoutMs) {
   const response = await fetchImpl(url, {
@@ -75,6 +97,10 @@ function formatGameTime(value) {
   return `${datePart} at ${timePart}`;
 }
 
+function teamLabel(team) {
+  return team.name === 'Minnesota United' ? team.name : `The ${team.name}`;
+}
+
 function matchesForTeam(abbreviation, events) {
   const want = String(abbreviation ?? '').toLowerCase();
   const matches = [];
@@ -119,8 +145,7 @@ function scoreLine(ours, theirs) {
  * next game time when there is no live or final game.
  */
 export function summarizeTeam(team, events) {
-  const label =
-    team.name === 'Minnesota United' ? team.name : `The ${team.name}`;
+  const label = teamLabel(team);
   const matches = matchesForTeam(team.abbreviation, events);
   if (matches.length === 0) {
     return `${label} have no recent games.`;
@@ -180,6 +205,49 @@ export function summarizeTeam(team, events) {
   }
 
   return `${label} have no recent games.`;
+}
+
+/** Build the next-game line for one team from schedule events. */
+export function formatNextGame(team, events, now = () => Date.now()) {
+  const label = teamLabel(team);
+  const current = Number(now());
+  const matches = matchesForTeam(team.abbreviation, events);
+  const upcoming = matches
+    .filter((match) => {
+      const time = new Date(match.date).getTime();
+      if (!Number.isFinite(time)) {
+        return false;
+      }
+      return match.state === 'pre' && time > current;
+    })
+    .sort((a, b) => new Date(a.date) - new Date(b.date));
+  if (upcoming.length === 0) {
+    return `${label} have no next game on the schedule right now.`;
+  }
+  const next = upcoming[0];
+  const opponent = teamName(next.theirs);
+  const when = formatGameTime(next.date);
+  return when
+    ? `${label} next play the ${opponent} on ${when}.`
+    : `${label} next play the ${opponent}.`;
+}
+
+/**
+ * Fetch one team's next game from its ESPN season schedule. Throws when ESPN
+ * does not answer so the caller can say the score service did not answer.
+ */
+export async function lookupNextGame(
+  teamKey,
+  { fetchImpl = fetch, timeoutMs = NEXT_GAME_TIMEOUT_MS, now = () => Date.now() } = {},
+) {
+  const team = findSportsTeam(teamKey);
+  if (!team) {
+    throw new Error('Unknown team.');
+  }
+  const url = ESPN_TEAM_SCHEDULE_URLS[team.league];
+  const data = await getJson(url, fetchImpl, timeoutMs);
+  const events = Array.isArray(data?.events) ? data.events : [];
+  return formatNextGame(team, events, now);
 }
 
 /**
