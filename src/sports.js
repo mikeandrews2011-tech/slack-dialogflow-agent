@@ -3,14 +3,17 @@ export const ESPN_SCOREBOARD_URLS = {
   nba: 'https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard',
   mlb: 'https://site.api.espn.com/apis/site/v2/sports/baseball/mlb/scoreboard',
   nhl: 'https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard',
+  wnba: 'https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/scoreboard',
+  mls: 'https://site.api.espn.com/apis/site/v2/sports/soccer/usa.1/scoreboard',
 };
 
 export const SPORTS_TEAMS = [
-  { key: 'bears', name: 'Bears', league: 'nfl', abbreviation: 'CHI' },
-  { key: 'bulls', name: 'Bulls', league: 'nba', abbreviation: 'CHI' },
-  { key: 'cubs', name: 'Cubs', league: 'mlb', abbreviation: 'CHC' },
-  { key: 'white-sox', name: 'White Sox', league: 'mlb', abbreviation: 'CHW' },
-  { key: 'blackhawks', name: 'Blackhawks', league: 'nhl', abbreviation: 'CHI' },
+  { key: 'vikings', name: 'Vikings', league: 'nfl', abbreviation: 'min' },
+  { key: 'timberwolves', name: 'Timberwolves', league: 'nba', abbreviation: 'min' },
+  { key: 'twins', name: 'Twins', league: 'mlb', abbreviation: 'min' },
+  { key: 'wild', name: 'Wild', league: 'nhl', abbreviation: 'min' },
+  { key: 'lynx', name: 'Lynx', league: 'wnba', abbreviation: 'min' },
+  { key: 'minnesota-united', name: 'Minnesota United', league: 'mls', abbreviation: 'min' },
 ];
 
 export const SPORTS_STALE_REPLY =
@@ -116,7 +119,8 @@ function scoreLine(ours, theirs) {
  * next game time when there is no live or final game.
  */
 export function summarizeTeam(team, events) {
-  const label = `The ${team.name}`;
+  const label =
+    team.name === 'Minnesota United' ? team.name : `The ${team.name}`;
   const matches = matchesForTeam(team.abbreviation, events);
   if (matches.length === 0) {
     return `${label} have no recent games.`;
@@ -179,7 +183,7 @@ export function summarizeTeam(team, events) {
 }
 
 /**
- * Fetch free ESPN scoreboards for the Chicago teams and build plain spoken
+ * Fetch free ESPN scoreboards for the Minnesota teams and build plain spoken
  * summaries. Throws on any league failure so the cache keeps its last copy.
  */
 export async function fetchSportsSummaries({

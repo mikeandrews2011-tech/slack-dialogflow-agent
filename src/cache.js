@@ -21,7 +21,7 @@ function isoTime(value) {
 
 /**
  * In-memory cache for phone answers: weather by city, news headlines, and
- * Chicago sports scores. A missing entry fetches live once. After a restart
+ * Minnesota sports scores. A missing entry fetches live once. After a restart
  * the maps are simply empty. A failed refresh keeps the last good copy.
  */
 export function createPreloadCache({
