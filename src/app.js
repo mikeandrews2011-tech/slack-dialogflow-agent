@@ -558,7 +558,8 @@ export function createApp({
         const fastOutcome = await withDeadline(
           Promise.resolve().then(() =>
             runPhoneFastPath({
-              text: request.text,
+              // Strip the "phone:" prefix so fast lanes match by words.
+              text: logQuestion,
               now: webhookNow,
               radioLookup: webhookRadioLookup,
               newsSearch: preloadCache.getNews,
