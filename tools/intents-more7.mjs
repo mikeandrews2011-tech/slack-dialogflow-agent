@@ -1,7 +1,7 @@
-// Validate tools/intents-more7.json: batch 1 of 5 of new canned Dialogflow intents.
-// The JSON list is the source of truth for tools/df-add7.mjs.
+// Validate the Dialogflow intent batch 1 list (more7) from tools/intents-more7/part-*.json.
+// The part files are the source of truth for tools/df-add7.mjs.
 // Run: node tools/intents-more7.mjs
-import { readFile, writeFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -10,7 +10,11 @@ export const TARGET_MIN = 500;
 
 const here = dirname(fileURLToPath(import.meta.url));
 const out = join(here, 'intents-more7.json');
-const raw = JSON.parse(await readFile(out, 'utf8'));
+const partsDir = join(here, 'intents-more7');
+const partFiles = (await readdir(partsDir)).filter((f) => /^part-\d+\.json$/.test(f)).sort();
+const raw = (
+  await Promise.all(partFiles.map(async (f) => JSON.parse(await readFile(join(partsDir, f), 'utf8'))))
+).flat();
 
 const intents = [];
 const names = new Set();

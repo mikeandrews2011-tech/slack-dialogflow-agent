@@ -2,14 +2,18 @@
 // new intent with its reply, and 3 live detectIntent samples.
 // Usage: node --env-file=.env.local tools/df-verify7.mjs
 import { createSign } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const credentials = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '{}');
 const projectId = process.env.DIALOGFLOW_PROJECT_ID || 'slack-bot-518722';
 const here = dirname(fileURLToPath(import.meta.url));
-const planned = JSON.parse(await readFile(join(here, 'intents-more7.json'), 'utf8'));
+const partsDir = join(here, 'intents-more7');
+const partFiles = (await readdir(partsDir)).filter((f) => /^part-\d+\.json$/.test(f)).sort();
+const planned = (
+  await Promise.all(partFiles.map(async (f) => JSON.parse(await readFile(join(partsDir, f), 'utf8'))))
+).flat();
 
 let cached = '';
 let expiry = 0;

@@ -1,9 +1,9 @@
-// Add tools/intents-more7.json to the live Dialogflow ES agent through the API.
+// Add the batch 1 list (tools/intents-more7/part-*.json) to the live Dialogflow ES agent.
 // Usage: node --env-file=.env.local tools/df-add7.mjs [--dry] [--only=Name1,Name2]
 // Keeps existing intents untouched, skips names or phrases already live,
 // does not enable webhooks, and checks the live count before and after.
 import { createSign } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -22,7 +22,11 @@ const limitArg = args.find((a) => a.startsWith('--limit='));
 const limit = limitArg ? Number(limitArg.slice('--limit='.length)) : 0;
 
 const here = dirname(fileURLToPath(import.meta.url));
-const planned = JSON.parse(await readFile(join(here, 'intents-more7.json'), 'utf8'));
+const partsDir = join(here, 'intents-more7');
+const partFiles = (await readdir(partsDir)).filter((f) => /^part-\d+\.json$/.test(f)).sort();
+const planned = (
+  await Promise.all(partFiles.map(async (f) => JSON.parse(await readFile(join(partsDir, f), 'utf8'))))
+).flat();
 
 let cachedToken = '';
 let tokenExpiry = 0;
