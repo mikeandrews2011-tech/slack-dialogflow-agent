@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 
 import { MAX_AUDIO_BYTES } from './transcribe.js';
 
@@ -23,6 +23,21 @@ export const VOICE_TRANSCRIBE_BAD_TYPE =
 /** Random per-process token that keeps the voice API away from random callers. */
 export function createVoiceToken() {
   return randomBytes(24).toString('hex');
+}
+
+/**
+ * Stable key for the voice page and its API. A fixed VOICE_TOKEN is used when
+ * set. Otherwise the key is derived from the existing Slack signing secret so
+ * Talk live buttons in older Slack messages keep working after a restart.
+ */
+export function deriveVoiceToken(secret) {
+  const value = typeof secret === 'string' ? secret.trim() : '';
+  if (!value) {
+    return createVoiceToken();
+  }
+  return createHmac('sha256', value)
+    .update('slack-bot-talk-live-voice-token')
+    .digest('hex');
 }
 
 /**
@@ -142,8 +157,96 @@ export function extractVoiceAudio(req) {
 export const VOICE_TRANSCRIBE_BODY_LIMIT = MAX_AUDIO_BYTES + 64 * 1024;
 
 /**
- * Public voice chat page. The page token is embedded at render time and the
- * page can also read it from GET /voice/config.
+ * Tiny launcher page for the Slack "Talk live" button. It opens the voice
+ * widget in a small popup window. If the browser blocks the popup, it goes
+ * straight to the voice widget in the same window.
+ */
+export function renderVoiceLauncher(token) {
+  const target = `/voice?key=${encodeURIComponent(String(token ?? ''))}`;
+  const targetJson = JSON.stringify(target).replace(/</g, '\\u003c');
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#4A154B">
+<title>Talk live</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page-bg: #f8f4f8;
+    --card-bg: #ffffff;
+    --card-border: #e2d6e3;
+    --text: #1d1c1d;
+    --muted: #616061;
+    --badge-bg: #f2e7f3;
+    --badge-text: #4a154b;
+    --button-bg: #4a154b;
+    --button-text: #ffffff;
+    --shadow: 0 18px 44px rgba(74, 21, 75, 0.16), 0 2px 8px rgba(0, 0, 0, 0.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page-bg: #120712;
+      --card-bg: #221224;
+      --card-border: #3b233d;
+      --text: #f8f4f8;
+      --muted: #c9b8cb;
+      --badge-bg: rgba(236, 178, 46, 0.16);
+      --badge-text: #ecb22e;
+      --button-bg: #ecb22e;
+      --button-text: #1d1c1d;
+      --shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100dvh; display: flex; align-items: center; justify-content: center; padding: 16px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif; background: var(--page-bg); color: var(--text); }
+  main { width: 100%; max-width: 320px; padding: 20px; border-radius: 18px; background: var(--card-bg); border: 1px solid var(--card-border); box-shadow: var(--shadow); text-align: center; }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; background: var(--badge-bg); color: var(--badge-text); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+  h1 { margin: 10px 0 6px; font-size: 1.15rem; color: var(--text); }
+  p { margin: 0 0 14px; color: var(--muted); font-size: 0.92rem; line-height: 1.4; }
+  a { display: inline-block; padding: 12px 18px; border-radius: 12px; background: var(--button-bg); color: var(--button-text); font-weight: 700; text-decoration: none; }
+</style>
+</head>
+<body>
+<main>
+  <span class="badge">CASE11</span>
+  <h1>Talk live</h1>
+  <p id="status">Opening Talk live...</p>
+  <a id="openLink" href="${escapeHtml(target)}">Open Talk live</a>
+</main>
+<script>
+(function () {
+  'use strict';
+  var target = ${targetJson};
+  var width = 400;
+  var height = 720;
+  var left = Math.max(0, Math.round(((window.screenX || 0) + ((window.outerWidth || width) - width) / 2)));
+  var top = Math.max(0, Math.round(((window.screenY || 0) + ((window.outerHeight || height) - height) / 2)));
+  var features = 'popup=yes,width=' + width + ',height=' + height + ',left=' + left + ',top=' + top + ',resizable=yes,scrollbars=yes';
+  var statusEl = document.getElementById('status');
+  var opened = null;
+  try {
+    opened = window.open(target, 'case11_talk_live', features);
+  } catch (e) {
+    opened = null;
+  }
+  if (opened && !opened.closed) {
+    try { opened.focus(); } catch (e) {}
+    statusEl.textContent = 'Talk live opened in a small window.';
+  } else {
+    statusEl.textContent = 'Opening Talk live...';
+    window.location.replace(target);
+  }
+})();
+</script>
+</body>
+</html>`;
+}
+
+/**
+ * Public voice chat page. The page token is embedded at render time, read from
+ * the URL key parameter when present, and can also come from /voice/config.
  */
 export function renderVoicePage(token) {
   const safeToken = escapeHtml(token);
@@ -153,101 +256,206 @@ export function renderVoicePage(token) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="voice-token" content="${safeToken}">
-<meta name="theme-color" content="#111827">
+<meta name="theme-color" content="#4A154B">
 <title>Talk to Mike's App</title>
 <style>
+  :root {
+    color-scheme: light dark;
+    --page-bg: #f8f4f8;
+    --card-bg: #ffffff;
+    --card-border: #e2d6e3;
+    --text: #1d1c1d;
+    --muted: #616061;
+    --badge-bg: #f2e7f3;
+    --badge-text: #4a154b;
+    --aubergine: #4a154b;
+    --yellow: #ecb22e;
+    --status: #4a154b;
+    --danger: #c0264a;
+    --mic-bg: #ecb22e;
+    --mic-icon: #4a154b;
+    --mic-active-bg: #4a154b;
+    --mic-active-icon: #ecb22e;
+    --send-bg: #4a154b;
+    --send-text: #ffffff;
+    --user-bg: #4a154b;
+    --user-text: #ffffff;
+    --bot-bg: #f1edf1;
+    --bot-text: #1d1c1d;
+    --note-bg: #f8f4f8;
+    --note-text: #616061;
+    --shadow: 0 18px 44px rgba(74, 21, 75, 0.16), 0 2px 8px rgba(0, 0, 0, 0.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page-bg: #120712;
+      --card-bg: #221224;
+      --card-border: #3b233d;
+      --text: #f8f4f8;
+      --muted: #c9b8cb;
+      --badge-bg: rgba(236, 178, 46, 0.16);
+      --badge-text: #ecb22e;
+      --status: #ecb22e;
+      --danger: #ff8fa3;
+      --send-bg: #ecb22e;
+      --send-text: #2a0b2c;
+      --user-bg: #ecb22e;
+      --user-text: #1d1c1d;
+      --bot-bg: #352038;
+      --bot-text: #f8f4f8;
+      --note-bg: #2e1a30;
+      --note-text: #d6c7d8;
+      --shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+    }
+  }
   * { box-sizing: border-box; }
-  html, body { margin: 0; padding: 0; height: 100%; }
+  html, body { margin: 0; padding: 0; min-height: 100%; }
   body {
-    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    background: #111827;
-    color: #f9fafb;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+    background: var(--page-bg);
+    color: var(--text);
+    min-height: 100dvh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px;
+  }
+  .widget {
+    width: 100%;
+    max-width: 360px;
+    min-height: min(620px, calc(100dvh - 24px));
+    max-height: calc(100dvh - 24px);
+    padding: 18px 16px 14px;
+    border-radius: 18px;
+    border: 1px solid var(--card-border);
+    background: var(--card-bg);
+    box-shadow: var(--shadow);
     display: flex;
     flex-direction: column;
-    min-height: 100dvh;
+    align-items: center;
+    gap: 12px;
+    overflow: hidden;
   }
-  header { padding: 18px 16px 8px; text-align: center; }
-  h1 { margin: 0; font-size: 1.7rem; line-height: 1.2; }
+  .head { text-align: center; }
+  .badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--badge-bg);
+    color: var(--badge-text);
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  h1 { margin: 8px 0 0; font-size: 1.15rem; line-height: 1.25; font-weight: 700; color: var(--text); }
+  .mic-wrap { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; padding: 8px 0 2px; }
+  .mic {
+    width: 132px;
+    height: 132px;
+    border: 0;
+    border-radius: 50%;
+    color: var(--mic-icon);
+    background: var(--mic-bg);
+    cursor: pointer;
+    box-shadow: 0 10px 24px rgba(74, 21, 75, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition: transform 0.12s ease, background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
+  }
+  .mic svg { width: 58px; height: 58px; fill: currentColor; }
+  .mic:hover { filter: brightness(1.03); }
+  .mic:active { transform: scale(0.96); }
+  .mic:focus-visible { outline: 3px solid var(--aubergine); outline-offset: 4px; }
+  .mic.active {
+    color: var(--mic-active-icon);
+    background: var(--mic-active-bg);
+    box-shadow: 0 0 0 5px rgba(236, 178, 46, 0.35), 0 12px 28px rgba(74, 21, 75, 0.3);
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+  .mic:disabled { opacity: 0.45; cursor: default; }
+  @keyframes pulse {
+    0%, 100% { box-shadow: 0 0 0 5px rgba(236, 178, 46, 0.35), 0 12px 28px rgba(74, 21, 75, 0.3); }
+    50% { box-shadow: 0 0 0 14px rgba(236, 178, 46, 0), 0 12px 28px rgba(74, 21, 75, 0.3); }
+  }
   #status {
-    margin: 10px 0 0;
+    margin: 0;
     min-height: 1.6em;
-    font-size: 1.15rem;
-    color: #a5f3fc;
+    font-size: 1.05rem;
+    line-height: 1.35;
+    color: var(--status);
     text-align: center;
     font-weight: 600;
   }
-  #status.error { color: #fca5a5; }
-  .controls {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    padding: 12px 16px;
-  }
-  button {
-    width: 100%;
-    min-height: 68px;
+  #status.error { color: var(--danger); }
+  .actions { width: 100%; display: flex; justify-content: center; gap: 8px; }
+  button.send {
+    min-height: 44px;
+    padding: 0 18px;
     border: 0;
-    border-radius: 18px;
-    font-size: 1.35rem;
+    border-radius: 12px;
+    font-size: 0.95rem;
     font-weight: 700;
-    color: #fff;
+    color: var(--send-text);
+    background: var(--send-bg);
     cursor: pointer;
     touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
   }
-  button:disabled { opacity: 0.4; cursor: default; }
-  #startBtn { background: #16a34a; }
-  #startBtn:active:not(:disabled) { background: #15803d; }
-  #stopBtn { background: #dc2626; }
-  #stopBtn:active:not(:disabled) { background: #b91c1c; }
-  #sendBtn { background: #2563eb; }
-  #sendBtn:active:not(:disabled) { background: #1d4ed8; }
+  button.send:active { filter: brightness(0.94); }
   .hidden { display: none !important; }
-  #logWrap {
-    flex: 1;
-    padding: 4px 16px 24px;
-    overflow-y: auto;
-  }
-  #log {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    max-width: 720px;
-    margin: 0 auto;
-  }
+  .log-wrap { width: 100%; flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 2px 2px 4px; }
+  #log { display: flex; flex-direction: column; gap: 8px; }
   .entry {
-    padding: 12px 14px;
-    border-radius: 16px;
-    font-size: 1.05rem;
-    line-height: 1.4;
+    padding: 8px 11px;
+    border-radius: 12px;
+    font-size: 0.88rem;
+    line-height: 1.35;
     white-space: pre-wrap;
     word-wrap: break-word;
-    max-width: 90%;
+    max-width: 92%;
   }
-  .entry.user { align-self: flex-end; background: #1d4ed8; }
-  .entry.bot { align-self: flex-start; background: #374151; }
-  .entry.note { align-self: center; background: #4b5563; font-size: 0.95rem; text-align: center; }
-  .who { display: block; font-size: 0.75rem; opacity: 0.75; margin-bottom: 2px; text-transform: uppercase; letter-spacing: 0.04em; }
+  .entry.user { align-self: flex-end; background: var(--user-bg); color: var(--user-text); }
+  .entry.bot { align-self: flex-start; background: var(--bot-bg); color: var(--bot-text); }
+  .entry.note { align-self: center; background: var(--note-bg); color: var(--note-text); font-size: 0.78rem; text-align: center; }
+  .who { display: block; font-size: 0.68rem; opacity: 0.75; margin-bottom: 2px; text-transform: uppercase; letter-spacing: 0.04em; }
+  @media (max-height: 540px) {
+    .widget { min-height: 0; max-height: calc(100dvh - 16px); border-radius: 14px; }
+    .mic { width: 104px; height: 104px; }
+    .mic svg { width: 46px; height: 46px; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>Talk to Mike's App</h1>
-  <p id="status" aria-live="polite">Tap Start talking, then speak.</p>
-</header>
-<div class="controls">
-  <button id="startBtn" type="button">Start talking</button>
-  <button id="sendBtn" type="button" class="hidden">Stop and send</button>
-  <button id="stopBtn" type="button" disabled>Stop</button>
-</div>
-<div id="logWrap"><div id="log"></div></div>
+<main class="widget" aria-label="Talk live">
+  <header class="head">
+    <span class="badge">CASE11</span>
+    <h1>Talk to Mike's App</h1>
+  </header>
+  <div class="mic-wrap">
+    <button id="micBtn" class="mic" type="button" aria-label="Start talking" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 15.5a3.5 3.5 0 0 0 3.5-3.5V6a3.5 3.5 0 1 0-7 0v6a3.5 3.5 0 0 0 3.5 3.5Zm5.25-3.5a.75.75 0 0 0-1.5 0 3.75 3.75 0 0 1-7.5 0 .75.75 0 0 0-1.5 0 5.25 5.25 0 0 0 4.5 5.2V19h-2a.75.75 0 0 0 0 1.5h5.5a.75.75 0 0 0 0-1.5h-2v-1.8a5.25 5.25 0 0 0 4.5-5.2Z"/></svg>
+    </button>
+  </div>
+  <p id="status" aria-live="polite">Tap the mic to start</p>
+  <div class="actions">
+    <button id="sendBtn" type="button" class="send hidden">Stop and send</button>
+  </div>
+  <div id="logWrap" class="log-wrap"><div id="log"></div></div>
+</main>
 <script>
 (function () {
   'use strict';
   var meta = document.querySelector('meta[name="voice-token"]');
   var token = meta ? meta.content : '';
-  var startBtn = document.getElementById('startBtn');
-  var stopBtn = document.getElementById('stopBtn');
+  try {
+    var params = new URLSearchParams(window.location.search || '');
+    token = params.get('key') || params.get('token') || token;
+  } catch (e) {}
+  var micBtn = document.getElementById('micBtn');
   var sendBtn = document.getElementById('sendBtn');
   var statusEl = document.getElementById('status');
   var logEl = document.getElementById('log');
@@ -281,8 +489,9 @@ export function renderVoicePage(token) {
   }
 
   function setButtons(active) {
-    startBtn.disabled = active;
-    stopBtn.disabled = !active;
+    micBtn.classList.toggle('active', active);
+    micBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    micBtn.setAttribute('aria-label', active ? 'Stop talking' : 'Start talking');
   }
 
   function resetButtons() {
@@ -314,7 +523,7 @@ export function renderVoicePage(token) {
     }
     resetButtons();
     if (!silent) {
-      setStatus('Stopped.');
+      setStatus('Tap the mic to start');
     }
   }
 
@@ -479,7 +688,7 @@ export function renderVoicePage(token) {
       stopEverything(true);
       return;
     }
-    setStatus('Listening... tap Stop and send when you are done.');
+    setStatus('Listening...');
     sendBtn.classList.remove('hidden');
     navigator.mediaDevices.getUserMedia({ audio: true })
       .then(function (mediaStream) {
@@ -593,8 +802,12 @@ export function renderVoicePage(token) {
     }
   }
 
-  startBtn.addEventListener('click', function () {
-    if (running) return;
+  micBtn.addEventListener('click', function () {
+    if (running) {
+      stopEverything(false);
+      addLog('note', 'Session stopped.');
+      return;
+    }
     running = true;
     setButtons(true);
     sendBtn.classList.add('hidden');
@@ -606,11 +819,6 @@ export function renderVoicePage(token) {
     } else {
       startRecorder();
     }
-  });
-
-  stopBtn.addEventListener('click', function () {
-    stopEverything(false);
-    addLog('note', 'Session stopped.');
   });
 
   sendBtn.addEventListener('click', function () {
