@@ -7,10 +7,6 @@ import {
   WHICH_TEAM_REPLY,
 } from './phone.js';
 import {
-  isSystemCheckRequest,
-  SYSTEM_CHECK_FAILED_REPLY,
-} from './system-check.js';
-import {
   AUDIO_FAILURE_REPLY,
   audioFilename,
   audioMimeType,
@@ -18,6 +14,10 @@ import {
   isSupportedAudioFile,
   MAX_AUDIO_BYTES,
 } from './transcribe.js';
+import {
+  isSystemCheckRequest,
+  SYSTEM_CHECK_FAILED_REPLY,
+} from './system-check.js';
 import {
   parseVoiceRequest,
   sendVoiceClip,
@@ -321,7 +321,9 @@ export async function processSlackEvent(
     : null;
   if (projectMatch) {
     const details = messageText.slice(projectMatch[0].length).trim();
-    const projectReply = `PROJECT REQUEST: ${details || '(no details yet)'}`;
+    // The first line must start with "PROJECT REQUEST:" so the relay watcher
+    // still matches it. The second line tells Mike the bot heard him.
+    const projectReply = `PROJECT REQUEST: ${details || '(no details yet)'}\nGot it. I sent this to Freebuff. I'll tell you when it is under way.`;
     logEvent({
       kind: 'project_request',
       source: 'slack',
