@@ -39,8 +39,7 @@ import {
   extractVoiceAudio,
   MAX_VOICE_SESSION_CHARS,
   MAX_VOICE_TEXT_CHARS,
-  renderVoiceLauncher,
-  renderVoicePage,
+  renderTalkHandoff,
   sanitizeVoiceReply,
   VOICE_FALLBACK_REPLY,
   VOICE_TOKEN_HEADER,
@@ -314,19 +313,23 @@ export function createApp({
     next();
   }
 
-  // Public voice chat page for the browser. The page gets the API token from
-  // the URL key, the embedded meta tag, or from GET /voice/config.
+  // The big browser voice page is gone. Old bookmarks get a short plain line.
   app.get('/voice', (req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.status(200).type('html').send(renderVoicePage(resolvedVoiceToken));
+    res
+      .status(410)
+      .type('text/plain')
+      .send('The voice page is gone. Use the Talk live button in Slack.');
   });
 
-  // Small launcher for the Slack Talk live button. It tries a small popup and
-  // falls back to opening the voice page in the same window.
-  app.get('/voice/open', (req, res) => {
+  // Handoff page for the Slack Talk live button. It opens the Windows widget
+  // on Mike's PC with the mic listening, or shows one plain start line.
+  const sendTalkHandoff = (req, res) => {
     res.set('Cache-Control', 'no-store');
-    res.status(200).type('html').send(renderVoiceLauncher(resolvedVoiceToken));
-  });
+    res.status(200).type('html').send(renderTalkHandoff(resolvedVoiceToken));
+  };
+  app.get('/voice/open', sendTalkHandoff);
+  app.get('/talk/live', sendTalkHandoff);
 
   app.get('/voice/config', (req, res) => {
     res.status(200).json({ token: resolvedVoiceToken });

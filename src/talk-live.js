@@ -17,12 +17,7 @@ function buildUrl(path, { baseUrl = DEFAULT_PUBLIC_BASE_URL, token } = {}) {
   return url.toString();
 }
 
-/** The voice widget URL with its access key in the query string. */
-export function buildVoicePageUrl(options = {}) {
-  return buildUrl('/voice', options);
-}
-
-/** The tiny launcher URL used by the Slack button. */
+/** The handoff URL used by the Slack button. It opens the Windows widget. */
 export function buildTalkLiveUrl(options = {}) {
   return buildUrl('/voice/open', options);
 }

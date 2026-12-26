@@ -124,32 +124,17 @@ function postAudio(baseUrl, audio, { token = VOICE_TOKEN, contentType = 'audio/w
   });
 }
 
-test('/voice serves the public voice chat page with the main controls', async (t) => {
+test('/voice page is gone and the widget config still works', async (t) => {
   const ctx = await startTestServer();
   t.after(ctx.close);
 
   const response = await fetch(`${ctx.baseUrl}/voice`);
-  assert.equal(response.status, 200);
-  assert.match(response.headers.get('content-type') ?? '', /text\/html/);
-  const html = await response.text();
-  assert.match(html, /<title>Talk to Mike's App<\/title>/);
-  assert.match(html, /Start talking/);
-  assert.match(html, /Stop and send/);
-  assert.match(html, /id="micBtn"/);
-  assert.match(html, /Tap the mic to start/);
-  assert.match(html, /prefers-color-scheme: dark/);
-  assert.match(html, /#4a154b/i);
-  assert.match(html, /#ecb22e/i);
-  assert.match(html, /Listening\.\.\./);
-  assert.match(html, /Thinking\.\.\./);
-  assert.match(html, /Speaking\.\.\./);
-  assert.match(html, /id="log"/);
-  assert.match(html, /webkitSpeechRecognition/);
-  assert.match(html, /MediaRecorder/);
-  assert.match(html, /speechSynthesis/);
-  assert.match(html, /\/voice\/answer/);
-  assert.match(html, /\/voice\/transcribe/);
-  assert.match(html, new RegExp(`<meta name="voice-token" content="${VOICE_TOKEN}">`));
+  assert.equal(response.status, 410);
+  assert.match(response.headers.get('content-type') ?? '', /text\/plain/);
+  const body = await response.text();
+  assert.match(body, /Use the Talk live button in Slack\./);
+  assert.doesNotMatch(body, /id="micBtn"/);
+  assert.doesNotMatch(body, /MediaRecorder/);
 
   const config = await fetch(`${ctx.baseUrl}/voice/config`);
   assert.equal(config.status, 200);
@@ -411,7 +396,7 @@ test('/voice/answer includes agent-voice audio for fast-path replies too', async
   assert.equal(data.audioMime, 'audio/mpeg');
 });
 
-test('/voice/answer omits audio when agent voice synthesis fails, and the page falls back to speechSynthesis', async (t) => {
+test('/voice/answer omits audio when agent voice synthesis fails', async (t) => {
   const ctx = await startTestServer({
     ai: async () => 'No audio for this one.',
     synthesizeVoice: async () => {
@@ -438,16 +423,6 @@ test('/voice/answer omits audio when agent voice synthesis fails, and the page f
     text: 'hello again',
   });
   assert.deepEqual(await second.json(), { reply: 'Null audio.' });
-
-  // The page plays returned audio, and keeps the browser voice when audio is missing.
-  const page = await fetch(`${ctx.baseUrl}/voice`);
-  const html = await page.text();
-  assert.match(html, /result\.data\.audioBase64/);
-  assert.match(html, /result\.data\.audioMime/);
-  assert.match(html, /new Audio\('data:' \+ \(mime \|\| 'audio\/mpeg'\) \+ ';base64,' \+ base64\)/);
-  assert.match(html, /function playAudio\(base64, mime, after\)/);
-  assert.match(html, /speak\(reply, returnToListening\)/);
-  assert.match(html, /speechSynthesis/);
 });
 
 test('sanitizeVoiceReply removes markdown and keeps a few short sentences', () => {

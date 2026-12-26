@@ -1,0 +1,24 @@
+{
+  "name": "case11-voice-widget",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Floating Windows voice widget for CASE11.",
+  "main": "src/main.js",
+  "bin": "src/main.js",
+  "scripts": {
+    "start": "node src/main.js",
+    "build": "pkg . --targets node22-win-x64 --output dist/CASE11-Voice-Widget.exe"
+  },
+  "pkg": {
+    "assets": [
+      "src/widget.html",
+      "src/open.html"
+    ],
+    "targets": [
+      "node22-win-x64"
+    ]
+  },
+  "devDependencies": {
+    "@yao-pkg/pkg": "^6.4.0"
+  }
+}

@@ -1,0 +1,259 @@
+'use strict';
+
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { spawn } = require('node:child_process');
+
+const HOST = '127.0.0.1';
+const PORT = Number(process.env.CASE11_WIDGET_PORT || 47832);
+const BOT_BASE = String(
+  process.env.CASE11_BOT_URL || 'https://slack-bot-luu5.onrender.com',
+).replace(/\/+$/, '');
+
+let listenCounter = 1;
+let lastHeartbeat = 0;
+let cachedToken = '';
+let browserProcess = null;
+
+const widgetHtml = fs.readFileSync(path.join(__dirname, 'widget.html'), 'utf8');
+const openHtml = fs.readFileSync(path.join(__dirname, 'open.html'), 'utf8');
+
+function widgetIsOpen() {
+  return Date.now() - lastHeartbeat < 5000;
+}
+
+function findBrowser() {
+  const roots = [
+    process.env['ProgramFiles(x86)'],
+    process.env.ProgramFiles,
+    process.env.LOCALAPPDATA,
+  ].filter(Boolean);
+  const candidates = [];
+  for (const root of roots) {
+    candidates.push(
+      path.join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    );
+  }
+  return candidates.find((item) => fs.existsSync(item)) || '';
+}
+
+function makeWindowTopmost() {
+  if (process.platform !== 'win32') return;
+  const script = [
+    'Start-Sleep -Milliseconds 1600',
+    'Add-Type @"',
+    'using System;',
+    'using System.Runtime.InteropServices;',
+    'public class Case11Win {',
+    '  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);',
+    '}',
+    '"@',
+    "Get-Process msedge,chrome -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -like '*CASE11 Talk*' } | ForEach-Object { [Case11Win]::SetWindowPos($_.MainWindowHandle, [IntPtr]-1, 0, 0, 0, 0, 3) }",
+  ].join('\n');
+  try {
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', script],
+      { detached: true, stdio: 'ignore', windowsHide: true },
+    );
+    child.unref();
+  } catch {
+    // Topmost is a nice touch; the widget still works without it.
+  }
+}
+
+function openWidgetWindow() {
+  if (process.platform !== 'win32') return;
+  if (widgetIsOpen() || (browserProcess && browserProcess.exitCode === null)) {
+    return;
+  }
+  const url = `http://${HOST}:${PORT}/widget?listen=${listenCounter}`;
+  const browser = findBrowser();
+  if (!browser) {
+    try {
+      const child = spawn('cmd.exe', ['/c', 'start', '', url], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+    } catch {
+      // Nothing else to try.
+    }
+    return;
+  }
+  const profile = path.join(os.homedir(), 'AppData', 'Local', 'CASE11VoiceWidget', 'browser');
+  const args = [
+    `--app=${url}`,
+    '--window-size=400,680',
+    '--window-position=40,60',
+    `--user-data-dir=${profile}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--autoplay-policy=no-user-gesture-required',
+    '--use-fake-ui-for-media-stream',
+    '--disable-features=Translate',
+  ];
+  try {
+    browserProcess = spawn(browser, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    });
+    browserProcess.unref();
+    browserProcess.on('exit', () => {
+      browserProcess = null;
+    });
+    makeWindowTopmost();
+  } catch {
+    browserProcess = null;
+  }
+}
+
+async function getToken(force = false) {
+  if (cachedToken && !force) return cachedToken;
+  const response = await fetch(`${BOT_BASE}/voice/config`);
+  if (!response.ok) throw new Error('The bot is not reachable.');
+  const data = await response.json();
+  if (!data?.token) throw new Error('The bot did not send a voice key.');
+  cachedToken = String(data.token);
+  return cachedToken;
+}
+
+function readBody(req, limit = 5 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > limit) {
+        reject(new Error('Request is too large.'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(body);
+}
+
+async function proxy(req, res, pathName) {
+  try {
+    const body = req.method === 'POST' ? await readBody(req) : undefined;
+    const forward = async (token) => {
+      const headers = { ...(token ? { 'x-voice-token': token } : {}) };
+      if (body) {
+        headers['content-type'] = req.headers['content-type'] || 'application/octet-stream';
+      }
+      if (req.headers['x-audio-filename']) {
+        headers['x-audio-filename'] = req.headers['x-audio-filename'];
+      }
+      return fetch(`${BOT_BASE}${pathName}`, {
+        method: req.method,
+        headers,
+        body: body && body.length ? body : undefined,
+      });
+    };
+    let token = await getToken();
+    let response = await forward(token);
+    if (response.status === 401) {
+      token = await getToken(true);
+      response = await forward(token);
+    }
+    const data = await response.text();
+    res.writeHead(response.status, {
+      'content-type': response.headers.get('content-type') || 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    });
+    res.end(data);
+  } catch (error) {
+    sendJson(res, 502, {
+      error: String(error?.message || 'The bot is not reachable right now.'),
+    });
+  }
+}
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url || '/', `http://${HOST}:${PORT}`);
+  const route = url.pathname;
+
+  if (req.method === 'GET' && route === '/ping') {
+    res.writeHead(200, {
+      'content-type': 'text/plain; charset=utf-8',
+      'cache-control': 'no-store',
+      'access-control-allow-origin': '*',
+    });
+    res.end('ok');
+    return;
+  }
+
+  if (req.method === 'GET' && route === '/open') {
+    listenCounter += 1;
+    if (!widgetIsOpen()) openWidgetWindow();
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+    });
+    res.end(openHtml);
+    return;
+  }
+
+  if (req.method === 'GET' && route === '/widget') {
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8',
+      'cache-control': 'no-store',
+    });
+    res.end(widgetHtml);
+    return;
+  }
+
+  if (req.method === 'GET' && route === '/api/heartbeat') {
+    lastHeartbeat = Date.now();
+    sendJson(res, 200, { listen: listenCounter, open: true });
+    return;
+  }
+
+  if (req.method === 'GET' && route === '/api/config') {
+    proxy(req, res, '/voice/config');
+    return;
+  }
+
+  if (req.method === 'POST' && route === '/api/answer') {
+    proxy(req, res, '/voice/answer');
+    return;
+  }
+
+  if (req.method === 'POST' && route === '/api/transcribe') {
+    proxy(req, res, '/voice/transcribe');
+    return;
+  }
+
+  res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end('Not found.');
+});
+
+server.on('error', (error) => {
+  if (error && error.code === 'EADDRINUSE') {
+    process.exit(0);
+  }
+  process.exit(1);
+});
+
+server.listen(PORT, HOST, () => {
+  if (process.env.CASE11_WIDGET_NO_WINDOW !== '1') {
+    openWidgetWindow();
+  }
+});

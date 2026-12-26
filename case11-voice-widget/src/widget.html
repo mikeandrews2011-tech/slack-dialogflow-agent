@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CASE11 Talk</title>
+<style>
+  :root { color-scheme: light dark; --page-bg: #f8f4f8; --card-bg: #ffffff; --card-border: #e2d6e3; --text: #1d1c1d; --muted: #616061; --badge-bg: #f2e7f3; --badge-text: #4a154b; --status: #4a154b; --danger: #c0264a; --mic-bg: #ecb22e; --mic-icon: #4a154b; --mic-active-bg: #4a154b; --mic-active-icon: #ecb22e; --send-bg: #4a154b; --send-text: #ffffff; --user-bg: #4a154b; --user-text: #ffffff; --bot-bg: #f1edf1; --bot-text: #1d1c1d; --note-bg: #f8f4f8; --note-text: #616061; }
+  @media (prefers-color-scheme: dark) { :root { --page-bg: #120712; --card-bg: #221224; --card-border: #3b233d; --text: #f8f4f8; --muted: #c9b8cb; --badge-bg: rgba(236, 178, 46, 0.16); --badge-text: #ecb22e; --status: #ecb22e; --danger: #ff8fa3; --send-bg: #ecb22e; --send-text: #2a0b2c; --user-bg: #ecb22e; --user-text: #1d1c1d; --bot-bg: #352038; --bot-text: #f8f4f8; --note-bg: #2e1a30; --note-text: #d6c7d8; } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif; background: var(--page-bg); color: var(--text); display: flex; align-items: stretch; justify-content: center; padding: 8px; }
+  .widget { width: 100%; max-width: 384px; padding: 14px 14px 10px; border-radius: 18px; border: 1px solid var(--card-border); background: var(--card-bg); box-shadow: 0 18px 44px rgba(74, 21, 75, 0.16); display: flex; flex-direction: column; align-items: center; gap: 8px; overflow: hidden; }
+  .head { text-align: center; }
+  .badge { display: inline-block; padding: 3px 9px; border-radius: 999px; background: var(--badge-bg); color: var(--badge-text); font-size: 0.65rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+  h1 { margin: 5px 0 0; font-size: 1.05rem; line-height: 1.2; color: var(--text); }
+  .mic-wrap { display: flex; align-items: center; justify-content: center; padding: 2px 0; }
+  .mic { width: 104px; height: 104px; border: 0; border-radius: 50%; color: var(--mic-icon); background: var(--mic-bg); cursor: pointer; box-shadow: 0 10px 24px rgba(74, 21, 75, 0.24); display: flex; align-items: center; justify-content: center; touch-action: manipulation; transition: transform 0.12s ease, background 0.2s ease, color 0.2s ease; }
+  .mic svg { width: 48px; height: 48px; fill: currentColor; }
+  .mic:active { transform: scale(0.96); }
+  .mic.active { color: var(--mic-active-icon); background: var(--mic-active-bg); animation: pulse 1.6s ease-in-out infinite; }
+  .mic:disabled { opacity: 0.45; cursor: default; }
+  @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 5px rgba(236, 178, 46, 0.35); } 50% { box-shadow: 0 0 0 13px rgba(236, 178, 46, 0); } }
+  #status { margin: 0; min-height: 1.5em; font-size: 0.98rem; line-height: 1.3; color: var(--status); text-align: center; font-weight: 600; }
+  #status.error { color: var(--danger); }
+  .actions { width: 100%; display: flex; justify-content: center; gap: 8px; }
+  button.send { min-height: 38px; padding: 0 16px; border: 0; border-radius: 12px; font-size: 0.9rem; font-weight: 700; color: var(--send-text); background: var(--send-bg); cursor: pointer; }
+  .hidden { display: none !important; }
+  .log-wrap { width: 100%; flex: 1 1 auto; min-height: 90px; overflow-y: auto; padding: 2px; }
+  #log { display: flex; flex-direction: column; gap: 6px; }
+  .entry { padding: 7px 10px; border-radius: 11px; font-size: 0.84rem; line-height: 1.3; white-space: pre-wrap; word-wrap: break-word; max-width: 92%; }
+  .entry.user { align-self: flex-end; background: var(--user-bg); color: var(--user-text); }
+  .entry.bot { align-self: flex-start; background: var(--bot-bg); color: var(--bot-text); }
+  .entry.note { align-self: center; background: var(--note-bg); color: var(--note-text); font-size: 0.74rem; text-align: center; }
+  .who { display: block; font-size: 0.64rem; opacity: 0.75; margin-bottom: 2px; text-transform: uppercase; letter-spacing: 0.04em; }
+</style>
+</head>
+<body>
+<main class="widget" aria-label="Talk live">
+  <header class="head">
+    <span class="badge">CASE11</span>
+    <h1>Talk to Mike's App</h1>
+  </header>
+  <div class="mic-wrap">
+    <button id="micBtn" class="mic" type="button" aria-label="Start talking" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 15.5a3.5 3.5 0 0 0 3.5-3.5V6a3.5 3.5 0 1 0-7 0v6a3.5 3.5 0 0 0 3.5 3.5Zm5.25-3.5a.75.75 0 0 0-1.5 0 3.75 3.75 0 0 1-7.5 0 .75.75 0 0 0-1.5 0 5.25 5.25 0 0 0 4.5 5.2V19h-2a.75.75 0 0 0 0 1.5h5.5a.75.75 0 0 0 0-1.5h-2v-1.8a5.25 5.25 0 0 0 4.5-5.2Z"/></svg>
+    </button>
+  </div>
+  <p id="status" aria-live="polite">Starting...</p>
+  <div class="actions">
+    <button id="sendBtn" type="button" class="send hidden">Stop and send</button>
+  </div>
+  <div id="logWrap" class="log-wrap"><div id="log"></div></div>
+</main>
+<script>
+(function () {
+  'use strict';
+  var micBtn = document.getElementById('micBtn');
+  var sendBtn = document.getElementById('sendBtn');
+  var statusEl = document.getElementById('status');
+  var logEl = document.getElementById('log');
+  var running = false;
+  var sessionId = 's-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  var recognition = null;
+  var recorder = null;
+  var stream = null;
+  var chunks = [];
+  var heardText = '';
+  var recordDiscard = false;
+  var currentAudio = null;
+  var audioContext = null;
+  var silenceTimer = null;
+
+  function setStatus(text, isError) { statusEl.textContent = text; statusEl.className = isError ? 'error' : ''; }
+  function addLog(who, text) {
+    var entry = document.createElement('div');
+    entry.className = 'entry ' + who;
+    var label = document.createElement('span');
+    label.className = 'who';
+    label.textContent = who === 'user' ? 'You' : who === 'bot' ? 'App' : 'Note';
+    entry.appendChild(label);
+    entry.appendChild(document.createTextNode(text));
+    logEl.appendChild(entry);
+    entry.scrollIntoView({ block: 'end' });
+  }
+  function setButtons(active) {
+    micBtn.classList.toggle('active', active);
+    micBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    micBtn.setAttribute('aria-label', active ? 'Stop talking' : 'Start talking');
+  }
+  function stopEverything(silent) {
+    running = false;
+    recordDiscard = true;
+    if (silenceTimer) { clearTimeout(silenceTimer); silenceTimer = null; }
+    if (audioContext) { try { audioContext.close(); } catch (e) {} audioContext = null; }
+    if (recognition) { try { recognition.onend = null; recognition.onerror = null; recognition.abort(); } catch (e) {} recognition = null; }
+    if (recorder && recorder.state !== 'inactive') { try { recorder.stop(); } catch (e) {} }
+    if (stream) { stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} }); stream = null; }
+    if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
+    if ('speechSynthesis' in window) { try { window.speechSynthesis.cancel(); } catch (e) {} }
+    setButtons(false);
+    sendBtn.classList.add('hidden');
+    if (!silent) setStatus('Tap the mic to start');
+  }
+  function pickVoice() {
+    if (!('speechSynthesis' in window)) return null;
+    var voices = window.speechSynthesis.getVoices() || [];
+    var english = voices.filter(function (v) { return /^en(-|_|$)/i.test(v.lang || ''); });
+    if (!english.length) return null;
+    var preferred = ['natural', 'neural', 'female', 'aria', 'jenny', 'zira', 'samantha', 'google us english', 'google uk english female'];
+    for (var i = 0; i < preferred.length; i += 1) {
+      var match = english.find(function (v) { return (v.name || '').toLowerCase().indexOf(preferred[i]) !== -1; });
+      if (match) return match;
+    }
+    return english[0];
+  }
+  if ('speechSynthesis' in window) { try { window.speechSynthesis.getVoices(); } catch (e) {} }
+  function speak(text, after) {
+    setStatus('Speaking...');
+    if (!('speechSynthesis' in window) || typeof SpeechSynthesisUtterance === 'undefined') {
+      setTimeout(function () { if (running) after(); }, 800);
+      return;
+    }
+    try { window.speechSynthesis.cancel(); } catch (e) {}
+    var u = new SpeechSynthesisUtterance(text);
+    u.lang = 'en-US'; u.rate = 1;
+    var voice = pickVoice(); if (voice) u.voice = voice;
+    var done = false;
+    function finish() { if (done) return; done = true; if (running) setTimeout(after, 250); }
+    u.onend = finish; u.onerror = finish;
+    try { window.speechSynthesis.speak(u); } catch (e) { finish(); }
+  }
+  function playAudio(base64, mime, after) {
+    setStatus('Speaking...');
+    var done = false;
+    function finish() { if (done) return; done = true; currentAudio = null; if (running) setTimeout(after, 250); }
+    try {
+      var audio = new Audio('data:' + (mime || 'audio/mpeg') + ';base64,' + base64);
+      currentAudio = audio; audio.onended = finish; audio.onerror = finish;
+      var p = audio.play(); if (p && typeof p.catch === 'function') p.catch(finish);
+    } catch (e) { finish(); }
+  }
+  var SR_broken = false;
+  function returnToListening() { if (!running) return; if (SR && !SR_broken) startListening(); else startRecorder(); }
+  function askServer(text) {
+    addLog('user', text);
+    setStatus('Thinking...');
+    fetch('/api/answer', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId: sessionId, text: text }) })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+      .then(function (result) {
+        if (!result.ok || !result.data.reply) throw new Error((result.data && result.data.error) || 'The app could not answer.');
+        addLog('bot', result.data.reply);
+        if (result.data.audioBase64) playAudio(result.data.audioBase64, result.data.audioMime || 'audio/mpeg', returnToListening);
+        else speak(result.data.reply, returnToListening);
+      })
+      .catch(function (error) {
+        addLog('note', error.message || 'Something went wrong.');
+        setStatus('Something went wrong. Tap the mic to try again.', true);
+        stopEverything(true);
+      });
+  }
+  function sendRecording(blob) {
+    setStatus('Thinking...');
+    fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': blob.type || 'audio/webm', 'x-audio-filename': 'voice.webm' }, body: blob })
+      .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, data: d }; }); })
+      .then(function (result) {
+        if (!result.ok || !result.data.text) throw new Error((result.data && result.data.error) || 'I could not hear that recording.');
+        askServer(result.data.text);
+      })
+      .catch(function (error) {
+        addLog('note', error.message || 'I could not hear that recording.');
+        setStatus('Could not send the recording. Tap the mic to try again.', true);
+        stopEverything(true);
+      });
+  }
+  function startRecorder() {
+    if (!running) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+      addLog('note', 'Voice recording is not supported in this browser.');
+      setStatus('Voice recording is not supported here.', true);
+      stopEverything(true);
+      return;
+    }
+    setStatus('Listening...');
+    sendBtn.classList.remove('hidden');
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (mediaStream) {
+      if (!running) { mediaStream.getTracks().forEach(function (t) { t.stop(); }); return; }
+      stream = mediaStream;
+      chunks = [];
+      recordDiscard = false;
+      var options = {};
+      var types = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+      for (var i = 0; i < types.length; i += 1) {
+        if (typeof MediaRecorder.isTypeSupported === 'function' && MediaRecorder.isTypeSupported(types[i])) { options = { mimeType: types[i] }; break; }
+      }
+      try { recorder = new MediaRecorder(mediaStream, options); } catch (e) { recorder = new MediaRecorder(mediaStream); }
+      recorder.ondataavailable = function (event) { if (event.data && event.data.size > 0) chunks.push(event.data); };
+      recorder.onstop = function () {
+        var blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        chunks = [];
+        if (stream) { stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} }); stream = null; }
+        if (recordDiscard || !running || blob.size === 0) return;
+        sendRecording(blob);
+      };
+      recorder.start();
+      // Auto-stop on silence so Mike can speak and wait without a second tap.
+      try {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        audioContext = new AC();
+        var source = audioContext.createMediaStreamSource(mediaStream);
+        var analyser = audioContext.createAnalyser();
+        analyser.fftSize = 1024;
+        source.connect(analyser);
+        var data = new Uint8Array(analyser.fftSize);
+        var spoke = false;
+        var quietSince = 0;
+        var monitor = setInterval(function () {
+          if (!running || !recorder || recorder.state === 'inactive') { clearInterval(monitor); return; }
+          analyser.getByteTimeDomainData(data);
+          var sum = 0;
+          for (var j = 0; j < data.length; j += 1) { var v = (data[j] - 128) / 128; sum += v * v; }
+          var rms = Math.sqrt(sum / data.length);
+          if (rms > 0.035) { spoke = true; quietSince = 0; }
+          else if (spoke) {
+            if (!quietSince) quietSince = Date.now();
+            if (Date.now() - quietSince > 1400) {
+              clearInterval(monitor);
+              if (running && recorder && recorder.state !== 'inactive') { try { recorder.stop(); } catch (e) {} }
+            }
+          }
+        }, 100);
+        silenceTimer = monitor;
+      } catch (e) {}
+    }).catch(function () {
+      addLog('note', 'I could not use the microphone. Check the permission and try again.');
+      setStatus('Microphone permission is needed.', true);
+      stopEverything(true);
+    });
+  }
+  function startListening() {
+    if (!running) return;
+    if (!SR) { SR_broken = true; startRecorder(); return; }
+    setStatus('Listening...');
+    sendBtn.classList.add('hidden');
+    heardText = '';
+    try { recognition = new SR(); } catch (e) { SR_broken = true; startRecorder(); return; }
+    recognition.lang = 'en-US';
+    recognition.interimResults = false;
+    recognition.continuous = false;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = function (event) {
+      var text = '';
+      for (var i = event.resultIndex || 0; i < event.results.length; i += 1) {
+        var r = event.results[i];
+        if (r && r[0] && r[0].transcript) text += r[0].transcript;
+      }
+      heardText = (heardText + ' ' + text).trim();
+    };
+    recognition.onerror = function (event) {
+      var code = event && event.error;
+      if (!running) return;
+      if (code === 'no-speech' || code === 'aborted') return;
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        recognition = null; SR_broken = true; startRecorder(); return;
+      }
+      recognition = null; SR_broken = true; startRecorder();
+    };
+    recognition.onend = function () {
+      recognition = null;
+      if (!running) return;
+      if (heardText) { var text = heardText; heardText = ''; askServer(text); }
+      else startListening();
+    };
+    try { recognition.start(); } catch (e) { recognition = null; SR_broken = true; startRecorder(); }
+  }
+  function startSession() {
+    if (running) return;
+    running = true;
+    setButtons(true);
+    sendBtn.classList.add('hidden');
+    SR_broken = false;
+    addLog('note', 'Session started.');
+    setStatus('Starting...');
+    if (SR) startListening(); else startRecorder();
+  }
+  micBtn.addEventListener('click', function () {
+    if (running) { stopEverything(false); addLog('note', 'Session stopped.'); return; }
+    startSession();
+  });
+  sendBtn.addEventListener('click', function () {
+    if (!recorder || recorder.state === 'inactive') return;
+    setStatus('Thinking...');
+    sendBtn.classList.add('hidden');
+    try { recorder.stop(); } catch (e) {}
+  });
+
+  // Start listening on first load and each time the Slack Talk live handoff runs.
+  var handledListen = 0;
+  function poll() {
+    fetch('/api/heartbeat', { cache: 'no-store' })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (data && Number(data.listen) > handledListen) {
+          handledListen = Number(data.listen);
+          startSession();
+        }
+      })
+      .catch(function () {})
+      .finally(function () { setTimeout(poll, 1000); });
+  }
+  poll();
+})();
+</script>
+</body>
+</html>

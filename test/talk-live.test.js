@@ -13,14 +13,13 @@ import { HELP_REPLY } from '../src/help.js';
 import { postSlackMessage, uploadSlackFile } from '../src/slack.js';
 import {
   buildTalkLiveUrl,
-  buildVoicePageUrl,
   TALK_LIVE_LABEL,
   talkLiveBlocks,
 } from '../src/talk-live.js';
 import {
   deriveVoiceToken,
-  renderVoiceLauncher,
-  renderVoicePage,
+  renderTalkHandoff,
+  WIDGET_START_LINE,
 } from '../src/voice-web.js';
 
 const SIGNING_SECRET = 'test-signing-secret';
@@ -123,11 +122,7 @@ function signRequest(rawBody, timestamp = Math.floor(Date.now() / 1000)) {
   return { timestamp: String(timestamp), signature };
 }
 
-test('voice URLs include the access key and the Talk live launcher path', () => {
-  assert.equal(
-    buildVoicePageUrl({ baseUrl: BASE, token: 'abc123' }),
-    `${BASE}/voice?key=abc123`,
-  );
+test('Talk live URL uses the handoff path and keeps the access key', () => {
   assert.equal(
     buildTalkLiveUrl({ baseUrl: `${BASE}/`, token: 'abc123' }),
     `${BASE}/voice/open?key=abc123`,
@@ -161,26 +156,19 @@ test('talkLiveBlocks keeps the reply text and adds the Talk live URL button', ()
   assert.equal(talkLiveBlocks(''), undefined);
 });
 
-test('voice widget uses Slack colors, light and dark modes, and the URL key', () => {
-  const html = renderVoicePage('meta-key');
+test('Talk live handoff checks the local widget and never shows the big voice page', () => {
+  const html = renderTalkHandoff('meta-key');
+  assert.equal(WIDGET_START_LINE, 'Start the CASE11 voice widget on your PC, then tap Talk live again.');
+  assert.match(html, /Start the CASE11 voice widget on your PC, then tap Talk live again\./);
+  assert.match(html, /127\.0\.0\.1/);
+  assert.match(html, /47832/);
+  assert.match(html, /\/ping/);
+  assert.match(html, /\/open/);
+  assert.match(html, /window\.location\.replace/);
   assert.match(html, /prefers-color-scheme: dark/);
-  assert.match(html, /#4a154b/i);
-  assert.match(html, /#ecb22e/i);
-  assert.match(html, /color-scheme: light dark/);
-  assert.match(html, /id="micBtn"/);
-  assert.match(html, /Tap the mic to start/);
-  assert.match(html, /Listening\.\.\./);
-  assert.match(html, /Thinking\.\.\./);
-  assert.match(html, /Speaking\.\.\./);
-  assert.match(html, /URLSearchParams/);
-  assert.match(html, /params\.get\('key'\)/);
-  assert.match(html, /<meta name="voice-token" content="meta-key">/);
-
-  const launcher = renderVoiceLauncher('meta-key');
-  assert.match(launcher, /window\.open\(target/);
-  assert.match(launcher, /window\.location\.replace\(target\)/);
-  assert.match(launcher, /\/voice\?key=meta-key/);
-  assert.match(launcher, /prefers-color-scheme: dark/);
+  assert.doesNotMatch(html, /id="micBtn"/);
+  assert.doesNotMatch(html, /\/voice\?/);
+  assert.doesNotMatch(html, /SpeechRecognition|MediaRecorder/);
 });
 
 test('deriveVoiceToken is stable for one signing secret and differs for another', () => {
@@ -401,12 +389,19 @@ test('the signed Slack webhook path builds the live button from the voice token'
   const launcher = await fetch(`${baseUrl}/voice/open`);
   assert.equal(launcher.status, 200);
   const launcherHtml = await launcher.text();
-  assert.match(launcherHtml, /window\.open\(target/);
-  assert.match(launcherHtml, new RegExp(`/voice\\?key=${VOICE_TOKEN}`));
+  assert.match(launcherHtml, /Start the CASE11 voice widget on your PC, then tap Talk live again\./);
+  assert.match(launcherHtml, /127\.0\.0\.1/);
+  assert.match(launcherHtml, /\/ping/);
+  assert.doesNotMatch(launcherHtml, /\/voice\?/);
+  assert.doesNotMatch(launcherHtml, /id="micBtn"/);
+
+  const alias = await fetch(`${baseUrl}/talk/live`);
+  assert.equal(alias.status, 200);
+  assert.match(await alias.text(), /127\.0\.0\.1/);
 
   const voice = await fetch(`${baseUrl}/voice`);
-  assert.equal(voice.status, 200);
+  assert.equal(voice.status, 410);
   const voiceHtml = await voice.text();
-  assert.match(voiceHtml, /id="micBtn"/);
-  assert.match(voiceHtml, /prefers-color-scheme: dark/);
+  assert.match(voiceHtml, /Use the Talk live button in Slack\./);
+  assert.doesNotMatch(voiceHtml, /id="micBtn"/);
 });
