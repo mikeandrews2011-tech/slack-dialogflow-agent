@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 
 import { createApp } from './app.js';
 import { createBigQueryLogger } from './bigquery.js';
+import { createSlackHistory } from './history.js';
 import { createDialogflowService } from './dialogflow.js';
 import {
   createGeminiService,
@@ -111,6 +112,13 @@ function main() {
     credentials: config.credentials,
   });
 
+  // Slack DM memory: recent chat rows from the same BigQuery table.
+  const slackHistory = createSlackHistory({
+    projectId: config.bigQueryProjectId,
+    dataset: config.bigQueryDataset,
+    credentials: config.credentials,
+  });
+
   const google = createGoogleClient({
     clientId: config.googleClientId,
     clientSecret: config.googleClientSecret,
@@ -193,6 +201,7 @@ function main() {
         url: file?.url_private,
       }),
     dialogflowWebhookToken: config.dialogflowWebhookToken,
+    slackHistory,
   });
 
   const server = app.listen(config.port, '0.0.0.0', () => {
