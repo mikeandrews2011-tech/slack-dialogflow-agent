@@ -4,7 +4,12 @@ import { once } from 'node:events';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
-import { createConversationMemory, processSlackEvent } from '../src/bot.js';
+import {
+  createConversationMemory,
+  parseProjectRequest,
+  processSlackEvent,
+} from '../src/bot.js';
+import { postSlackMessage } from '../src/slack.js';
 import { createToolbox } from '../src/tools.js';
 
 const SIGNING_SECRET = 'test-signing-secret';
@@ -52,6 +57,13 @@ async function startTestServer({ ai, backupAi, dialogflowExtra } = {}) {
       : undefined,
     postMessage: async (message) => {
       calls.postMessage.push(message);
+    },
+    // Keep the weather fast path offline in tests so normal questions reach
+    // the AI chain as expected.
+    webhookOptions: {
+      weatherLookup: async () => {
+        throw new Error('weather is offline in this test');
+      },
     },
     eventLogger,
     logger: silentLogger,
@@ -378,6 +390,143 @@ test('Slack start a project relays the text and logs a project_request row', asy
   assert.equal(ctx.events[1].kind, 'project_request');
   assert.equal(ctx.events[1].meta.noDetails, true);
   assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('Slack natural project asks skip the AI and post the two-line DM reply', async (t) => {
+  const ctx = await startTestServer({ ai: async () => 'AI answer should not be used.' });
+  t.after(ctx.close);
+
+  const cases = [
+    ['make me a picture of a green house', 'make me a picture of a green house'],
+    ['Make me a picture of a green house', 'Make me a picture of a green house'],
+    ['start a project make a song', 'make a song'],
+    ['make me a song in edm style', 'make me a song in edm style'],
+    ['picture of a green house', 'picture of a green house'],
+    ['song in edm style', 'song in edm style'],
+    ['create a budget app', 'create a budget app'],
+    ['draw a logo for my shop', 'draw a logo for my shop'],
+  ];
+  let index = 0;
+  for (const [text, details] of cases) {
+    index += 1;
+    await sendSlack(ctx.baseUrl, text, `Ev-natural-project-${index}`);
+    await ctx.app.locals.waitForIdle();
+    const expectedReply = `PROJECT REQUEST: ${details}\nGot it. I sent this to Freebuff. I'll tell you when it is under way.`;
+    const posted = ctx.calls.postMessage.at(-1);
+    assert.equal(posted.channel, 'D1', text);
+    assert.equal(posted.threadTs, undefined, text);
+    assert.equal(posted.text, expectedReply, text);
+    assert.equal(posted.text.split('\n')[0].startsWith('PROJECT REQUEST:'), true);
+    const row = ctx.events.at(-1);
+    assert.equal(row.kind, 'project_request', text);
+    assert.equal(row.answer, expectedReply, text);
+    assert.equal(row.meta.path, 'project_request', text);
+  }
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.events.length, cases.length);
+
+  // A normal question still uses the normal chat path, never the project relay.
+  await sendSlack(ctx.baseUrl, 'what is the weather', 'Ev-natural-project-q1');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(ctx.events.at(-1).kind, 'chat');
+  assert.notEqual(ctx.events.at(-1).meta.path, 'project_request');
+  assert.equal(ctx.events.at(-1).answer.startsWith('PROJECT REQUEST:'), false);
+
+  // With no fast-path answer, "what is the weather" reaches the AI chain.
+  const aiCalls = [];
+  const dm = (text, id) => ({
+    type: 'event_callback',
+    team_id: 'T1',
+    event_id: id,
+    event: {
+      type: 'message',
+      channel_type: 'im',
+      channel: 'D1',
+      user: 'U1',
+      text,
+      ts: '1700000000.000100',
+    },
+  });
+  await processSlackEvent(dm('what is the weather', 'Ev-natural-project-q3'), {
+    dialogflow: { async detectIntent() { return 'Agent reply.'; } },
+    ai: {
+      async generateReply(input) {
+        aiCalls.push(input);
+        return 'Sunny and mild.';
+      },
+    },
+    memory: createConversationMemory(),
+    postMessage: async () => {},
+    fastPath: async () => ({ handled: false, reply: '' }),
+    eventLogger: { logEvent() {} },
+    logger: silentLogger,
+  });
+  assert.equal(aiCalls.length, 1);
+  assert.equal(aiCalls[0].text, 'what is the weather');
+
+  // Small chat asks that start with "make" also stay with the AI.
+  await sendSlack(ctx.baseUrl, 'make a list of three colors', 'Ev-natural-project-q2');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai[0].text, 'make a list of three colors');
+  assert.equal(ctx.events.at(-1).kind, 'chat');
+});
+
+test('project request matcher keeps normal questions and chat asks out', () => {
+  for (const text of [
+    'what is the weather',
+    'what is the capital of France',
+    'make a list of three colors',
+    'make a sentence with happy',
+    'make a joke',
+    'make the answer shorter',
+    'can you make sense of this',
+    'how do I make a cake',
+    'write me a poem',
+    'song lyrics for happy birthday please?',
+    'app store',
+    'game of thrones',
+    '',
+  ]) {
+    assert.equal(parseProjectRequest(text), null, text);
+  }
+  for (const [text, details] of [
+    ['start a project', ''],
+    ['start a project make a song', 'make a song'],
+    ['make me a picture of a green house', 'make me a picture of a green house'],
+    ['can you make me a song', 'can you make me a song'],
+    ['build a weather page', 'build a weather page'],
+    ['song in edm style', 'song in edm style'],
+    ['picture of a green house', 'picture of a green house'],
+  ]) {
+    const parsed = parseProjectRequest(text);
+    assert.ok(parsed, text);
+    assert.equal(parsed.details, details, text);
+  }
+});
+
+test('a project reply uses the real Slack DM chat.postMessage shape', async () => {
+  const requests = [];
+  const fetchImpl = async (url, options) => {
+    requests.push({ url, options });
+    return { ok: true, async json() { return { ok: true, channel: 'D1', ts: '1700000000.000200' }; } };
+  };
+  const replyText =
+    "PROJECT REQUEST: make me a picture of a green house\nGot it. I sent this to Freebuff. I'll tell you when it is under way.";
+  await postSlackMessage({
+    token: 'xoxb-test-token',
+    channel: 'D1',
+    text: replyText,
+    fetchImpl,
+  });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, 'https://slack.com/api/chat.postMessage');
+  assert.equal(requests[0].options.method, 'POST');
+  assert.equal(requests[0].options.headers.Authorization, 'Bearer xoxb-test-token');
+  assert.deepEqual(JSON.parse(requests[0].options.body), {
+    channel: 'D1',
+    text: replyText,
+  });
 });
 
 test('phone path is truthful: fast_path, dialogflow set answer, ai fallback, and dialogflow when AI fails', async (t) => {
