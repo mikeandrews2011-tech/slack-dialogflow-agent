@@ -24,6 +24,11 @@ const TOOL_PATTERNS = [
   /^open\b/i,
   /\b(?:go\s+back|iheart(?:radio)?|radio|stations?|play|music|songs?|stream|fm)\b/i,
   /\b(?:to-?dos?|tasks?|list|remind(?:er)?s?)\b/i,
+  /\b(?:how\s+long|how\s+far|directions?|distance|miles?|airport|maps?)\b/i,
+  /\b(?:translate|translation|spanish|french|german|italian|japanese|korean|chinese|language)\b/i,
+  /\b(?:youtube|video|transcript|channel)\b/i,
+  /\b(?:contacts?|phone\s+number|call|text)\b/i,
+  /\b(?:spending|expenses?|budget|note|document|doc|google\s+doc)\b/i,
   /\b(?:news|headlines?|weather|forecast|stocks?|scores?|latest|breaking|current)\b/i,
   /\b(?:time|date|today|tomorrow|tonight)\b/i,
 ];
