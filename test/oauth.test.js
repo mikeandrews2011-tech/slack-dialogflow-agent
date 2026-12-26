@@ -214,8 +214,15 @@ test('GET /oauth2/status reports when GOOGLE_REFRESH_TOKEN is not set', async (t
 
 test('GET /oauth2/status refreshes the token and checks the Gmail profile', async (t) => {
   const { fetchImpl, requests } = makeFetch((req) => {
-    if (req.parsed.origin === 'https://oauth2.googleapis.com') {
+    if (req.parsed.origin === 'https://oauth2.googleapis.com' && req.parsed.pathname === '/token') {
       return jsonResponse({ access_token: 'access-1', expires_in: 3600 });
+    }
+    if (req.parsed.origin === 'https://oauth2.googleapis.com' && req.parsed.pathname === '/tokeninfo') {
+      return jsonResponse({
+        scope:
+          'https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/tasks ' +
+          'https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/youtube.readonly',
+      });
     }
     if (req.parsed.pathname === '/gmail/v1/users/me/profile') {
       return jsonResponse({ emailAddress: 'mikeandrews2011@gmail.com' });
@@ -239,7 +246,9 @@ test('GET /oauth2/status refreshes the token and checks the Gmail profile', asyn
   assert.match(text, /GOOGLE_REFRESH_TOKEN: set/);
   assert.match(text, /Token refresh: ok/);
   assert.match(text, /mikeandrews2011@gmail\.com/);
+  assert.match(text, /Token scopes: tasks yes, contacts yes, youtube yes/);
   assert.doesNotMatch(text, /refresh-secret-value/);
+  assert.doesNotMatch(text, /access-1/);
 
   const profileRequest = requests.find(
     (req) => req.parsed.pathname === '/gmail/v1/users/me/profile',

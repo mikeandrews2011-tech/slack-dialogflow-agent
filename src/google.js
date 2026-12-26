@@ -50,12 +50,90 @@ function authError(status) {
   );
 }
 
-function apiError(status) {
-  return userError(
-    `Google API returned HTTP ${status}.`,
-    `Google returned an error (HTTP ${status}). I could not do that right now.`,
-    status,
-  );
+function shortText(value, max = 400) {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) {
+    return '';
+  }
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** Pick only safe Google error fields for logs and user replies. */
+function parseGoogleError(raw) {
+  if (!raw) {
+    return {};
+  }
+  let body = raw;
+  if (typeof raw === 'string') {
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      return { message: shortText(raw, 400) };
+    }
+  }
+  if (!body || typeof body !== 'object') {
+    return {};
+  }
+  const rawError = body.error;
+  if (rawError && typeof rawError === 'object') {
+    return {
+      code: rawError.code ?? null,
+      message: shortText(rawError.message, 500),
+      status: shortText(rawError.status, 100),
+      ...(Array.isArray(rawError.errors)
+        ? {
+            errors: rawError.errors.slice(0, 5).map((item) => ({
+              reason: shortText(item?.reason, 120),
+              message: shortText(item?.message, 300),
+              domain: shortText(item?.domain, 120),
+            })),
+          }
+        : {}),
+      ...(Array.isArray(rawError.details)
+        ? { details: rawError.details.slice(0, 10) }
+        : {}),
+    };
+  }
+  if (typeof rawError === 'string') {
+    return {
+      error: shortText(rawError, 120),
+      message: shortText(body.error_description ?? rawError, 400),
+    };
+  }
+  return { message: shortText(JSON.stringify(body), 400) };
+}
+
+function safeEndpoint(url) {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.host}${parsed.pathname}`;
+  } catch {
+    return 'unknown';
+  }
+}
+
+function apiError(status, info = {}) {
+  const code = String(
+    info.status || info.errors?.[0]?.reason || info.error || '',
+  ).toUpperCase();
+  const message = String(info.message || '');
+  const haystack = `${code} ${message}`;
+  let reason = '';
+  if (/SERVICE_DISABLED|has not been used in project|is disabled/i.test(haystack)) {
+    reason = 'the API is not enabled for the Google project used by this sign-in';
+  } else if (
+    /SCOPE_INSUFFICIENT|insufficient authentication scopes|insufficientPermissions|insufficient permission/i.test(
+      haystack,
+    )
+  ) {
+    reason = 'the Google sign-in token is missing the needed scope';
+  } else if (message) {
+    reason = shortText(message, 180).replace(/[.\s]+$/, '');
+  }
+  const userMessage = reason
+    ? `Google returned an error (HTTP ${status}): ${reason}. I could not do that right now.`
+    : `Google returned an error (HTTP ${status}). I could not do that right now.`;
+  return userError(`Google API returned HTTP ${status}.`, userMessage, status);
 }
 
 function networkError() {
@@ -154,6 +232,7 @@ export function createGoogleClient({
   fetchImpl = fetch,
   timeoutMs = 20000,
   now = () => Date.now(),
+  logger = console,
 }) {
   const id = typeof clientId === 'string' ? clientId.trim() : '';
   const secret = typeof clientSecret === 'string' ? clientSecret.trim() : '';
@@ -196,6 +275,12 @@ export function createGoogleClient({
         }
 
         if (!response.ok) {
+          const raw = await response.text().catch(() => '');
+          const info = parseGoogleError(raw);
+          logger.error?.(
+            'Google token refresh failed: %s',
+            JSON.stringify({ httpStatus: response.status, ...info }),
+          );
           throw authError(response.status);
         }
 
@@ -245,7 +330,17 @@ export function createGoogleClient({
     }
 
     if (!response.ok) {
-      throw apiError(response.status);
+      const raw = await response.text().catch(() => '');
+      const info = parseGoogleError(raw);
+      logger.error?.(
+        'Google API call failed: %s',
+        JSON.stringify({
+          endpoint: safeEndpoint(finalUrl),
+          httpStatus: response.status,
+          ...info,
+        }),
+      );
+      throw apiError(response.status, info);
     }
 
     return response.json().catch(() => null);
@@ -510,7 +605,13 @@ export function createGoogleClient({
         );
       }
       if (!response.ok) {
-        throw apiError(response.status);
+        const raw = await response.text().catch(() => '');
+        const info = parseGoogleError(raw);
+        logger.error?.(
+          'Google Drive upload failed: %s',
+          JSON.stringify({ httpStatus: response.status, ...info }),
+        );
+        throw apiError(response.status, info);
       }
       return response.json().catch(() => null);
     },

@@ -37,6 +37,10 @@ test('buildGoogleAuthUrl includes the scopes and offline consent flags', () => {
     'https://www.googleapis.com/auth/calendar',
     'https://www.googleapis.com/auth/drive.readonly',
     'https://www.googleapis.com/auth/spreadsheets',
+    'https://www.googleapis.com/auth/drive.file',
+    'https://www.googleapis.com/auth/tasks',
+    'https://www.googleapis.com/auth/contacts.readonly',
+    'https://www.googleapis.com/auth/youtube.readonly',
   ]);
 
   const custom = new URL(
@@ -153,32 +157,86 @@ test('missing Google credentials give the setup line and do not call fetch', asy
   assert.match(GOOGLE_NOT_CONNECTED_REPLY, new RegExp(GOOGLE_OAUTH_START_URL.replace(/\//g, '\\/')));
 });
 
-test('Google API errors and failed token refresh carry plain user messages', async () => {
+test('Google API errors log the real Google body and explain a 403 plainly', async () => {
+  const logs = [];
   const apiClient = createGoogleClient({
     clientId: 'id',
     clientSecret: 'secret',
     refreshToken: 'refresh',
+    logger: { error(...parts) { logs.push(parts.join(' ')); } },
     fetchImpl: async (url) => {
       if (url === 'https://oauth2.googleapis.com/token') {
         return jsonResponse({ access_token: 'token', expires_in: 3600 });
       }
-      return new Response('denied', { status: 403 });
+      return jsonResponse(
+        {
+          error: {
+            code: 403,
+            message: 'Request had insufficient authentication scopes.',
+            status: 'PERMISSION_DENIED',
+            errors: [{ reason: 'insufficientPermissions', message: 'Insufficient Permission' }],
+            details: [{ reason: 'ACCESS_TOKEN_SCOPE_INSUFFICIENT' }],
+          },
+        },
+        403,
+      );
     },
   });
 
   await assert.rejects(apiClient.getProfile(), (error) => {
     assert.equal(
       error.userMessage,
-      'Google returned an error (HTTP 403). I could not do that right now.',
+      'Google returned an error (HTTP 403): the Google sign-in token is missing the needed scope. I could not do that right now.',
     );
     return true;
   });
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /Google API call failed/);
+  assert.match(logs[0], /gmail\.googleapis\.com\/gmail\/v1\/users\/me\/profile/);
+  assert.match(logs[0], /"httpStatus":403/);
+  assert.match(logs[0], /insufficient authentication scopes/);
+  assert.match(logs[0], /PERMISSION_DENIED/);
+  assert.match(logs[0], /ACCESS_TOKEN_SCOPE_INSUFFICIENT/);
+  assert.doesNotMatch(logs[0], /"token"|Bearer|secret/);
 
+  const disabledLogs = [];
+  const disabledClient = createGoogleClient({
+    clientId: 'id',
+    clientSecret: 'secret',
+    refreshToken: 'refresh',
+    logger: { error(...parts) { disabledLogs.push(parts.join(' ')); } },
+    fetchImpl: async (url) => {
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return jsonResponse({ access_token: 'token', expires_in: 3600 });
+      }
+      return jsonResponse(
+        {
+          error: {
+            code: 403,
+            message: 'Google Tasks API has not been used in project 123 before or it is disabled.',
+            status: 'PERMISSION_DENIED',
+          },
+        },
+        403,
+      );
+    },
+  });
+  await assert.rejects(disabledClient.listTasks(), (error) => {
+    assert.match(error.userMessage, /the API is not enabled for the Google project used by this sign-in/);
+    return true;
+  });
+  assert.match(disabledLogs[0], /has not been used in project 123/);
+});
+
+test('failed token refresh logs the safe Google error and keeps a plain user message', async () => {
+  const logs = [];
   const authClient = createGoogleClient({
     clientId: 'id',
     clientSecret: 'secret',
     refreshToken: 'refresh',
-    fetchImpl: async () => new Response('invalid_grant', { status: 400 }),
+    logger: { error(...parts) { logs.push(parts.join(' ')); } },
+    fetchImpl: async () =>
+      jsonResponse({ error: 'invalid_grant', error_description: 'Bad Request' }, 400),
   });
 
   await assert.rejects(authClient.refreshAccessToken(), (error) => {
@@ -187,4 +245,8 @@ test('Google API errors and failed token refresh carry plain user messages', asy
     assert.doesNotMatch(error.userMessage, /refresh|secret/);
     return true;
   });
+  assert.match(logs[0], /Google token refresh failed/);
+  assert.match(logs[0], /invalid_grant/);
+  assert.match(logs[0], /"httpStatus":400/);
+  assert.doesNotMatch(logs[0], /"refresh"/);
 });

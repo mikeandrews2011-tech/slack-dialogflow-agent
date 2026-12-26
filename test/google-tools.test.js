@@ -73,7 +73,7 @@ test('all Google tools answer with the setup line when Google is not connected',
     logger: silentLogger,
   });
 
-  assert.equal(toolbox.declarations.length, 19);
+  assert.equal(toolbox.declarations.length, 30);
   assert.deepEqual(
     toolbox.declarations.slice(8).map((item) => item.name),
     [
@@ -88,6 +88,17 @@ test('all Google tools answer with the setup line when Google is not connected',
       'drive_search',
       'sheet_read',
       'sheet_append',
+      'mail_summary',
+      'mail_reply',
+      'mail_mute_sender',
+      'tasks_list',
+      'tasks_add',
+      'tasks_complete',
+      'contacts_lookup',
+      'youtube_latest',
+      'youtube_summarize',
+      'drive_save_note',
+      'spending_add',
     ],
   );
 
@@ -103,6 +114,16 @@ test('all Google tools answer with the setup line when Google is not connected',
     ['drive_search', { query: 'budget' }],
     ['sheet_read', {}],
     ['sheet_append', { row: ['Milk', '2'] }],
+    ['mail_summary', {}],
+    ['mail_reply', { body: 'Hi' }],
+    ['tasks_list', {}],
+    ['tasks_add', { title: 'Milk' }],
+    ['tasks_complete', { task: 'Milk' }],
+    ['contacts_lookup', { name: 'Sam' }],
+    ['youtube_latest', {}],
+    ['youtube_summarize', {}],
+    ['drive_save_note', { text: 'Remember this' }],
+    ['spending_add', { amount: '20' }],
   ];
 
   for (const [name, args] of calls) {
@@ -842,8 +863,24 @@ test('sheet_append and sheet_read ask once, then remember the spreadsheet', asyn
     { spreadsheet: 'Tracker', row: ['Milk', '2'] },
     context,
   );
-  assert.equal(appended.result, 'Added a row to "Tracker": Milk, 2');
-  assert.equal(appended.direct, undefined);
+  assert.equal(appended.direct, true);
+  assert.equal(
+    appended.result,
+    'Draft row for "Tracker": Milk, 2\n\nIf this is right, say yes to add it.',
+  );
+  assert.ok(
+    requests.every(
+      (req) => !(req.method === 'POST' && req.url.includes('/spreadsheets/')),
+    ),
+  );
+
+  const confirmed = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'yes',
+  });
+  assert.equal(confirmed.handled, true);
+  assert.equal(confirmed.reply, 'Added a row to "Tracker": Milk, 2');
 
   const driveRequest = requests.find(
     (req) => req.parsed.pathname === '/drive/v3/files',
@@ -908,7 +945,7 @@ test('a Google API error becomes a plain direct answer', async () => {
   assert.equal(outcome.direct, true);
   assert.equal(
     outcome.result,
-    'Google returned an error (HTTP 500). I could not do that right now.',
+    'Google returned an error (HTTP 500): denied. I could not do that right now.',
   );
 });
 
@@ -1032,7 +1069,7 @@ test('Gemini returns the Google setup line as a direct reply', async () => {
   assert.equal(geminiRequests.length, 1);
   assert.equal(
     geminiRequests[0].body.tools[0].functionDeclarations.length,
-    8 + 11,
+    8 + 22,
   );
   assert.deepEqual(
     geminiRequests[0].body.tools[0].functionDeclarations.slice(8).map((item) => item.name),
@@ -1048,7 +1085,18 @@ test('Gemini returns the Google setup line as a direct reply', async () => {
       'drive_search',
       'sheet_read',
       'sheet_append',
+      'mail_summary',
+      'mail_reply',
+      'mail_mute_sender',
+      'tasks_list',
+      'tasks_add',
+      'tasks_complete',
+      'contacts_lookup',
+      'youtube_latest',
+      'youtube_summarize',
+      'drive_save_note',
+      'spending_add',
     ],
   );
-  assert.equal(GOOGLE_OAUTH_SCOPES.length, 5);
+  assert.equal(GOOGLE_OAUTH_SCOPES.length, 9);
 });

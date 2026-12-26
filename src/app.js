@@ -993,6 +993,34 @@ export function createApp({
       if (profile?.emailAddress) {
         lines.push(`Gmail account: ${profile.emailAddress}`);
       }
+      // Check the scopes on the token without ever printing the token itself.
+      try {
+        const accessToken = await client.refreshAccessToken();
+        const tokenInfoResponse = await (googleAuth.fetchImpl ?? fetch)(
+          `https://oauth2.googleapis.com/tokeninfo?access_token=${encodeURIComponent(accessToken)}`,
+          { signal: AbortSignal.timeout(10000) },
+        );
+        if (tokenInfoResponse.ok) {
+          const info = await tokenInfoResponse.json().catch(() => null);
+          const granted = new Set(
+            String(info?.scope ?? '').split(/\s+/).filter(Boolean),
+          );
+          const checks = [
+            ['tasks', 'https://www.googleapis.com/auth/tasks'],
+            ['contacts', 'https://www.googleapis.com/auth/contacts.readonly'],
+            ['youtube', 'https://www.googleapis.com/auth/youtube.readonly'],
+          ];
+          lines.push(
+            `Token scopes: ${checks
+              .map(([label, scope]) => `${label} ${granted.has(scope) ? 'yes' : 'no'}`)
+              .join(', ')}`,
+          );
+        } else {
+          lines.push('Token scopes: could not read');
+        }
+      } catch {
+        lines.push('Token scopes: could not read');
+      }
     } catch (error) {
       lines.push(`Token refresh: failed (${error?.message ?? 'error'})`);
     }
