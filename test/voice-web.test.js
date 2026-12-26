@@ -22,10 +22,11 @@ async function startTestServer({
   detectIntentDetailed,
   ai,
   backupAi,
+  synthesizeVoice,
   transcribe,
   webhookOptions,
 } = {}) {
-  const calls = { detectIntent: [], detectIntentDetailed: [], ai: [], backupAi: [], transcribe: [] };
+  const calls = { detectIntent: [], detectIntentDetailed: [], ai: [], backupAi: [], synthesizeVoice: [], transcribe: [] };
 
   const dialogflow = {
     async detectIntent(input) {
@@ -37,6 +38,12 @@ async function startTestServer({
     dialogflow.detectIntentDetailed = async (input) => {
       calls.detectIntentDetailed.push(input);
       return detectIntentDetailed(input);
+    };
+  }
+  if (synthesizeVoice) {
+    dialogflow.synthesizeVoice = async (text) => {
+      calls.synthesizeVoice.push(text);
+      return synthesizeVoice(text);
     };
   }
 
@@ -342,6 +349,101 @@ test('/voice/answer never returns a Dialogflow set answer for email requests or 
     ctx.calls.ai.map((call) => call.text),
     ['delete all emails from cash app', 'what can you do'],
   );
+});
+
+test('/voice/answer includes agent-voice audio when synthesis works', async (t) => {
+  const audio = Buffer.from('ID3fake-agent-voice');
+  const ctx = await startTestServer({
+    ai: async () => 'Hello from the agent voice test.',
+    synthesizeVoice: async () => ({
+      audio,
+      mimeType: 'audio/mpeg',
+      filename: 'reply.mp3',
+    }),
+  });
+  t.after(ctx.close);
+
+  const response = await postAnswer(ctx.baseUrl, {
+    sessionId: 'voice-audio-1',
+    text: 'say something nice',
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    reply: 'Hello from the agent voice test.',
+    audioBase64: audio.toString('base64'),
+    audioMime: 'audio/mpeg',
+  });
+  assert.deepEqual(ctx.calls.synthesizeVoice, ['Hello from the agent voice test.']);
+});
+
+test('/voice/answer includes agent-voice audio for fast-path replies too', async (t) => {
+  const audio = Buffer.from('ID3weather-voice');
+  const ctx = await startTestServer({
+    synthesizeVoice: async () => ({ audio, mimeType: 'audio/mpeg', filename: 'reply.mp3' }),
+    webhookOptions: {
+      cache: {
+        async getWeather() {
+          return { temperature: 20, phrase: 'light snow', place: 'Minneapolis' };
+        },
+        async getNews() {
+          return [{ title: 'News', source: '', published: '' }];
+        },
+        readSports() {
+          return { fresh: true, ageMs: 1000, items: [] };
+        },
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  const response = await postAnswer(ctx.baseUrl, {
+    sessionId: 'voice-audio-2',
+    text: 'what is the weather?',
+  });
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.reply, 'It is 20 degrees and light snow in Minneapolis right now.');
+  assert.equal(data.audioBase64, audio.toString('base64'));
+  assert.equal(data.audioMime, 'audio/mpeg');
+});
+
+test('/voice/answer omits audio when agent voice synthesis fails, and the page falls back to speechSynthesis', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => 'No audio for this one.',
+    synthesizeVoice: async () => {
+      throw new Error('mock voice outage');
+    },
+  });
+  t.after(ctx.close);
+
+  const response = await postAnswer(ctx.baseUrl, {
+    sessionId: 'voice-audio-3',
+    text: 'hello there',
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { reply: 'No audio for this one.' });
+  assert.equal(ctx.calls.synthesizeVoice.length, 1);
+
+  const nullSynth = await startTestServer({
+    ai: async () => 'Null audio.',
+    synthesizeVoice: async () => null,
+  });
+  t.after(nullSynth.close);
+  const second = await postAnswer(nullSynth.baseUrl, {
+    sessionId: 'voice-audio-4',
+    text: 'hello again',
+  });
+  assert.deepEqual(await second.json(), { reply: 'Null audio.' });
+
+  // The page plays returned audio, and keeps the browser voice when audio is missing.
+  const page = await fetch(`${ctx.baseUrl}/voice`);
+  const html = await page.text();
+  assert.match(html, /result\.data\.audioBase64/);
+  assert.match(html, /result\.data\.audioMime/);
+  assert.match(html, /new Audio\('data:' \+ \(mime \|\| 'audio\/mpeg'\) \+ ';base64,' \+ base64\)/);
+  assert.match(html, /function playAudio\(base64, mime, after\)/);
+  assert.match(html, /speak\(reply, returnToListening\)/);
+  assert.match(html, /speechSynthesis/);
 });
 
 test('sanitizeVoiceReply removes markdown and keeps a few short sentences', () => {

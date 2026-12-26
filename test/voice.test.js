@@ -286,6 +286,123 @@ test('sendVoiceClip posts the clip, or plain text when speech or upload fails', 
   );
 });
 
+test('sendVoiceClip uses the Dialogflow agent voice first and falls back to speech', async () => {
+  const uploads = [];
+  const posted = [];
+  const spoken = [];
+  const agentAudio = Buffer.from('ID3agent-mp3');
+  const calls = [];
+  const synthesizeVoice = async (text) => {
+    calls.push(text);
+    return { audio: agentAudio, mimeType: 'audio/mpeg', filename: 'reply.mp3' };
+  };
+  const speech = {
+    async speak(text) {
+      spoken.push(text);
+      return { audio: Buffer.from('wav'), mimeType: 'audio/wav', filename: 'reply.wav' };
+    },
+  };
+
+  const sent = await sendVoiceClip({
+    speech,
+    synthesizeVoice,
+    uploadFile: async (file) => {
+      uploads.push(file);
+    },
+    postMessage: async (message) => {
+      posted.push(message);
+    },
+    channel: 'D1',
+    threadTs: 'T1',
+    text: 'Hello there.',
+    comment: 'Voice clip.',
+    logger: silentLogger,
+  });
+  assert.equal(sent, 'file');
+  assert.deepEqual(calls, ['Hello there.']);
+  assert.equal(spoken.length, 0);
+  assert.equal(posted.length, 0);
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].filename, 'reply.mp3');
+  assert.equal(uploads[0].contentType, 'audio/mpeg');
+  assert.deepEqual(uploads[0].content, agentAudio);
+
+  // When Dialogflow fails, the old speech path still makes the clip.
+  const fallback = await sendVoiceClip({
+    speech,
+    synthesizeVoice: async () => null,
+    uploadFile: async (file) => {
+      uploads.push(file);
+    },
+    postMessage: async (message) => {
+      posted.push(message);
+    },
+    channel: 'D1',
+    text: 'Second line.',
+    logger: silentLogger,
+  });
+  assert.equal(fallback, 'file');
+  assert.deepEqual(spoken, ['Second line.']);
+  assert.equal(uploads.length, 2);
+  assert.equal(uploads[1].filename, 'reply.wav');
+  assert.equal(uploads[1].contentType, 'audio/wav');
+});
+
+test('processSlackEvent uses the Dialogflow agent voice for Slack voice replies', async () => {
+  const uploads = [];
+  const posted = [];
+  const spoken = [];
+  const synthCalls = [];
+  const memory = createConversationMemory();
+  const shared = {
+    dialogflow: {
+      async detectIntentDetailed() {
+        return { reply: 'Hello from the model.', isFallback: true };
+      },
+      async synthesizeVoice(text) {
+        synthCalls.push(text);
+        return {
+          audio: Buffer.from('ID3agent-mp3'),
+          mimeType: 'audio/mpeg',
+          filename: 'reply.mp3',
+        };
+      },
+    },
+    ai: {
+      async generateReply() {
+        return 'It is 2:05 PM in Minneapolis.';
+      },
+    },
+    memory,
+    postMessage: async (message) => {
+      posted.push(message);
+    },
+    uploadFile: async (file) => {
+      uploads.push(file);
+    },
+    speech: {
+      async speak(text) {
+        spoken.push(text);
+        return { audio: Buffer.from('wav'), mimeType: 'audio/wav', filename: 'reply.wav' };
+      },
+    },
+    logger: silentLogger,
+  };
+
+  await processSlackEvent(dmEvent('what time is it?'), shared);
+  await processSlackEvent(dmEvent('say that out loud'), shared);
+
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].text, 'It is 2:05 PM in Minneapolis.');
+  assert.deepEqual(synthCalls, ['It is 2:05 PM in Minneapolis.']);
+  assert.equal(spoken.length, 0);
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].filename, 'reply.mp3');
+  assert.equal(uploads[0].contentType, 'audio/mpeg');
+  assert.deepEqual(uploads[0].content, Buffer.from('ID3agent-mp3'));
+  assert.equal(uploads[0].initialComment, 'Voice clip of my last reply.');
+});
+
 test('processSlackEvent reads the last reply out loud as an audio file in the same conversation', async () => {
   const posted = [];
   const uploads = [];
