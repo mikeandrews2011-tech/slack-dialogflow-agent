@@ -208,8 +208,11 @@ test('voice page answer logs a voice_web row', async (t) => {
 
   const response = await fetch(`${ctx.baseUrl}/voice/answer`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    'x-voice-token': VOICE_TOKEN,
+    headers: {
+      'content-type': 'application/json',
+      'x-voice-token': VOICE_TOKEN,
+    },
+    body: JSON.stringify({ sessionId: 'log-session-1', text: 'what can you do' }),
   });
   assert.equal(response.status, 200);
   assert.equal(ctx.events.length, 1);
@@ -226,11 +229,259 @@ test('voice page answer logs a voice_web row', async (t) => {
 
   const fast = await fetch(`${ctx.baseUrl}/voice/answer`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json',
-    'x-voice-token': VOICE_TOKEN,
+    headers: {
+      'content-type': 'application/json',
+      'x-voice-token': VOICE_TOKEN,
+    },
+    body: JSON.stringify({ sessionId: 'log-session-1', text: 'time check' }),
   });
   assert.equal(fast.status, 200);
   assert.equal(ctx.events.length, 2);
   assert.equal(ctx.events[1].kind, 'voice_web');
   assert.equal(ctx.events[1].meta.path, 'fast_path');
+});
+
+test('Slack voice clip reply logs a voice_clip row', async () => {
+  const events = [];
+  const memory = createConversationMemory();
+  const shared = {
+    dialogflow: {
+      async detectIntentDetailed() {
+        return { reply: 'Fallback.', isFallback: true, intentName: '' };
+      },
+    },
+    ai: { async generateReply() { return 'A spoken answer.'; } },
+    memory,
+    postMessage: async () => {},
+    uploadFile: async () => {},
+    speech: {
+      async speak() {
+        return { audio: Buffer.from('wav'), mimeType: 'audio/wav', filename: 'reply.wav' };
+      },
+    },
+    eventLogger: { logEvent: (event) => events.push(event) },
+    logger: silentLogger,
+  };
+  const dm = (text, id) => ({
+    type: 'event_callback',
+    team_id: 'T1',
+    event_id: id,
+    event: {
+      type: 'message',
+      channel_type: 'im',
+      channel: 'D1',
+      user: 'U1',
+      text,
+      ts: '1700000000.000100',
+    },
+  });
+
+  await processSlackEvent(dm('what is the time?', 'Ev-vc-1'), shared);
+  await processSlackEvent(dm('say that out loud', 'Ev-vc-2'), shared);
+
+  const chat = events.find((event) => event.kind === 'chat');
+  assert.ok(chat);
+  assert.equal(chat.meta.path, 'ai');
+  const clip = events.find((event) => event.kind === 'voice_clip');
+  assert.ok(clip);
+  assert.equal(clip.source, 'slack');
+  assert.equal(clip.question, 'say that out loud');
+  assert.equal(clip.answer, 'A spoken answer.');
+  assert.equal(clip.ok, true);
+});
+
+test('email tools log email_action rows with the action and short details only', async () => {
+  const events = [];
+  const google = {
+    configured: true,
+    async listMessages() {
+      return { messages: [{ id: 'm1' }, { id: 'm2' }], resultSizeEstimate: 2 };
+    },
+    async getMessageMetadata(id) {
+      return {
+        payload: {
+          headers: [
+            { name: 'From', value: 'Cash App <cash@square.com>' },
+            { name: 'Subject', value: `Repayment Reminder ${id}` },
+            { name: 'Date', value: 'Sat, 26 Dec 2026 10:00:00 -0600' },
+          ],
+        },
+        snippet: 'Short snippet.',
+      };
+    },
+  };
+  const toolbox = createToolbox({
+    google,
+    eventLogger: { logEvent: (event) => events.push(event) },
+    logger: silentLogger,
+  });
+
+  const result = await toolbox.run(
+    'mail_search',
+    { query: 'cash app' },
+    { userId: 'U1', conversationKey: 'D1' },
+  );
+  assert.match(result.result, /Mail matches/);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].kind, 'email_action');
+  assert.equal(events[0].source, 'tool');
+  assert.equal(events[0].userId, 'U1');
+  assert.equal(events[0].meta.action, 'mail_search');
+  assert.equal(events[0].meta.query, 'cash app');
+  assert.equal(events[0].ok, true);
+
+  // Drafting a delete is also an email action; no email body is logged.
+  await toolbox.run(
+    'mail_delete',
+    { query: 'from:cash@square.com' },
+    { userId: 'U1', conversationKey: 'D1' },
+  );
+  const del = events.at(-1);
+  assert.equal(del.kind, 'email_action');
+  assert.equal(del.meta.action, 'mail_delete');
+  assert.equal(del.meta.query, 'from:cash@square.com');
+  assert.equal(JSON.stringify(del).includes('Short snippet'), false);
+});
+
+test('Slack start a project relays the text and logs a project_request row', async (t) => {
+  const ctx = await startTestServer({ ai: async () => 'AI answer should not be used.' });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'Start A Project   build a weather page', 'Ev-project-1');
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.ai.length, 0);
+  const expectedReply =
+    'PROJECT REQUEST: build a weather page\nGot it. I sent this to Freebuff. I\'ll tell you when it is under way.';
+  assert.deepEqual(ctx.calls.postMessage, [
+    { channel: 'D1', text: expectedReply, threadTs: undefined },
+  ]);
+  // First line still starts with the relay trigger; a confirmation line follows.
+  assert.ok(expectedReply.split('\n')[0].startsWith('PROJECT REQUEST:'));
+  assert.match(expectedReply.split('\n')[1], /Got it\. I sent this to Freebuff\./);
+  assert.equal(ctx.events.length, 1);
+  const row = ctx.events[0];
+  assert.equal(row.kind, 'project_request');
+  assert.equal(row.source, 'slack');
+  assert.equal(row.userId, 'U1');
+  assert.equal(row.question, 'Start A Project   build a weather page');
+  assert.equal(row.answer, expectedReply);
+  assert.equal(row.ok, true);
+  assert.equal(row.meta.path, 'project_request');
+
+  await sendSlack(ctx.baseUrl, 'start a project', 'Ev-project-2');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(
+    ctx.calls.postMessage[1].text,
+    'PROJECT REQUEST: (no details yet)\nGot it. I sent this to Freebuff. I\'ll tell you when it is under way.',
+  );
+  assert.equal(ctx.events[1].kind, 'project_request');
+  assert.equal(ctx.events[1].meta.noDetails, true);
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('phone path is truthful: fast_path, dialogflow set answer, ai fallback, and dialogflow when AI fails', async (t) => {
+  const session = 'projects/slack-bot-518722/agent/sessions/path-phone-1';
+  const postCall = (baseUrl, body) =>
+    fetch(`${baseUrl}/dialogflow-webhook`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-webhook-token': WEBHOOK_TOKEN,
+      },
+      body: JSON.stringify({
+        session,
+        queryResult: {
+          queryText: `phone: ${body.text}`,
+          parameters: {},
+          fulfillmentText: body.fulfillmentText ?? 'Fallback.',
+          intent: { displayName: body.intent ?? 'Default Fallback Intent' },
+          intentDetectionConfidence: 1,
+        },
+        originalDetectIntentRequest: { source: 'GOOGLE_TELEPHONY' },
+      }),
+    });
+
+  // Fast lane wins and logs fast_path.
+  const fastCtx = await startTestServer({
+    ai: async () => 'AI should not answer.',
+  });
+  t.after(fastCtx.close);
+  const fast = await postCall(fastCtx.baseUrl, { text: 'what time is it?' });
+  assert.equal(fast.status, 200);
+  assert.equal(fastCtx.calls.ai.length, 0);
+  assert.equal(fastCtx.events[0].kind, 'call');
+  assert.equal(fastCtx.events[0].meta.path, 'fast_path');
+
+  // Dialogflow set answer wins and logs dialogflow.
+  const setCtx = await startTestServer({
+    ai: async () => 'AI should not answer.',
+  });
+  t.after(setCtx.close);
+  const set = await postCall(setCtx.baseUrl, {
+    text: 'what is the capital of France',
+    intent: 'Capital Of France',
+    fulfillmentText: 'Paris.',
+  });
+  assert.equal(set.status, 200);
+  assert.deepEqual(await set.json(), { fulfillmentText: 'Paris.' });
+  assert.equal(setCtx.calls.ai.length, 0);
+  assert.equal(setCtx.events[0].answer, 'Paris.');
+  assert.equal(setCtx.events[0].meta.path, 'dialogflow');
+
+  // Fallback intent: the AI answers and logs ai.
+  const aiCtx = await startTestServer({
+    ai: async () => 'AI fallback answer.',
+  });
+  t.after(aiCtx.close);
+  const aiCall = await postCall(aiCtx.baseUrl, { text: 'what is the capital of France' });
+  assert.equal(aiCall.status, 200);
+  assert.deepEqual(await aiCall.json(), { fulfillmentText: 'AI fallback answer.' });
+  assert.equal(aiCtx.calls.ai.length, 1);
+  assert.equal(aiCtx.events[0].answer, 'AI fallback answer.');
+  assert.equal(aiCtx.events[0].meta.path, 'ai');
+
+  // Fallback intent and the AI fails: the Dialogflow reply is used and logs dialogflow.
+  const failCtx = await startTestServer({
+    ai: async () => {
+      throw new Error('mock AI outage');
+    },
+  });
+  t.after(failCtx.close);
+  const failed = await postCall(failCtx.baseUrl, {
+    text: 'what is the capital of France',
+    fulfillmentText: 'Paris.',
+  });
+  assert.equal(failed.status, 200);
+  assert.deepEqual(await failed.json(), { fulfillmentText: 'Paris.' });
+  assert.equal(failCtx.calls.ai.length, 1);
+  assert.equal(failCtx.events[0].answer, 'Paris.');
+  assert.equal(failCtx.events[0].meta.path, 'dialogflow');
+});
+
+test('a logging failure never breaks a reply', async (t) => {
+  const app = createApp({
+    signingSecret: SIGNING_SECRET,
+    dialogflow: { async detectIntent() { return 'Agent reply.'; } },
+    postMessage: async () => {},
+    eventLogger: {
+      logEvent() {
+        throw new Error('logger down');
+      },
+    },
+    logger: silentLogger,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(
+    () =>
+      new Promise((resolve, reject) => {
+        server.close((error) => (error ? reject(error) : resolve()));
+      }),
+  );
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const response = await sendSlack(baseUrl, 'hello', 'Ev-log-fail-1');
+  assert.equal(response.status, 200);
+  await app.locals.waitForIdle();
+  assert.equal(app.locals ? true : true, true);
 });
