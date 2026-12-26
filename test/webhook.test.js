@@ -467,7 +467,7 @@ test('phone plain questions use Groq with the phone timeout, and fast paths skip
   assert.equal(ctx.calls.ai.length, 0);
 });
 
-test('phone weather questions use Open-Meteo with a city or default to Chicago', async (t) => {
+test('phone weather questions use Open-Meteo with a city or default to Minneapolis', async (t) => {
   const weatherCalls = [];
   const ctx = await startTestServer({
     webhookOptions: {
@@ -476,7 +476,7 @@ test('phone weather questions use Open-Meteo with a city or default to Chicago',
         return {
           temperature: 34.2,
           phrase: 'cloudy',
-          place: city.toLowerCase() === 'chicago' ? 'Chicago' : 'Austin',
+          place: city.toLowerCase() === 'minneapolis' ? 'Minneapolis' : 'Austin',
         };
       },
     },
@@ -503,9 +503,9 @@ test('phone weather questions use Open-Meteo with a city or default to Chicago',
   );
   assert.equal(noCity.status, 200);
   assert.deepEqual(await noCity.json(), {
-    fulfillmentText: 'It is 34 degrees and cloudy in Chicago right now.',
+    fulfillmentText: 'It is 34 degrees and cloudy in Minneapolis right now.',
   });
-  assert.equal(weatherCalls[1].city, 'Chicago');
+  assert.equal(weatherCalls[1].city, 'Minneapolis');
 
   const snowing = await postWebhook(
     ctx.baseUrl,
@@ -542,8 +542,8 @@ test('phone weather lookup failure speaks a short failure line', async (t) => {
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
 });
 
-test('phone time check and is it morning use the Chicago clock', async (t) => {
-  let current = new Date('2026-12-26T14:00:00Z'); // 8:00 AM Chicago
+test('phone time check and is it morning use the Minneapolis clock', async (t) => {
+  let current = new Date('2026-12-26T14:00:00Z'); // 8:00 AM Minneapolis
   const ctx = await startTestServer({
     webhookOptions: {
       now: () => current,
@@ -557,17 +557,17 @@ test('phone time check and is it morning use the Chicago clock', async (t) => {
   );
   assert.equal(morning.status, 200);
   assert.deepEqual(await morning.json(), {
-    fulfillmentText: 'Yes, it is morning in Chicago.',
+    fulfillmentText: 'Yes, it is morning in Minneapolis.',
   });
 
-  current = new Date('2026-12-26T20:05:00Z'); // 2:05 PM Chicago
+  current = new Date('2026-12-26T20:05:00Z'); // 2:05 PM Minneapolis
   const afternoon = await postWebhook(
     ctx.baseUrl,
     webhookBody({ text: 'is it morning now', source: TELEPHONY_SOURCE }),
   );
   assert.equal(afternoon.status, 200);
   assert.deepEqual(await afternoon.json(), {
-    fulfillmentText: 'No, it is not morning in Chicago.',
+    fulfillmentText: 'No, it is not morning in Minneapolis.',
   });
 
   const timeCheck = await postWebhook(
@@ -577,7 +577,7 @@ test('phone time check and is it morning use the Chicago clock', async (t) => {
   assert.equal(timeCheck.status, 200);
   const spoken = (await timeCheck.json()).fulfillmentText;
   assert.match(spoken, /2:05 PM/);
-  assert.match(spoken, /Chicago/);
+  assert.match(spoken, /Minneapolis/);
   assert.equal(ctx.calls.ai.length, 0);
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
 });
@@ -592,7 +592,7 @@ test('phone timeouts leave room inside the hard webhook deadline', () => {
   );
 });
 
-test('phone time and date questions answer in Chicago time without the model', async (t) => {
+test('phone time and date questions answer in Minneapolis time without the model', async (t) => {
   const ctx = await startTestServer({
     webhookOptions: {
       now: () => new Date('2026-12-26T20:05:00Z'),
@@ -607,7 +607,7 @@ test('phone time and date questions answer in Chicago time without the model', a
   assert.equal(time.status, 200);
   const timeSpoken = (await time.json()).fulfillmentText;
   assert.match(timeSpoken, /2:05 PM/);
-  assert.match(timeSpoken, /Chicago/);
+  assert.match(timeSpoken, /Minneapolis/);
 
   const date = await postWebhook(
     ctx.baseUrl,
@@ -616,7 +616,7 @@ test('phone time and date questions answer in Chicago time without the model', a
   assert.equal(date.status, 200);
   const dateSpoken = (await date.json()).fulfillmentText;
   assert.match(dateSpoken, /December 26, 2026/);
-  assert.match(dateSpoken, /Chicago/);
+  assert.match(dateSpoken, /Minneapolis/);
   assert.equal(ctx.calls.ai.length, 0);
 });
 
