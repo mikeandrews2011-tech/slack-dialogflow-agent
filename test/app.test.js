@@ -365,7 +365,7 @@ test('posts a short error reply when Dialogflow fails', async (t) => {
   ]);
 });
 
-test('uses the Dialogflow intent reply even when a model is configured', async (t) => {
+test('Slack uses the smart model first even when Dialogflow has a set answer', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({
       reply: AGENT_REPLY,
@@ -379,18 +379,18 @@ test('uses the Dialogflow intent reply even when a model is configured', async (
   assert.equal(response.status, 200);
   await ctx.app.locals.waitForIdle();
 
-  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
-  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.ai.length, 1);
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
-      text: AGENT_REPLY,
+      text: MODEL_REPLY,
       threadTs: undefined,
     },
   ]);
 });
 
-test('asks the model when Dialogflow returns the fallback intent', async (t) => {
+test('Slack asks the smart model first for a normal question', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({
       reply: FALLBACK_REPLY,
@@ -407,6 +407,7 @@ test('asks the model when Dialogflow returns the fallback intent', async (t) => 
   assert.equal(response.status, 200);
   await ctx.app.locals.waitForIdle();
 
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].text, 'how do I reset my password?');
   assert.equal(ctx.calls.ai[0].userId, 'U1');
@@ -505,18 +506,19 @@ test('a pending draft is handled before Dialogflow even when an intent matches',
     },
   ]);
 
-  // The next message goes to Dialogflow as usual once the draft is handled.
+  // The next message goes to the smart model as usual once the draft is handled.
   await sendSlackRequest(
     ctx.baseUrl,
     dmPayload({ eventId: 'Ev-confirm-2', text: 'hello' }),
   );
   await ctx.app.locals.waitForIdle();
 
-  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.handleConfirmation.length, 2);
 });
 
-test('a reply that is not yes or no drops the draft and goes to Dialogflow', async (t) => {
+test('a reply that is not yes or no drops the draft and goes to the smart model', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({
       reply: AGENT_REPLY,
@@ -529,15 +531,15 @@ test('a reply that is not yes or no drops the draft and goes to Dialogflow', asy
 
   await sendSlackRequest(
     ctx.baseUrl,
-    dmPayload({ eventId: 'Ev-drop-1', text: 'what time is it?' }),
+    dmPayload({ eventId: 'Ev-drop-1', text: 'how do I reset my password?' }),
   );
   await ctx.app.locals.waitForIdle();
 
   assert.equal(ctx.calls.handleConfirmation.length, 1);
-  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
-  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.ai.length, 1);
   assert.deepEqual(ctx.calls.postMessage, [
-    { channel: 'D1', text: AGENT_REPLY, threadTs: undefined },
+    { channel: 'D1', text: MODEL_REPLY, threadTs: undefined },
   ]);
 });
 
@@ -607,6 +609,7 @@ test('plain fallback questions use Groq first and skip Gemini', async (t) => {
   assert.equal(ctx.calls.backupAi.length, 1);
   assert.equal(ctx.calls.backupAi[0].text, 'what is the capital of France?');
   assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
@@ -705,11 +708,7 @@ test('a DM voice clip is transcribed and answered through the normal brain', asy
   );
   assert.equal(ctx.calls.transcribe[0].mimeType, 'audio/webm');
   assert.equal(ctx.calls.transcribe[0].filename, 'audio-clip.webm');
-  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
-  assert.equal(
-    ctx.calls.detectIntentDetailed[0].text,
-    'what is the capital of France?',
-  );
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
   assert.equal(ctx.calls.backupAi.length, 1);
   assert.equal(ctx.calls.backupAi[0].text, 'what is the capital of France?');
   assert.equal(ctx.calls.ai.length, 0);
