@@ -134,6 +134,7 @@ export function createApp({
   googleAuth = {},
   slackHistory,
   systemCheck,
+  linkSummaries,
   eventLogger,
   logger = console,
 }) {
@@ -402,6 +403,7 @@ export function createApp({
           memory: voiceMemory,
           skipDialogflow: true,
           skipHelp: true,
+          ...(linkSummaries ? { linkSummaries } : {}),
           logger,
         });
         const reply = sanitizeVoiceReply(outcome?.reply) || VOICE_FALLBACK_REPLY;
@@ -934,6 +936,7 @@ export function createApp({
           }),
         ...(slackHistory ? { history: slackHistory } : {}),
         ...(typeof systemCheck === 'function' ? { systemCheck } : {}),
+        ...(linkSummaries ? { linkSummaries } : {}),
         eventLogger,
         logger,
       }).catch((error) => {
