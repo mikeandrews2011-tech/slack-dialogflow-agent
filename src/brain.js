@@ -18,8 +18,16 @@ export function needsSmartAnswer(text) {
 
 /**
  * One shared brain for Slack and the phone webhook. It handles pending
- * confirmations, the help list, Dialogflow intents, the Gemini fallback, and
- * the short per-conversation history.
+ * confirmations, the help list, the AI chain, Dialogflow intents, and the
+ * short per-conversation history.
+ *
+ * Order:
+ * - Slack normal messages (aiFirst): AI chain first (Groq, then Gemini).
+ *   Dialogflow set answers are the fallback when the AI fails, times out,
+ *   or returns nothing.
+ * - Phone and other callers: Dialogflow first, then the AI on a fallback
+ *   intent.
+ * - skipDialogflow (tool requests, voice page): AI only.
  */
 export async function answerMessage({
   text,
@@ -33,6 +41,7 @@ export async function answerMessage({
   limits = {},
   skipDialogflow = false,
   skipHelp = false,
+  aiFirst = false,
   logger = console,
 }) {
   const inputText = typeof text === 'string' ? text.trim() : '';
@@ -48,7 +57,8 @@ export async function answerMessage({
     }
   };
 
-  // A pending draft needs a clear yes or no before Dialogflow sees the message.
+  // A pending draft needs a clear yes or no before the AI or Dialogflow sees
+  // the message.
   if (typeof ai?.handleConfirmation === 'function') {
     try {
       const confirmation = await ai.handleConfirmation({
@@ -59,29 +69,74 @@ export async function answerMessage({
       if (confirmation?.handled) {
         const reply = confirmation.reply ?? '';
         remember(reply);
-        return { reply, handled: true };
+        return { reply, handled: true, intentName: '', path: 'confirmation' };
       }
     } catch (error) {
       logger.error('Pending action check failed: %s', error?.message ?? error);
     }
   }
 
-  // Help and command questions get the real command list, before Dialogflow.
+  // Help and command questions get the real command list, before the AI and
+  // Dialogflow.
   if (!skipHelp && isHelpRequest(inputText)) {
     remember(HELP_REPLY);
-    return { reply: HELP_REPLY, handled: true };
+    return { reply: HELP_REPLY, handled: true, intentName: '', path: 'help' };
   }
 
-  let result;
-  let dialogflowFailed = false;
-  if (skipDialogflow) {
-    // Tool requests and the voice site skip Dialogflow set answers and go
-    // straight to Groq or Gemini with tools.
-    result = { reply: SMART_FALLBACK_REPLY, isFallback: true };
-  } else {
+  // Plain questions go to Groq first. Tool questions stay on Gemini.
+  // An empty reply counts as a failure so the next step can try.
+  async function runAiChain() {
+    let answered = false;
+    let attempted = false;
+    let reply = '';
+
+    if (backupAi && !needsTools(inputText)) {
+      attempted = true;
+      try {
+        const value = await backupAi.generateReply({
+          text: inputText,
+          history: memory?.get(memoryKey) ?? [],
+          userId,
+          conversationKey: memoryKey,
+          ...(Number.isFinite(limits.timeoutMs) && limits.timeoutMs > 0
+            ? { timeoutMs: limits.timeoutMs }
+            : {}),
+        });
+        if (typeof value === 'string' && value.trim()) {
+          reply = value;
+          answered = true;
+        }
+      } catch (error) {
+        logger.error('Groq request failed: %s', error?.message ?? error);
+      }
+    }
+
+    if (!answered && ai) {
+      attempted = true;
+      try {
+        const value = await ai.generateReply({
+          text: inputText,
+          history: memory?.get(memoryKey) ?? [],
+          userId,
+          conversationKey: memoryKey,
+          ...limits,
+        });
+        if (typeof value === 'string' && value.trim()) {
+          reply = value;
+          answered = true;
+        }
+      } catch (error) {
+        logger.error('Gemini request failed: %s', error?.message ?? error);
+      }
+    }
+
+    return { answered, attempted, reply };
+  }
+
+  async function askDialogflow() {
     try {
-      result =
-        typeof dialogflow.detectIntentDetailed === 'function'
+      const result =
+        typeof dialogflow?.detectIntentDetailed === 'function'
           ? await dialogflow.detectIntentDetailed({
               sessionId,
               text: inputText,
@@ -93,66 +148,104 @@ export async function answerMessage({
               }),
               isFallback: false,
             };
+      return { result, failed: false };
     } catch (error) {
       logger.error('Dialogflow request failed: %s', error?.message ?? error);
-      dialogflowFailed = true;
-      result = { reply: DIALOGFLOW_ERROR_REPLY, isFallback: false };
+      return {
+        result: { reply: DIALOGFLOW_ERROR_REPLY, isFallback: false },
+        failed: true,
+      };
     }
   }
 
-  let reply = result?.reply ?? DIALOGFLOW_ERROR_REPLY;
+  // Tool requests and the voice site skip Dialogflow set answers and go
+  // straight to Groq or Gemini with tools.
+  if (skipDialogflow) {
+    const aiOutcome = await runAiChain();
+    const reply = aiOutcome.answered ? aiOutcome.reply : SMART_FALLBACK_REPLY;
+    remember(reply);
+    return {
+      reply,
+      handled: false,
+      dialogflowFailed: false,
+      modelFailed: !aiOutcome.answered && aiOutcome.attempted,
+      intentName: '',
+      path: aiOutcome.answered ? 'ai' : 'fallback',
+    };
+  }
+
+  // Slack: the smart model answers first. Dialogflow set answers are the
+  // fallback when the AI fails, times out, or returns nothing.
+  if (aiFirst) {
+    const aiOutcome = await runAiChain();
+    if (aiOutcome.answered) {
+      remember(aiOutcome.reply);
+      return {
+        reply: aiOutcome.reply,
+        handled: false,
+        dialogflowFailed: false,
+        modelFailed: false,
+        intentName: '',
+        path: 'ai',
+      };
+    }
+
+    const dfOutcome = await askDialogflow();
+    const result = dfOutcome.result;
+    const dfReply = typeof result?.reply === 'string' ? result.reply.trim() : '';
+    const reply = dfReply
+      ? result.reply
+      : dfOutcome.failed
+        ? DIALOGFLOW_ERROR_REPLY
+        : SMART_FALLBACK_REPLY;
+    if (!dfOutcome.failed) {
+      remember(reply);
+    }
+    return {
+      reply,
+      handled: false,
+      dialogflowFailed: dfOutcome.failed,
+      modelFailed: aiOutcome.attempted,
+      intentName: result?.intentName ?? '',
+      path: dfOutcome.failed ? 'error' : 'dialogflow',
+    };
+  }
+
+  // Phone and default order: Dialogflow first, then the AI on a fallback
+  // intent.
+  const dfOutcome = await askDialogflow();
+  const result = dfOutcome.result;
+  const dfReply = typeof result?.reply === 'string' ? result.reply.trim() : '';
+  let reply = dfReply
+    ? result.reply
+    : dfOutcome.failed
+      ? DIALOGFLOW_ERROR_REPLY
+      : SMART_FALLBACK_REPLY;
+  let path = dfOutcome.failed ? 'error' : 'dialogflow';
   let modelFailed = false;
 
-  if (!dialogflowFailed && result?.isFallback && (ai || backupAi)) {
-    let answered = false;
-
-    // Plain questions go to Groq first. Tool questions stay on Gemini.
-    if (backupAi && !needsTools(inputText)) {
-      try {
-        reply = await backupAi.generateReply({
-          text: inputText,
-          history: memory?.get(memoryKey) ?? [],
-          userId,
-          conversationKey: memoryKey,
-          ...(Number.isFinite(limits.timeoutMs) && limits.timeoutMs > 0
-            ? { timeoutMs: limits.timeoutMs }
-            : {}),
-        });
-        answered = true;
-      } catch (error) {
-        logger.error('Groq request failed: %s', error?.message ?? error);
-      }
-    }
-
-    if (!answered && ai) {
-      try {
-        reply = await ai.generateReply({
-          text: inputText,
-          history: memory?.get(memoryKey) ?? [],
-          userId,
-          conversationKey: memoryKey,
-          ...limits,
-        });
-      } catch (error) {
-        logger.error('Gemini request failed: %s', error?.message ?? error);
-        modelFailed = true;
-        reply = result.reply;
-      }
-    } else if (!answered && !ai) {
-      modelFailed = true;
-      reply = result.reply;
+  if (!dfOutcome.failed && result?.isFallback && (ai || backupAi)) {
+    const aiOutcome = await runAiChain();
+    if (aiOutcome.answered) {
+      reply = aiOutcome.reply;
+      path = 'ai';
+    } else {
+      modelFailed = aiOutcome.attempted;
+      reply = dfReply ? result.reply : SMART_FALLBACK_REPLY;
+      path = 'dialogflow';
     }
   }
 
-  if (!dialogflowFailed && !modelFailed) {
+  if (!dfOutcome.failed && !modelFailed) {
     remember(reply);
   }
 
   return {
     reply,
     handled: false,
-    dialogflowFailed,
+    dialogflowFailed: dfOutcome.failed,
     modelFailed,
     intentName: result?.intentName ?? '',
+    path,
   };
 }
