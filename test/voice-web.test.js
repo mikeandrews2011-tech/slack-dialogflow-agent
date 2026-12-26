@@ -23,6 +23,7 @@ async function startTestServer({
   ai,
   backupAi,
   transcribe,
+  webhookOptions,
 } = {}) {
   const calls = { detectIntent: [], detectIntentDetailed: [], ai: [], backupAi: [], transcribe: [] };
 
@@ -77,6 +78,7 @@ async function startTestServer({
     transcribe: transcribeService,
     postMessage: async () => {},
     voiceToken,
+    webhookOptions,
     logger: silentLogger,
   });
 
@@ -198,6 +200,110 @@ test('/voice/answer uses Groq first like Slack plain messages and keeps memory',
   const other = await postAnswer(ctx.baseUrl, { sessionId: 'mem-2', text: 'hello' });
   assert.equal(other.status, 200);
   assert.deepEqual(ctx.calls.backupAi[2].history, []);
+});
+
+test('/voice/answer uses the phone fast paths for weather, time, news, music, and scores', async (t) => {
+  const fetchedWeather = [];
+  const fetchedNews = [];
+  const radioCalls = [];
+  const canned = 'I cannot see a weather feed in this set answer.';
+  const cache = {
+    async getWeather(city) {
+      fetchedWeather.push(city);
+      return { temperature: 20, phrase: 'light snow', place: 'Minneapolis' };
+    },
+    async getNews(query) {
+      fetchedNews.push(query);
+      return [{ title: 'Snow falls in Minneapolis', source: '', published: '' }];
+    },
+    readSports() {
+      return {
+        fresh: true,
+        ageMs: 1000,
+        items: [
+          {
+            key: 'vikings',
+            team: 'Vikings',
+            summary: 'The Vikings last played the Green Bay Packers and won 24 to 17.',
+          },
+        ],
+      };
+    },
+  };
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: canned, isFallback: false }),
+    webhookOptions: {
+      cache,
+      now: () => new Date('2026-12-26T20:05:00Z'),
+      radioLookup: async (query) => {
+        radioCalls.push(query);
+        return [{ name: 'KCMP', detail: 'Minneapolis, MN · 89.3 FM', url: 'https://www.iheart.com/live/kcmp/' }];
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  const weather = await postAnswer(ctx.baseUrl, { sessionId: 'fast-1', text: 'what is the weather?' });
+  assert.equal(weather.status, 200);
+  assert.deepEqual(await weather.json(), {
+    reply: 'It is 20 degrees and light snow in Minneapolis right now.',
+  });
+  assert.deepEqual(fetchedWeather, ['Minneapolis']);
+
+  const time = await postAnswer(ctx.baseUrl, { sessionId: 'fast-1', text: 'time check' });
+  assert.deepEqual(await time.json(), { reply: 'It is 2:05 PM CST in Minneapolis.' });
+
+  const morning = await postAnswer(ctx.baseUrl, { sessionId: 'fast-1', text: 'is it morning' });
+  assert.deepEqual(await morning.json(), { reply: 'No, it is not morning in Minneapolis.' });
+
+  const news = await postAnswer(ctx.baseUrl, { sessionId: 'fast-1', text: "what's the news?" });
+  assert.deepEqual(await news.json(), { reply: 'Headlines: Snow falls in Minneapolis.' });
+  assert.deepEqual(fetchedNews, ['current news']);
+
+  const score = await postAnswer(ctx.baseUrl, { sessionId: 'fast-1', text: 'how are the vikings doing' });
+  assert.deepEqual(await score.json(), {
+    reply: 'The Vikings last played the Green Bay Packers and won 24 to 17.',
+  });
+
+  const music = await postAnswer(ctx.baseUrl, { sessionId: 'fast-1', text: 'play music' });
+  assert.deepEqual(await music.json(), {
+    reply: 'I found this station: KCMP, Minneapolis, MN, 89.3 FM.',
+  });
+  assert.equal(radioCalls[0], 'top hits');
+
+  // None of these reached the Dialogflow canned line.
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('/voice/answer still sends normal questions to the shared brain after fast paths miss', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: 'The capital is Paris.', isFallback: false }),
+    webhookOptions: {
+      now: () => new Date('2026-12-26T20:05:00Z'),
+      cache: {
+        async getWeather() {
+          throw new Error('weather should not be called');
+        },
+        async getNews() {
+          throw new Error('news should not be called');
+        },
+        readSports() {
+          return { fresh: false, ageMs: null, items: [] };
+        },
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  const response = await postAnswer(ctx.baseUrl, {
+    sessionId: 'normal-1',
+    text: 'what is the capital of France?',
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { reply: 'The capital is Paris.' });
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(ctx.calls.detectIntentDetailed[0].text, 'what is the capital of France?');
 });
 
 test('sanitizeVoiceReply removes markdown and keeps a few short sentences', () => {
