@@ -3,6 +3,13 @@ import 'dotenv/config';
 import { existsSync } from 'node:fs';
 
 import { createApp } from './app.js';
+import { createDailyBriefing, createDailyBriefingScheduler } from './briefing.js';
+import { createLinkSummaries } from './links.js';
+import { createMapsService } from './maps.js';
+import { createReminderService, formatReminderText } from './reminders.js';
+import { createStateStore } from './state-store.js';
+import { createTranslateService } from './translate.js';
+import { createWebBrowser } from './web.js';
 import {
   createBigQueryLogger,
   DEFAULT_BQ_DATASET,
@@ -206,11 +213,60 @@ function main() {
     geminiTtsModel: config.geminiTtsModel,
   });
 
+  // Bot-owned state for reminders, muted senders, and the daily briefing
+  // marker. It survives restarts on Render when BOT_STATE_FILE is set to a
+  // persistent disk path; otherwise it uses data/bot-state.json.
+  const stateStore = createStateStore({
+    file: process.env.BOT_STATE_FILE?.trim() || 'data/bot-state.json',
+  });
+  const maps = createMapsService({
+    apiKey:
+      process.env.GOOGLE_MAPS_API_KEY?.trim() ||
+      process.env.MAPS_API_KEY?.trim(),
+  });
+  const translator = createTranslateService();
+  const webBrowser = createWebBrowser();
+  const linkSummaries = createLinkSummaries({ browser: webBrowser });
+  const reminderService = createReminderService({
+    store: stateStore,
+    send: (reminder) =>
+      postSlackMessage({
+        token: config.slackBotToken,
+        channel: reminder.target || config.ownerSlackUserId,
+        text: formatReminderText(reminder),
+      }),
+    logger: console,
+  });
+  const dailyBriefing = createDailyBriefing({
+    google,
+    store: stateStore,
+    logger: console,
+  });
+  const dailyBriefingScheduler = createDailyBriefingScheduler({
+    build: () => dailyBriefing.build(),
+    send: (text) =>
+      postSlackMessage({
+        token: config.slackBotToken,
+        channel: config.ownerSlackUserId,
+        text,
+      }),
+    record: (event) => eventLogger.logEvent?.(event),
+    store: stateStore,
+    logger: console,
+  });
+
   let ai;
   if (config.geminiApiKey) {
     const toolbox = createToolbox({
       todoStore: createTodoStore(),
       google,
+      maps,
+      translator,
+      reminderService,
+      linkSummaries,
+      stateStore,
+      ownerSlackUserId: config.ownerSlackUserId,
+      browser: webBrowser,
       lookup: createGroundedSearch({
         apiKey: config.geminiApiKey,
         model: config.geminiModel,
@@ -282,8 +338,11 @@ function main() {
     webhookOptions: { warmOnStart: true },
     slackHistory,
     systemCheck: runSystemCheckNow,
+    linkSummaries,
   });
   systemCheckScheduler.start();
+  reminderService.start();
+  dailyBriefingScheduler.start();
 
   const server = app.listen(config.port, '0.0.0.0', () => {
     console.log(
@@ -336,6 +395,8 @@ function main() {
     const force = setTimeout(() => process.exit(0), 5000);
     force.unref?.();
     systemCheckScheduler.stop();
+    reminderService.stop();
+    dailyBriefingScheduler.stop();
     Promise.resolve(eventLogger.stop?.())
       .catch(() => {})
       .finally(() => server.close(() => process.exit(0)));
