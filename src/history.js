@@ -39,7 +39,7 @@ export function buildHistoryContext(rows) {
   if (list.length === 0) {
     lines.push('(none saved yet)');
     lines.push(
-      'There is no saved conversation history for this user yet. If the user asks about earlier messages, say honestly that there is no saved history yet.',
+      'There is no saved conversation history for this user yet. If the user asks about earlier messages, say honestly that there is no saved history yet. If the user refers to an earlier topic, ask plainly which team or topic they mean.',
     );
     return lines.join('\n');
   }
@@ -55,7 +55,7 @@ export function buildHistoryContext(rows) {
     size += block.length;
   }
   lines.push(
-    'Use this only as background about earlier messages with this user. You may use it to answer questions about what was said before. If the history does not show it, say plainly that you do not see it.',
+    'Use this only as background about earlier messages with this user. You may use it to answer questions about what was said before. Use this history to resolve short follow-ups like "they", "there", "next game", or "what about the Twins". Only ask which team or topic the user means when this history truly does not name it. If the history does not show it, say plainly that you do not see it.',
   );
   return lines.join('\n');
 }
