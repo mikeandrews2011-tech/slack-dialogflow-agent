@@ -1,223 +1,268 @@
 import express from 'express';
-import { createHmac, timingSafeEqual } from 'node:crypto';
 
-import { createConversationMemory, createEventDeduplicator, extractSlackMessage, processSlackEvent } from './bot.js';
+import {
+  createConversationMemory,
+  createEventDeduplicator,
+  processSlackEvent,
+} from './bot.js';
 import { answerMessage } from './brain.js';
+import { summarizeQueryResult } from './dialogflow.js';
+import {
+  buildGoogleAuthUrl,
+  createGoogleClient,
+  DEFAULT_GOOGLE_REDIRECT_URI,
+  exchangeCodeForTokens,
+  GOOGLE_OAUTH_START_URL,
+} from './google.js';
+import {
+  PHONE_GEMINI_TIMEOUT_MS,
+  PHONE_GEMINI_TOOL_ROUNDS,
+  runPhoneFastPath,
+} from './phone.js';
+import { lookupIheartStations } from './radio.js';
+import { searchNewsItems } from './search.js';
 import { createPreloadCache } from './cache.js';
-import { createDriveService } from './drive.js';
-import { createGeminiService } from './gemini.js';
-import { createGoogleClient } from './google.js';
-import { createGroqService } from './groq.js';
-import { runPhoneFastPath } from './phone.js';
+import { verifySlackSignature } from './slack.js';
 import { MAX_AUDIO_BYTES } from './transcribe.js';
-import { createSpeechService } from './speech.js';
-import { createToolbox } from './tools.js';
+import { lookupPhoneWeather } from './weather.js';
 import {
   createVoiceToken,
   extractVoiceAudio,
+  MAX_VOICE_SESSION_CHARS,
+  MAX_VOICE_TEXT_CHARS,
   renderVoicePage,
   sanitizeVoiceReply,
+  VOICE_FALLBACK_REPLY,
+  VOICE_TOKEN_HEADER,
   VOICE_TRANSCRIBE_BODY_LIMIT,
+  VOICE_TRANSCRIBE_BAD_TYPE,
+  VOICE_TRANSCRIBE_EMPTY,
+  VOICE_TRANSCRIBE_FAILED,
+  VOICE_TRANSCRIBE_NOT_CONFIGURED,
+  VOICE_TRANSCRIBE_TOO_BIG,
 } from './voice-web.js';
-import { createVoiceService } from './voice.js';
+import {
+  buildWebhookResponse,
+  parseWebhookRequest,
+  tokenMatches,
+  TELEPHONY_SOURCE,
+  WEBHOOK_DEADLINE_MS,
+  WEBHOOK_EMPTY_INPUT_REPLY,
+  WEBHOOK_TOKEN_HEADER,
+  WEBHOOK_TIMEOUT_REPLY,
+  WEBHOOK_UNAVAILABLE_REPLY,
+} from './webhook.js';
 
-export { createApp };
+const WEBHOOK_MEMORY_TTL_MS = 30 * 60 * 1000;
+const WEBHOOK_MAX_CONVERSATIONS = 200;
+const DEADLINE_REACHED = Symbol('deadline');
 
-const SLACK_REQUEST_MAX_AGE_SECONDS = 5 * 60;
-const DEFAULT_WEBHOOK_TIMEOUT_MS = 2500;
-const WEBHOOK_ENVELOPE = {
-  google: {
-    expectUserResponse: true,
-    richResponse: { items: [{ simpleResponse: { textToSpeech: '' } }] },
-  },
-};
-
-function stripPhoneChannel(text) {
-  const match = /^phone:\s*(.*)$/i.exec(text ?? '');
-  return match ? match[1].trim() : String(text ?? '').trim();
+/**
+ * Run a task with a hard time limit. A late rejection is caught so it cannot
+ * crash the process after the deadline reply is sent.
+ */
+function withDeadline(task, ms) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(DEADLINE_REACHED), ms);
+  });
+  const guarded = Promise.resolve(task).catch((error) => ({ error }));
+  return Promise.race([guarded, timeout]).finally(() => clearTimeout(timer));
 }
 
-function formatPhoneWebhookReply(text) {
-  return {
-    fulfillmentText: text,
-    fulfillmentMessages: [{ text: { text: [text] } }],
-    payload: WEBHOOK_ENVELOPE,
-  };
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (char) => {
+    switch (char) {
+      case '&':
+        return '&amp;';
+      case '<':
+        return '&lt;';
+      case '>':
+        return '&gt;';
+      case '"':
+        return '&quot;';
+      default:
+        return '&#39;';
+    }
+  });
+}
+
+function renderCallbackPage(token) {
+  const safeToken = escapeHtml(token);
+  return [
+    '<!doctype html>',
+    '<html><head><meta charset="utf-8"><title>Google connected</title></head>',
+    '<body style="font-family: sans-serif; padding: 24px;">',
+    '<h1>Google is connected</h1>',
+    '<p>Copy this into GOOGLE_REFRESH_TOKEN in Render, then save and redeploy.</p>',
+    `<pre id="refresh-token" style="font-size: 20px; font-family: monospace; white-space: pre-wrap; word-break: break-all; background: #f4f4f4; padding: 16px; border: 1px solid #ccc;">${safeToken}</pre>`,
+    `<p>GOOGLE_REFRESH_TOKEN=${safeToken}</p>`,
+    '</body></html>',
+  ].join('\n');
 }
 
 /**
- * Build the Express app. Tests inject fake Slack, Dialogflow, Gemini, speech,
- * and Gmail clients; production wiring lives in server.js.
+ * Build the Express app. Dependencies are passed in so tests can mock
+ * Dialogflow, Slack, and Google without any network calls.
  */
-function createApp({
+export function createApp({
   signingSecret,
   dialogflow,
   ai,
   backupAi,
-  memory,
-  todoStore,
   postMessage,
-  postFile,
-  downloadFile,
   speech,
   uploadFile,
   transcribe,
-  google,
-  drive,
-  weatherLocation,
-  webLookup,
-  radioLookup,
-  newsSearch,
-  weatherLookup,
-  readSports,
-  now = () => new Date(),
-  logger = console,
-  waitUntil = null,
-  telegram,
-  webhookTimeoutMs = DEFAULT_WEBHOOK_TIMEOUT_MS,
-  radio = {},
+  downloadFile,
+  dialogflowWebhookToken,
   voiceToken,
   voiceOptions = {},
+  webhookMemory,
+  webhookOptions = {},
+  googleAuth = {},
+  logger = console,
 }) {
-  const app = express();
-  const seenEvents = createEventDeduplicator();
-  const chatMemory = memory ?? createConversationMemory();
-  const voiceMemory = createConversationMemory();
-  const preloadCache = createPreloadCache({
-    weatherLookup,
-    newsSearch,
-    readSports,
-    logger,
-  });
-  const resolvedVoiceToken =
-    voiceToken ?? createVoiceToken(voiceOptions);
-
-  const waitForIdle = async () => {
-    if (typeof waitUntil !== 'function') {
-      return;
-    }
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const result = await Promise.resolve(waitUntil());
-      if (!result) {
-        return;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-  };
-
-  const webhookNow = () => now();
-  const webhookRadioLookup = radioLookup ?? radio.lookup;
-
-  const stopEverything = () => {
-    process?.off?.('SIGINT', stopEverything);
-    process?.off?.('SIGTERM', stopEverything);
-    preloadCache.stop();
-  };
-  process?.once?.('SIGINT', stopEverything);
-  process?.once?.('SIGTERM', stopEverything);
-
-  // Slack signs every request; reject anything that is not from Slack.
-  function isValidSlackRequest(req) {
-    if (!signingSecret) {
-      return false;
-    }
-    const timestamp = req.get('x-slack-request-timestamp');
-    const signature = req.get('x-slack-signature');
-    if (!timestamp || !signature) {
-      return false;
-    }
-    const age = Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp));
-    if (!Number.isFinite(age) || age > SLACK_REQUEST_MAX_AGE_SECONDS) {
-      return false;
-    }
-    const rawBody = req.rawBody ?? '';
-    const expected = 'v0=' + createHmac('sha256', signingSecret)
-      .update(`v0:${timestamp}:${rawBody}`)
-      .digest('hex');
-    const a = Buffer.from(expected);
-    const b = Buffer.from(signature);
-    return a.length === b.length && timingSafeEqual(a, b);
+  if (!signingSecret) {
+    throw new Error('A Slack signing secret is required.');
+  }
+  if (!dialogflow || typeof dialogflow.detectIntent !== 'function') {
+    throw new Error('A Dialogflow service is required.');
+  }
+  if (ai && typeof ai.generateReply !== 'function') {
+    throw new Error('The AI service must provide generateReply.');
+  }
+  if (backupAi && typeof backupAi.generateReply !== 'function') {
+    throw new Error('The backup AI service must provide generateReply.');
+  }
+  if (transcribe && typeof transcribe.transcribe !== 'function') {
+    throw new Error('The transcription service must provide transcribe.');
+  }
+  if (downloadFile && typeof downloadFile !== 'function') {
+    throw new Error('A downloadFile function must be a function when set.');
+  }
+  if (typeof postMessage !== 'function') {
+    throw new Error('A Slack postMessage function is required.');
   }
 
+  const app = express();
+  const pending = new Set();
+  const deduplicator = createEventDeduplicator();
+  const memory = createConversationMemory();
+  const callMemory =
+    webhookMemory ??
+    createConversationMemory({
+      maxMessages: 6,
+      maxConversations: WEBHOOK_MAX_CONVERSATIONS,
+      ttlMs: WEBHOOK_MEMORY_TTL_MS,
+    });
+  const webhookDeadlineMs =
+    Number.isFinite(webhookOptions.deadlineMs) && webhookOptions.deadlineMs > 0
+      ? webhookOptions.deadlineMs
+      : WEBHOOK_DEADLINE_MS;
+  const webhookGeminiLimits = {
+    timeoutMs:
+      Number.isFinite(webhookOptions.geminiTimeoutMs) &&
+      webhookOptions.geminiTimeoutMs > 0
+        ? webhookOptions.geminiTimeoutMs
+        : PHONE_GEMINI_TIMEOUT_MS,
+    maxToolRounds:
+      Number.isInteger(webhookOptions.geminiToolRounds) &&
+      webhookOptions.geminiToolRounds >= 0
+        ? webhookOptions.geminiToolRounds
+        : PHONE_GEMINI_TOOL_ROUNDS,
+  };
+  const webhookNow =
+    typeof webhookOptions.now === 'function'
+      ? webhookOptions.now
+      : () => new Date();
+  const webhookRadioLookup =
+    typeof webhookOptions.radioLookup === 'function'
+      ? webhookOptions.radioLookup
+      : lookupIheartStations;
+  const webhookNewsSearch =
+    typeof webhookOptions.newsSearch === 'function'
+      ? webhookOptions.newsSearch
+      : searchNewsItems;
+  const webhookWeatherLookup =
+    typeof webhookOptions.weatherLookup === 'function'
+      ? webhookOptions.weatherLookup
+      : lookupPhoneWeather;
+  const preloadCache =
+    webhookOptions.cache ??
+    createPreloadCache({
+      weatherLookup: webhookWeatherLookup,
+      newsSearch: webhookNewsSearch,
+      ...(typeof webhookOptions.sportsFetch === 'function'
+        ? { sportsFetcher: webhookOptions.sportsFetch }
+        : {}),
+      ...(typeof webhookOptions.cacheNow === 'function'
+        ? { now: webhookOptions.cacheNow }
+        : {}),
+      logger,
+    });
+
+  const resolvedVoiceToken =
+    (typeof voiceToken === 'string' && voiceToken.trim()) ||
+    (typeof voiceOptions.token === 'string' && voiceOptions.token.trim()) ||
+    createVoiceToken();
+  const voiceMemory =
+    voiceOptions.memory ??
+    createConversationMemory({
+      maxMessages: 8,
+      maxConversations: WEBHOOK_MAX_CONVERSATIONS,
+      ttlMs: WEBHOOK_MEMORY_TTL_MS,
+    });
+
+  app.disable('x-powered-by');
+
+  app.get('/healthz', (req, res) => {
+    res.json({ status: 'ok' });
+  });
+
+  function requireVoiceToken(req, res, next) {
+    if (!tokenMatches(resolvedVoiceToken, req.get(VOICE_TOKEN_HEADER))) {
+      res.status(401).json({ error: 'Unauthorized.' });
+      return;
+    }
+    next();
+  }
+
+  // Public voice chat page for the browser. The page gets the API token from
+  // the embedded meta tag or from GET /voice/config.
+  app.get('/voice', (req, res) => {
+    res.status(200).type('html').send(renderVoicePage(resolvedVoiceToken));
+  });
+
+  app.get('/voice/config', (req, res) => {
+    res.status(200).json({ token: resolvedVoiceToken });
+  });
+
+  // Live voice chat: text in, short speakable reply out. Uses the shared brain
+  // with its own per-session memory key so Slack and phone history stay apart.
   app.post(
-    '/slack/events',
-    express.json({
-      verify: (req, _res, buf) => {
-        req.rawBody = buf.toString('utf8');
-      },
-    }),
+    '/voice/answer',
+    requireVoiceToken,
+    express.json({ limit: '16kb' }),
     async (req, res) => {
-      if (!isValidSlackRequest(req)) {
-        res.status(401).json({ error: 'invalid signature' });
+      const sessionId =
+        typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+      const text =
+        typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+      if (!sessionId || sessionId.length > MAX_VOICE_SESSION_CHARS) {
+        res.status(400).json({ error: 'Missing session.' });
         return;
       }
-
-      const payload = req.body;
-
-      if (payload?.type === 'url_verification') {
-        res.type('text/plain').send(payload.challenge ?? '');
+      if (!text || text.length > MAX_VOICE_TEXT_CHARS) {
+        res.status(400).json({ error: 'Say something short and try again.' });
         return;
       }
-
-      if (payload?.event_id && !seenEvents.firstTime(payload.event_id)) {
-        res.status(200).json({ ok: true, duplicate: true });
-        return;
-      }
-
-      res.status(200).json({ ok: true });
-
-      const work = processSlackEvent(payload, {
-        dialogflow,
-        ai,
-        backupAi,
-        memory: chatMemory,
-        postMessage,
-        postFile,
-        downloadFile,
-        speech,
-        uploadFile,
-        transcribe,
-        logger,
-      }).catch((error) => {
-        logger.error?.('Slack event failed: %s', error?.message ?? error);
-      });
-
-      if (typeof waitUntil === 'function') {
-        waitUntil(work);
-      }
-    },
-  );
-
-  // Dialogflow phone gateway webhook: Google sends phone turns here.
-  app.post(
-    '/webhook',
-    express.json({
-      verify: (req, _res, buf) => {
-        req.rawBody = buf.toString('utf8');
-      },
-    }),
-    async (req, res) => {
-      const start = Date.now();
-      const deadline = start + webhookTimeoutMs;
-      const queryResult = req.body?.queryResult ?? {};
-      const rawQueryText = queryResult.queryText;
-      const queryText =
-        typeof rawQueryText === 'string'
-          ? stripPhoneChannel(rawQueryText)
-          : '';
-      const sessionId = req.body?.session ?? `webhook-${Date.now()}`;
-
-      if (!queryText) {
-        res.json(formatPhoneWebhookReply('Please tell me what you need.'));
-        return;
-      }
-
-      // Short phone questions answer from local data without the model.
-      let handled = false;
-      let reply = '';
+      const memoryKey = `voice-web:${sessionId}`;
+      // Quick spoken answers (time, weather, news, music, scores) skip the
+      // Dialogflow canned intents and use the same fast paths as the phone.
       try {
-        const fast = await runPhoneFastPath({
-          text: queryText,
+        const fastOutcome = await runPhoneFastPath({
+          text,
           now: webhookNow,
           radioLookup: webhookRadioLookup,
           newsSearch: preloadCache.getNews,
@@ -225,186 +270,493 @@ function createApp({
           readSports: () => preloadCache.readSports(),
           logger,
         });
-        handled = Boolean(fast?.handled);
-        reply = String(fast?.reply ?? '');
+        if (fastOutcome?.handled && fastOutcome.reply) {
+          const reply = sanitizeVoiceReply(fastOutcome.reply) || VOICE_FALLBACK_REPLY;
+          if (voiceMemory) {
+            voiceMemory.add(memoryKey, 'user', text);
+            voiceMemory.add(memoryKey, 'model', reply);
+          }
+          res.status(200).json({ reply });
+          return;
+        }
       } catch (error) {
-        logger.warn?.('Phone fast path failed: %s', error?.message ?? error);
+        logger.error('Voice fast path failed: %s', error?.message ?? error);
       }
-
-      if (handled && reply) {
-        res.json(formatPhoneWebhookReply(reply));
-        return;
-      }
-
-      const remaining = deadline - Date.now();
-      const brainTimeoutMs = Math.max(250, remaining - 150);
-      let timer;
       try {
-        const outcome = await Promise.race([
-          answerMessage({
-            text: queryText,
-            userId: 'phone-caller',
-            conversationKey: sessionId,
-            sessionId,
-            dialogflow,
-            ai,
-            backupAi,
-            memory: chatMemory,
-            limits: { timeoutMs: brainTimeoutMs },
-            logger,
-          }),
-          new Promise((resolve) => {
-            timer = setTimeout(
-              () => resolve({ reply: '' }),
-              brainTimeoutMs + 100,
-            );
-          }),
-        ]);
-        reply = String(outcome?.reply ?? '');
+        // The voice site never uses Dialogflow set answers. It goes straight
+        // to Groq or Gemini with tools, plus the pending-action check.
+        const outcome = await answerMessage({
+          text,
+          userId: memoryKey,
+          conversationKey: memoryKey,
+          sessionId: `voice-web-${sessionId}`,
+          ai,
+          backupAi,
+          memory: voiceMemory,
+          skipDialogflow: true,
+          skipHelp: true,
+          logger,
+        });
+        const reply = sanitizeVoiceReply(outcome?.reply) || VOICE_FALLBACK_REPLY;
+        res.status(200).json({ reply });
       } catch (error) {
-        logger.error?.('Phone webhook failed: %s', error?.message ?? error);
-      } finally {
-        clearTimeout(timer);
+        logger.error('Voice answer failed: %s', error?.message ?? error);
+        res.status(500).json({ error: VOICE_FALLBACK_REPLY });
       }
-
-      if (Date.now() >= deadline) {
-        res.json(formatPhoneWebhookReply(''));
-        return;
-      }
-
-      res.json(formatPhoneWebhookReply(reply || 'Sorry, please try again.'));
     },
   );
 
-  // Voice site: the token is embedded in the page and checked on every call.
-  function requireVoiceToken(req, res, next) {
-    const supplied = String(req.get('x-voice-token') ?? '');
-    const a = Buffer.from(supplied);
-    const b = Buffer.from(resolvedVoiceToken);
-    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+  // Live voice chat fallback: raw audio or multipart audio goes to the same
+  // Groq Whisper client that Slack voice clips use.
+  app.post(
+    '/voice/transcribe',
+    requireVoiceToken,
+    express.raw({ type: () => true, limit: VOICE_TRANSCRIBE_BODY_LIMIT }),
+    async (req, res) => {
+      if (!transcribe || typeof transcribe.transcribe !== 'function') {
+        res.status(503).json({ error: VOICE_TRANSCRIBE_NOT_CONFIGURED });
+        return;
+      }
+      const contentType = String(req.get('content-type') ?? '');
+      const isMultipart = /^multipart\/form-data/i.test(contentType);
+      const isAudio = /^(?:audio\/|application\/octet-stream)/i.test(contentType);
+      if (!isMultipart && !isAudio) {
+        res.status(415).json({ error: VOICE_TRANSCRIBE_BAD_TYPE });
+        return;
+      }
+      let clip = null;
+      try {
+        clip = extractVoiceAudio(req);
+      } catch {
+        clip = null;
+      }
+      if (!clip) {
+        res.status(400).json({ error: VOICE_TRANSCRIBE_BAD_TYPE });
+        return;
+      }
+      if (clip.audio.length > MAX_AUDIO_BYTES) {
+        res.status(413).json({ error: VOICE_TRANSCRIBE_TOO_BIG });
+        return;
+      }
+      try {
+        const text = String(
+          (await transcribe.transcribe({
+            audio: clip.audio,
+            mimeType: clip.mimeType,
+            filename: clip.filename,
+          })) ?? '',
+        ).trim();
+        if (!text) {
+          res.status(422).json({ error: VOICE_TRANSCRIBE_EMPTY });
+          return;
+        }
+        res.status(200).json({ text });
+      } catch (error) {
+        logger.error('Voice transcription failed: %s', error?.message ?? error);
+        res.status(502).json({ error: VOICE_TRANSCRIBE_FAILED });
+      }
+    },
+  );
+
+  // Warm all phone caches before a call needs them. Protected by the same
+  // shared token as the Dialogflow webhook. GET and POST both work.
+  app.all('/warm', async (req, res) => {
+    if (
+      !tokenMatches(dialogflowWebhookToken, req.get(WEBHOOK_TOKEN_HEADER))
+    ) {
       res.status(401).json({ error: 'Unauthorized.' });
       return;
     }
-    next();
-  }
-
-  app.get('/voice', (_req, res) => {
-    res.type('html').send(renderVoicePage({ token: resolvedVoiceToken }));
+    try {
+      const report = await preloadCache.refreshAll();
+      res.status(200).json(report);
+    } catch (error) {
+      logger.error('Warm refresh failed: %s', error?.message ?? error);
+      res.status(500).json({ error: 'Warm refresh failed.' });
+    }
   });
 
-  app.get('/voice/config', (_req, res) => {
-    res.json({
-      token: resolvedVoiceToken,
-      transcribe: typeof transcribe?.transcribe === 'function',
-    });
-  });
-
-  app.post('/voice/answer', express.json(), requireVoiceToken, async (req, res) => {
-    const sessionId = String(req.body?.sessionId ?? '').trim().slice(0, 80);
-    const text = String(req.body?.text ?? '').trim().slice(0, 1000);
-    if (!sessionId) {
-      res.status(400).json({ error: 'Missing sessionId.' });
+  app.get('/warm/status', (req, res) => {
+    if (
+      !tokenMatches(dialogflowWebhookToken, req.get(WEBHOOK_TOKEN_HEADER))
+    ) {
+      res.status(401).json({ error: 'Unauthorized.' });
       return;
     }
-    if (text.length < 2) {
-      res.status(400).json({ error: 'Text is too short.' });
-      return;
-    }
-
-    const memoryKey = `voice-web:${sessionId}`;
-
-    // Fast local answers first (time, weather, news, scores, music).
-    try {
-      const fast = await runPhoneFastPath({
-        text,
-        now: webhookNow,
-        radioLookup: webhookRadioLookup,
-        newsSearch: preloadCache.getNews,
-        weatherLookup: preloadCache.getWeather,
-        readSports: () => preloadCache.readSports(),
-        logger,
-      });
-      if (fast?.handled && fast?.reply) {
-        const reply = sanitizeVoiceReply(fast.reply) || fast.reply;
-        voiceMemory.add(memoryKey, 'user', text);
-        voiceMemory.add(memoryKey, 'model', reply);
-        res.json({ reply });
-        return;
-      }
-    } catch (error) {
-      logger.warn?.('Voice fast path failed: %s', error?.message ?? error);
-    }
-
-    try {
-      // The voice site never uses Dialogflow set answers. It goes straight
-      // to Groq or Gemini with tools, plus the pending-action check.
-      const outcome = await answerMessage({
-        text,
-        userId: memoryKey,
-        conversationKey: memoryKey,
-        sessionId: `voice-web-${sessionId}`,
-        ai,
-        backupAi,
-        memory: voiceMemory,
-        skipDialogflow: true,
-        skipHelp: true,
-        logger,
-      });
-      const reply = sanitizeVoiceReply(outcome?.reply ?? '');
-      res.json({ reply });
-    } catch (error) {
-      logger.error?.('Voice answer failed: %s', error?.message ?? error);
-      res.status(502).json({ error: 'Could not answer right now.' });
-    }
+    res.status(200).json(preloadCache.status());
   });
 
+  // Dialogflow ES webhook for phone gateways and other voice integrations.
+  // The shared secret header keeps the route closed. Caller text is not logged.
   app.post(
-    '/voice/transcribe',
-    express.json({ limit: VOICE_TRANSCRIBE_BODY_LIMIT }),
-    requireVoiceToken,
+    '/dialogflow-webhook',
+    express.json({ type: ['application/json', 'application/*+json'], limit: '100kb' }),
     async (req, res) => {
-      if (typeof transcribe?.transcribe !== 'function') {
-        res.status(503).json({ error: 'VOICE_TRANSCRIBE_NOT_CONFIGURED' });
+      if (
+        !tokenMatches(
+          dialogflowWebhookToken,
+          req.get(WEBHOOK_TOKEN_HEADER),
+        )
+      ) {
+        res.status(401).json({ error: 'Unauthorized.' });
         return;
       }
-      const audio = extractVoiceAudio(req);
-      if (!audio) {
-        res.status(415).json({ error: 'Send audio as audio/* or multipart.' });
+
+      const request = parseWebhookRequest(req.body);
+      if (!request.session) {
+        res.status(400).json({ error: 'Missing session.' });
         return;
       }
-      const buffer = Buffer.isBuffer(audio.body) ? audio.body : Buffer.from(audio.body);
-      if (buffer.length === 0) {
-        res.status(400).json({ error: 'Empty audio.' });
+
+      // Phone gateways send empty queryText on silence and no-input turns.
+      // Answer 200 with a short line so Dialogflow does not repeat its
+      // static fallback forever.
+      if (!request.text) {
+        const reply =
+          request.source === TELEPHONY_SOURCE
+            ? WEBHOOK_EMPTY_INPUT_REPLY
+            : String(req.body?.queryResult?.fulfillmentText ?? '').trim();
+        res
+          .status(200)
+          .json(buildWebhookResponse({ reply, source: request.source }));
         return;
       }
-      if (buffer.length > MAX_AUDIO_BYTES) {
-        res.status(413).json({ error: 'Audio is too large.' });
-        return;
-      }
-      try {
-        const text = await transcribe.transcribe({
-          audio: buffer,
-          mimeType: audio.mimeType,
-          filename: audio.filename,
-        });
-        const cleaned = String(text ?? '').trim();
-        if (!cleaned) {
-          res.status(422).json({ error: 'No speech found.' });
+
+      // Use the intent result Dialogflow already put in this request. Calling
+      // Dialogflow again could loop back into this webhook.
+      const queryResult = req.body?.queryResult;
+      const requestDialogflow = {
+        async detectIntentDetailed() {
+          return summarizeQueryResult(queryResult);
+        },
+        async detectIntent() {
+          return summarizeQueryResult(queryResult).reply;
+        },
+      };
+
+      const { source } = request;
+      const isTelephony = source === TELEPHONY_SOURCE;
+      const startedAt = Date.now();
+      const remainingMs = () =>
+        Math.max(1, webhookDeadlineMs - (Date.now() - startedAt));
+
+      // Phone-only fast paths (time, music, news) skip Dialogflow and Gemini so
+      // the caller gets a quick spoken answer.
+      if (isTelephony) {
+        const fastOutcome = await withDeadline(
+          Promise.resolve().then(() =>
+            runPhoneFastPath({
+              text: request.text,
+              now: webhookNow,
+              radioLookup: webhookRadioLookup,
+              newsSearch: preloadCache.getNews,
+              weatherLookup: preloadCache.getWeather,
+              readSports: () => preloadCache.readSports(),
+              logger,
+            }),
+          ),
+          remainingMs(),
+        );
+        if (fastOutcome === DEADLINE_REACHED) {
+          res.status(200).json(
+            buildWebhookResponse({ reply: WEBHOOK_TIMEOUT_REPLY, source }),
+          );
           return;
         }
-        res.json({ text: cleaned });
-      } catch (error) {
-        logger.error?.('Voice transcribe failed: %s', error?.message ?? error);
-        res.status(502).json({ error: 'Could not transcribe audio.' });
+        if (fastOutcome?.error) {
+          logger.error(
+            'Phone fast path failed: %s',
+            fastOutcome.error?.message ?? fastOutcome.error,
+          );
+        }
+        if (fastOutcome?.handled && fastOutcome.reply) {
+          res.status(200).json(
+            buildWebhookResponse({ reply: fastOutcome.reply, source }),
+          );
+          return;
+        }
       }
+
+      // Never let Dialogflow time out with an error response. If the brain is
+      // not done by the hard deadline, answer 200 with a short spoken line.
+      let reply = WEBHOOK_UNAVAILABLE_REPLY;
+      const outcome = await withDeadline(
+        answerMessage({
+          text: request.text,
+          userId: request.session,
+          conversationKey: request.session,
+          sessionId: request.session,
+          dialogflow: requestDialogflow,
+          ai,
+          backupAi,
+          memory: callMemory,
+          ...(isTelephony ? { limits: webhookGeminiLimits } : {}),
+          logger,
+        }),
+        remainingMs(),
+      );
+
+      if (outcome === DEADLINE_REACHED) {
+        reply = WEBHOOK_TIMEOUT_REPLY;
+      } else if (outcome?.error) {
+        logger.error(
+          'Dialogflow webhook failed: %s',
+          outcome.error?.message ?? outcome.error,
+        );
+      } else {
+        reply = outcome.reply;
+      }
+
+      res.status(200).json(buildWebhookResponse({ reply, source }));
     },
   );
 
-  app.locals.waitForIdle = waitForIdle;
-  app.locals.preloadCache = preloadCache;
-  app.locals.chatMemory = chatMemory;
-  app.locals.voiceMemory = voiceMemory;
-  app.locals.voiceToken = resolvedVoiceToken;
+  app.get('/oauth2/start', (req, res) => {
+    const clientId =
+      typeof googleAuth.clientId === 'string' ? googleAuth.clientId.trim() : '';
+    if (!clientId) {
+      res
+        .status(500)
+        .type('text/plain')
+        .send('GOOGLE_CLIENT_ID is not set on the server.');
+      return;
+    }
+
+    const redirectUri =
+      (typeof googleAuth.redirectUri === 'string' &&
+        googleAuth.redirectUri.trim()) ||
+      DEFAULT_GOOGLE_REDIRECT_URI;
+
+    res.redirect(302, buildGoogleAuthUrl({ clientId, redirectUri }));
+  });
+
+  app.get('/oauth2/callback', async (req, res) => {
+    const clientId =
+      typeof googleAuth.clientId === 'string' ? googleAuth.clientId.trim() : '';
+    const clientSecret =
+      typeof googleAuth.clientSecret === 'string'
+        ? googleAuth.clientSecret.trim()
+        : '';
+    const redirectUri =
+      (typeof googleAuth.redirectUri === 'string' &&
+        googleAuth.redirectUri.trim()) ||
+      DEFAULT_GOOGLE_REDIRECT_URI;
+
+    if (typeof req.query.error === 'string' && req.query.error) {
+      res
+        .status(400)
+        .type('text/plain')
+        .send(`Google did not allow access: ${req.query.error}`);
+      return;
+    }
+
+    const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
+    if (!code) {
+      res.status(400).type('text/plain').send('Missing code.');
+      return;
+    }
+
+    if (!clientId || !clientSecret) {
+      res
+        .status(500)
+        .type('text/plain')
+        .send(
+          'Google OAuth is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.',
+        );
+      return;
+    }
+
+    let tokens;
+    try {
+      tokens = await exchangeCodeForTokens({
+        code,
+        clientId,
+        clientSecret,
+        redirectUri,
+        fetchImpl: googleAuth.fetchImpl,
+      });
+    } catch (error) {
+      logger.error('Google OAuth callback failed: %s', error?.message ?? error);
+      res
+        .status(502)
+        .type('text/plain')
+        .send('Google token exchange failed. Open /oauth2/start and try again.');
+      return;
+    }
+
+    const refreshToken =
+      typeof tokens?.refresh_token === 'string'
+        ? tokens.refresh_token.trim()
+        : '';
+
+    if (!refreshToken) {
+      res
+        .status(200)
+        .type('text/plain')
+        .send(
+          'Google did not return a refresh token. Remove the bot access at myaccount.google.com/permissions and open /oauth2/start again.',
+        );
+      return;
+    }
+
+    // The owner copies this line from the Render logs.
+    logger.log?.(`GOOGLE_REFRESH_TOKEN=${refreshToken}`);
+    res.status(200).type('html').send(renderCallbackPage(refreshToken));
+  });
+
+  app.get('/oauth2/status', async (req, res) => {
+    const clientId =
+      typeof googleAuth.clientId === 'string' ? googleAuth.clientId.trim() : '';
+    const clientSecret =
+      typeof googleAuth.clientSecret === 'string'
+        ? googleAuth.clientSecret.trim()
+        : '';
+    const refreshToken =
+      typeof googleAuth.refreshToken === 'string'
+        ? googleAuth.refreshToken.trim()
+        : '';
+
+    const lines = [
+      `GOOGLE_REFRESH_TOKEN: ${refreshToken ? 'set' : 'not set'}`,
+    ];
+
+    if (!refreshToken) {
+      lines.push('Google status: not connected.');
+      lines.push(`Open this link once: ${GOOGLE_OAUTH_START_URL}`);
+      res.type('text/plain').send(lines.join('\n'));
+      return;
+    }
+
+    if (!clientId || !clientSecret) {
+      lines.push(
+        'Token refresh: not tested (GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET is not set).',
+      );
+      res.type('text/plain').send(lines.join('\n'));
+      return;
+    }
+
+    try {
+      const client = createGoogleClient({
+        clientId,
+        clientSecret,
+        refreshToken,
+        redirectUri:
+          (typeof googleAuth.redirectUri === 'string' &&
+            googleAuth.redirectUri.trim()) ||
+          DEFAULT_GOOGLE_REDIRECT_URI,
+        fetchImpl: googleAuth.fetchImpl,
+        now: googleAuth.now,
+      });
+      const profile = await client.getProfile();
+      lines.push('Token refresh: ok');
+      if (profile?.emailAddress) {
+        lines.push(`Gmail account: ${profile.emailAddress}`);
+      }
+    } catch (error) {
+      lines.push(`Token refresh: failed (${error?.message ?? 'error'})`);
+    }
+
+    res.type('text/plain').send(lines.join('\n'));
+  });
+
+  app.post(
+    '/slack/events',
+    express.raw({ type: () => true, limit: '1mb' }),
+    (req, res) => {
+      const rawBody = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '';
+
+      const valid = verifySlackSignature({
+        signingSecret,
+        timestamp: req.get('x-slack-request-timestamp'),
+        signature: req.get('x-slack-signature'),
+        rawBody,
+      });
+
+      if (!valid) {
+        res.status(401).type('text/plain').send('Invalid request signature.');
+        return;
+      }
+
+      let payload;
+      try {
+        payload = JSON.parse(rawBody);
+      } catch {
+        res.status(400).type('text/plain').send('Invalid JSON body.');
+        return;
+      }
+
+      // Slack sends this when the Event Subscriptions URL is saved.
+      if (payload?.type === 'url_verification') {
+        if (typeof payload.challenge !== 'string') {
+          res.status(400).type('text/plain').send('Missing challenge.');
+          return;
+        }
+
+        res.status(200).type('text/plain').send(payload.challenge);
+        return;
+      }
+
+      // Slack expects a 2xx answer within 3 seconds. Acknowledge first, then
+      // call Dialogflow and Slack in the background.
+      res.status(200).type('text/plain').send('');
+
+      if (
+        payload?.type === 'event_callback' &&
+        !deduplicator.firstTime(payload.event_id)
+      ) {
+        return;
+      }
+
+      const task = processSlackEvent(payload, {
+        dialogflow,
+        ai,
+        backupAi,
+        memory,
+        postMessage,
+        speech,
+        uploadFile,
+        transcribe,
+        downloadFile,
+        logger,
+      }).catch((error) => {
+        logger.error('Unhandled Slack event error: %s', error?.message ?? error);
+      });
+
+      pending.add(task);
+      task.then(() => pending.delete(task));
+    },
+  );
+
+  // Wait for acknowledged events to finish. Tests use this; it is not a route.
+  app.locals.waitForIdle = async () => {
+    while (pending.size > 0) {
+      await Promise.all([...pending]);
+    }
+  };
+
+  app.use((error, req, res, next) => {
+    if (res.headersSent) {
+      next(error);
+      return;
+    }
+
+    const isVoiceApi =
+      typeof req.path === 'string' && req.path.startsWith('/voice/');
+    if (isVoiceApi) {
+      const status = error?.status === 413 ? 413 : error?.status === 400 ? 400 : 500;
+      res.status(status).json({
+        error:
+          status === 413
+            ? 'That request is too large.'
+            : 'Request failed.',
+      });
+      return;
+    }
+
+    logger.error('HTTP request failed: %s', error?.message ?? error);
+    const status = error?.status === 413 ? 413 : 500;
+    res.status(status).type('text/plain').send('Request failed.');
+  });
 
   return app;
 }
