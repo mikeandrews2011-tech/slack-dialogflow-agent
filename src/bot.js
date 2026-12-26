@@ -134,6 +134,7 @@ export async function processSlackEvent(
     uploadFile,
     transcribe,
     downloadFile,
+    fastPath,
     eventLogger,
     logger = console,
   },
@@ -332,21 +333,45 @@ export async function processSlackEvent(
   let outcome = null;
   let replyError = null;
   try {
-    outcome = await answerMessage({
-      text: inputText,
-      userId: message.userId,
-      conversationKey: message.conversationKey,
-      sessionId: message.sessionId,
-      dialogflow,
-      ai,
-      backupAi,
-      memory,
-      // Email, calendar, Drive, Sheets, web, music, news, and list requests
-      // skip Dialogflow set answers so they reach the tools.
-      skipDialogflow: needsSmartAnswer(inputText),
-      logger,
-    });
-    fallbackReply = outcome.reply;
+    // Quick answers (time, weather, news, music, scores) win over the AI and
+    // Dialogflow because they are fastest.
+    let fastReply = '';
+    if (typeof fastPath === 'function') {
+      try {
+        const fastOutcome = await fastPath(inputText);
+        if (fastOutcome?.handled && fastOutcome.reply) {
+          fastReply = String(fastOutcome.reply);
+        }
+      } catch (error) {
+        logger.error('Slack fast path failed: %s', error?.message ?? error);
+      }
+    }
+    if (fastReply) {
+      outcome = {
+        reply: fastReply,
+        handled: false,
+        intentName: 'fast_path',
+        path: 'fast_path',
+      };
+      fallbackReply = fastReply;
+    } else {
+      outcome = await answerMessage({
+        text: inputText,
+        userId: message.userId,
+        conversationKey: message.conversationKey,
+        sessionId: message.sessionId,
+        dialogflow,
+        ai,
+        backupAi,
+        memory,
+        // Slack: the stronger AI model answers first. Dialogflow set answers
+        // are the fallback. Tool requests skip Dialogflow and go to the tools.
+        aiFirst: true,
+        skipDialogflow: needsSmartAnswer(inputText),
+        logger,
+      });
+      fallbackReply = outcome.reply;
+    }
   } catch (error) {
     replyError = error;
     logger.error('Message handling failed: %s', error?.message ?? error);
@@ -366,6 +391,7 @@ export async function processSlackEvent(
     meta: {
       channel: message.channel,
       threadTs: message.threadTs,
+      ...(outcome?.path ? { path: outcome.path } : {}),
       ...(voiceAnswer ? { voiceClip: true } : {}),
       ...(outcome?.handled ? { handled: true } : {}),
     },
