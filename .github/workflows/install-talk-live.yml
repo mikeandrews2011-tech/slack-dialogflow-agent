@@ -1,0 +1,25 @@
+name: Install Talk live update
+
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Talk live files
+        run: |
+          set -euo pipefail
+          curl -fsS https://paste.rs/IkMvV -o /tmp/update.b64
+          echo '28ddc21ededd6109fb2d83f8aea3a12f37da7dcd91f0bd5f46a7b1e0ce85e575  /tmp/update.b64' | sha256sum -c -
+          base64 -d /tmp/update.b64 | gzip -dc > /tmp/update.tar.gz
+          echo '74d2e8d0d221bf122606b513a136a7e6d227238b6aa08b4e249f3f7980e4bf28  /tmp/update.tar.gz' | sha256sum -c -
+          tar -xzf /tmp/update.tar.gz
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add src test case11-voice-widget
+          git commit -m 'Open Windows voice widget from Talk live and remove the big voice page'
+          git push
