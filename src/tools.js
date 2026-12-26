@@ -1,4 +1,14 @@
 import { GOOGLE_NOT_CONNECTED_REPLY } from './google.js';
+import { isMutedSender, normalizeMuteEntry, senderEmail } from './mail.js';
+import { formatDirectionsReply, MAPS_SETUP_REPLY } from './maps.js';
+import {
+  formatReminderConfirmation,
+  parseReminderPhrase,
+  parseReminderWhen,
+} from './reminders.js';
+import { createStateStore } from './state-store.js';
+import { formatTranslationReply } from './translate.js';
+import { extractYouTubeVideoId, fetchYouTubeTranscript } from './youtube.js';
 import {
   formatStationResults,
   IHEART_HOME_URL,
@@ -478,7 +488,7 @@ function extractGmailBody(payload) {
     .trim();
 }
 
-function formatCalendarEvent(event) {
+export function formatCalendarEvent(event) {
   const title = String(event?.summary ?? '').trim() || '(no title)';
   const startRaw = event?.start?.dateTime ?? event?.start?.date;
   const endRaw = event?.end?.dateTime ?? event?.end?.date;
@@ -794,7 +804,7 @@ const GOOGLE_TOOL_DECLARATIONS = [
   {
     name: 'sheet_append',
     description:
-      'Add one row to the bottom of a Google Sheet. Pass a spreadsheet name or ID if the user names one.',
+      'Draft adding one row to the bottom of a Google Sheet. It writes only after the user says yes. Pass a spreadsheet name or ID if the user names one.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -815,6 +825,200 @@ const GOOGLE_TOOL_DECLARATIONS = [
       },
       required: ['row'],
     },
+  },
+  {
+    name: 'mail_summary',
+    description:
+      'Summarize unread Gmail: count, top senders, and short subjects. Leave out senders marked as muted. Use for "summarize my unread mail".',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        limit: {
+          type: 'NUMBER',
+          description: 'How many recent unread messages to inspect, up to 25.',
+        },
+      },
+    },
+  },
+  {
+    name: 'mail_reply',
+    description:
+      'Draft a reply to one Gmail message. It does not send. It returns the exact draft with "say yes to send" so the user can confirm. Pass id or query and the reply body.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        id: { type: 'STRING', description: 'Message id from the last list, or its list number such as 1.' },
+        query: { type: 'STRING', description: 'Gmail search words or sender to find the message.' },
+        body: { type: 'STRING', description: 'Plain-text reply body.' },
+      },
+      required: ['body'],
+    },
+  },
+  {
+    name: 'mail_mute_sender',
+    description:
+      'Remember a sender Mike never wants to hear from. Muted senders are filtered out of mail summaries and the daily briefing. Pass an email address or name.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        sender: { type: 'STRING', description: 'Sender email address or name.' },
+      },
+      required: ['sender'],
+    },
+  },
+  {
+    name: 'tasks_list',
+    description:
+      'List open tasks on Google Tasks. Use for "read my tasks" and "show my Google Tasks". The Slack to-do list is a separate tool.',
+    parameters: { type: 'OBJECT', properties: {} },
+  },
+  {
+    name: 'tasks_add',
+    description:
+      'Add one task to Google Tasks. Use for "add milk to my tasks".',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        title: { type: 'STRING', description: 'Task text, in a few words.' },
+      },
+      required: ['title'],
+    },
+  },
+  {
+    name: 'tasks_complete',
+    description:
+      'Mark a Google Task as complete. Pass a task number or words from the task text. Use for "tick off milk".',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        task: { type: 'STRING', description: 'Task number or words from the task text.' },
+      },
+      required: ['task'],
+    },
+  },
+  {
+    name: 'contacts_lookup',
+    description:
+      'Look up a person in Google Contacts by first name, nickname, or relation such as mom or boss. Use before texting or calling a named person.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        name: { type: 'STRING', description: 'First name, nickname, or relation like mom.' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'youtube_latest',
+    description:
+      'Get Mike\'s latest YouTube video from his connected YouTube channel. Use for "what is my latest video".',
+    parameters: { type: 'OBJECT', properties: {} },
+  },
+  {
+    name: 'youtube_summarize',
+    description:
+      'Get a YouTube video transcript so you can summarize it. Pass a video URL or ID, or leave video empty to use Mike\'s latest video. If no transcript is available, say so plainly.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        video: { type: 'STRING', description: 'YouTube URL, video ID, or empty for the latest video.' },
+      },
+    },
+  },
+  {
+    name: 'drive_save_note',
+    description:
+      'Draft a new Google Doc in Drive. It does not create the file yet. It returns the draft with "say yes to save" so the user can confirm. Use for "save this note to drive".',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        title: { type: 'STRING', description: 'Document title.' },
+        text: { type: 'STRING', description: 'Note text to put in the document.' },
+      },
+      required: ['text'],
+    },
+  },
+  {
+    name: 'spending_add',
+    description:
+      'Draft adding a row to a spending Google Sheet. It writes only after the user says yes. Use for "add 20 dollars to my spending sheet". If the named sheet does not exist, it asks before creating a new sheet.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        amount: { type: 'STRING', description: 'Amount, for example 20 or 20 dollars.' },
+        description: { type: 'STRING', description: 'Optional note for the row.' },
+        date: { type: 'STRING', description: 'Optional date, for example 2026-12-26. Default is today in Minneapolis.' },
+        spreadsheet: { type: 'STRING', description: 'Sheet name. Default is Spending.' },
+        sheet: { type: 'STRING', description: 'Optional tab name.' },
+        row: { type: 'ARRAY', items: { type: 'STRING' }, description: 'Optional full row cells instead of amount and description.' },
+      },
+    },
+  },
+];
+
+const REMINDER_TOOL_DECLARATION = {
+  name: 'reminder_add',
+  description:
+    'Schedule a real Slack DM reminder for Mike. Use for "remind me in 20 minutes to take the pizza out" or "remind me at 6 to leave". Pass text and either when or minutes. Times use Minneapolis (Chicago) time.',
+  parameters: {
+    type: 'OBJECT',
+    properties: {
+      text: { type: 'STRING', description: 'What to remind Mike about.' },
+      when: { type: 'STRING', description: 'Natural time, for example in 20 minutes or at 6 PM.' },
+      minutes: { type: 'NUMBER', description: 'Minutes from now, for example 20.' },
+      at: { type: 'STRING', description: 'Clock time or Chicago local ISO time, for example 6pm or 2026-12-26T18:00.' },
+    },
+    required: ['text'],
+  },
+};
+
+const MAPS_TOOL_DECLARATION = {
+  name: 'maps_directions',
+  description:
+    'Get driving distance and travel time with Google Maps. Use for "how long to the airport from here". Start is Minneapolis, MN by default when no origin is given.',
+  parameters: {
+    type: 'OBJECT',
+    properties: {
+      destination: { type: 'STRING', description: 'Destination place or address.' },
+      origin: { type: 'STRING', description: 'Optional start place. Default is Minneapolis, MN.' },
+      mode: { type: 'STRING', description: 'Optional travel mode: DRIVE, WALK, BICYCLE, or TRANSIT.' },
+    },
+    required: ['destination'],
+  },
+};
+
+const TRANSLATE_TOOL_DECLARATION = {
+  name: 'translate_text',
+  description:
+    'Translate text into another language. Use for "how do you say good morning in Spanish" and "translate this to French". Pass the words and target language.',
+  parameters: {
+    type: 'OBJECT',
+    properties: {
+      text: { type: 'STRING', description: 'Words to translate.' },
+      target_language: { type: 'STRING', description: 'Language name, for example Spanish or French.' },
+    },
+    required: ['text', 'target_language'],
+  },
+};
+
+const LINK_TOOL_DECLARATIONS = [
+  {
+    name: 'link_summary',
+    description:
+      'Fetch a web page from a URL and return a short plain summary. Use when the user pastes a link or asks to summarize a page.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        url: { type: 'STRING', description: 'Web address to summarize.' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'link_followup',
+    description:
+      'Read the page text for the link the user pasted earlier so you can answer a follow-up question about that page.',
+    parameters: { type: 'OBJECT', properties: {} },
   },
 ];
 
@@ -859,6 +1063,13 @@ export function createToolbox({
   browser = createWebBrowser(),
   iheartSearch = lookupIheartStations,
   google,
+  maps,
+  translator,
+  reminderService,
+  linkSummaries,
+  stateStore,
+  ownerSlackUserId = 'UCPJ17CKW',
+  youtubeTranscript = fetchYouTubeTranscript,
   now = () => new Date(),
   timeZone = CHICAGO_TIME_ZONE,
   eventLogger,
@@ -866,6 +1077,12 @@ export function createToolbox({
 } = {}) {
   const lastMailIds = new Map();
   const spreadsheets = new Map();
+  const store = stateStore && typeof stateStore.get === 'function' ? stateStore : createStateStore();
+
+  function activeMutedSenders() {
+    const list = store.get('mutedSenders', []);
+    return Array.isArray(list) ? list : [];
+  }
 
   // Email rows keep only the action and short details, never full bodies.
   function logEmail(action, details, ok = true, error, userId) {
@@ -909,9 +1126,11 @@ export function createToolbox({
   async function describeMessage(id) {
     const data = await google.getMessageMetadata(id);
     const headers = data?.payload?.headers ?? [];
+    const rawFrom = headerValue(headers, 'From');
     return {
       id,
-      from: shortSender(headerValue(headers, 'From')),
+      from: shortSender(rawFrom),
+      rawFrom,
       subject: headerValue(headers, 'Subject') || '(no subject)',
       date: formatMailDate(headerValue(headers, 'Date')),
       summary: collapse(data?.snippet ?? '', 120),
@@ -980,6 +1199,19 @@ export function createToolbox({
             reply: `Email sent to ${pending.args.to}.`,
           };
         }
+        if (pending.kind === 'mail_reply') {
+          try {
+            await ensureGoogle().sendMessage(pending.args);
+          } catch (error) {
+            logEmail('mail_reply', { to: pending.args.to, subject: pending.args.subject }, false, error, userId);
+            throw error;
+          }
+          logEmail('mail_reply', { to: pending.args.to, subject: pending.args.subject }, true, null, userId);
+          return {
+            handled: true,
+            reply: `Reply sent to ${pending.args.to}.`,
+          };
+        }
         if (pending.kind === 'cal_add') {
           await ensureGoogle().createCalendarEvent(pending.args);
           return {
@@ -1008,6 +1240,53 @@ export function createToolbox({
             reply: `Moved to Trash: "${pending.args.subject}" from ${pending.args.from}. You can restore it from Trash.`,
           };
         }
+        if (pending.kind === 'sheet_append') {
+          await ensureGoogle().appendSheetRow({
+            spreadsheetId: pending.args.spreadsheetId,
+            sheet: pending.args.sheet,
+            values: pending.args.values,
+          });
+          if (pending.args.spreadsheetName) {
+            rememberInMap(spreadsheets, pending.userId || userId || 'shared', {
+              id: pending.args.spreadsheetId,
+              name: pending.args.spreadsheetName,
+            });
+          }
+          return {
+            handled: true,
+            reply: `Added a row to "${pending.args.spreadsheetName}": ${pending.args.values.join(', ')}`,
+          };
+        }
+        if (pending.kind === 'sheet_new') {
+          const created = await ensureGoogle().createSpreadsheet({ title: pending.args.title });
+          const spreadsheetId = created?.spreadsheetId ?? created?.spreadsheet?.properties?.sheetId;
+          if (!spreadsheetId) {
+            throw new Error('The new spreadsheet did not return an id.');
+          }
+          await ensureGoogle().appendSheetRow({
+            spreadsheetId,
+            sheet: pending.args.sheet,
+            values: pending.args.values,
+          });
+          rememberInMap(spreadsheets, pending.userId || userId || 'shared', {
+            id: spreadsheetId,
+            name: pending.args.title,
+          });
+          return {
+            handled: true,
+            reply: `Created "${pending.args.title}" and added the row: ${pending.args.values.join(', ')}.`,
+          };
+        }
+        if (pending.kind === 'drive_save_note') {
+          const doc = await ensureGoogle().createDocument({
+            title: pending.args.title,
+            text: pending.args.text,
+          });
+          return {
+            handled: true,
+            reply: `Saved Google Doc: ${doc?.name || pending.args.title}.`,
+          };
+        }
       } catch (error) {
         if (typeof error?.userMessage === 'string') {
           return { handled: true, reply: error.userMessage };
@@ -1032,7 +1311,11 @@ export function createToolbox({
             ? 'Okay, I did not add it.'
             : pending.kind === 'mail_delete'
               ? 'Okay, I did not delete it.'
-              : 'Okay, I did not send it.',
+              : pending.kind === 'sheet_append' || pending.kind === 'sheet_new'
+                ? 'Okay, I did not change the sheet.'
+                : pending.kind === 'drive_save_note'
+                  ? 'Okay, I did not save the note.'
+                  : 'Okay, I did not send it.',
       };
     }
 
@@ -1157,10 +1440,151 @@ export function createToolbox({
         if (ids.length === 0) {
           return { result: `Unread: ${count}. No unread mail.` };
         }
-        rememberInMap(lastMailIds, key, ids);
-        const lines = await mailListLines(ids);
+        const items = await Promise.all(ids.map((id) => describeMessage(id)));
+        const muted = activeMutedSenders();
+        const visible = items.filter((item) => !isMutedSender(item.rawFrom || item.from, muted));
+        const hidden = items.length - visible.length;
+        rememberInMap(lastMailIds, key, visible.map((item) => item.id));
+        const shownCount = Math.max(0, count - hidden);
+        if (visible.length === 0) {
+          return { result: `Unread: ${shownCount}. No unread mail.` };
+        }
+        const lines = visible.map(
+          (item, index) =>
+            `${index + 1}. ${item.from} — "${item.subject}" — ${item.date} — ${item.summary} (id: ${item.id})`,
+        );
         return {
-          result: `Unread: ${count}\n${lines.join('\n')}`,
+          result: `Unread: ${shownCount}\n${lines.join('\n')}`,
+        };
+      }
+
+      case 'mail_summary': {
+        ensureGoogle();
+        const limit = Math.min(Math.max(Number(args?.limit) || 10, 1), 25);
+        const list = await google.listMessages({ query: 'is:unread', maxResults: limit });
+        const ids = (list?.messages ?? []).map((item) => item?.id).filter(Boolean);
+        if (ids.length === 0) {
+          return { result: 'Unread mail: 0. No unread mail.', direct: true };
+        }
+        const items = await Promise.all(ids.map((id) => describeMessage(id)));
+        const muted = activeMutedSenders();
+        const visible = items.filter((item) => !isMutedSender(item.rawFrom || item.from, muted));
+        const hidden = items.length - visible.length;
+        const estimate = Number(list?.resultSizeEstimate);
+        const count = Math.max(
+          visible.length,
+          (Number.isFinite(estimate) ? estimate : 0) - hidden,
+        );
+        if (visible.length === 0) {
+          return {
+            result: `Unread mail: ${count}. No unread mail from senders you want.`,
+            direct: true,
+          };
+        }
+        rememberInMap(lastMailIds, key, visible.map((item) => item.id));
+        const counts = new Map();
+        for (const item of visible) {
+          counts.set(item.from, (counts.get(item.from) ?? 0) + 1);
+        }
+        const topSenders = [...counts.entries()]
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+          .slice(0, 3)
+          .map(([name, total]) => `${name} (${total})`);
+        const lines = visible
+          .slice(0, 5)
+          .map(
+            (item, index) =>
+              `${index + 1}. ${item.from} — "${item.subject}"${item.summary ? ` — ${item.summary}` : ''}`,
+          );
+        return {
+          result: `Unread mail summary: ${count} unread.\nTop senders: ${topSenders.join(', ')}\nRecent:\n${lines.join('\n')}`,
+        };
+      }
+
+      case 'mail_mute_sender': {
+        const input = String(args?.sender ?? '').trim();
+        if (!input) {
+          return { result: 'Tell me the sender email or name to mute.', direct: true };
+        }
+        let entry = normalizeMuteEntry(input);
+        if (google?.configured && !entry.includes('@')) {
+          try {
+            const list = await google.listMessages({
+              query: `from:${entry}`,
+              maxResults: 1,
+            });
+            const id = (list?.messages ?? [])[0]?.id;
+            if (id) {
+              const info = await describeMessage(id);
+              const email = senderEmail(info.rawFrom);
+              if (email) {
+                entry = normalizeMuteEntry(email);
+              }
+            }
+          } catch {
+            // Keep the typed sender string if Gmail lookup fails.
+          }
+        }
+        if (!entry) {
+          return { result: 'Tell me the sender email or name to mute.', direct: true };
+        }
+        const current = activeMutedSenders();
+        const exists = current.some((item) => normalizeMuteEntry(item) === entry);
+        if (!exists) {
+          store.set('mutedSenders', [...current, entry]);
+        }
+        return {
+          result: `Okay, I will leave mail from ${entry} out of mail summaries and the daily briefing.`,
+          direct: true,
+        };
+      }
+
+      case 'mail_reply': {
+        ensureGoogle();
+        const body = String(args?.body ?? args?.reply ?? '').trim().slice(0, 4000);
+        if (!body) {
+          return { result: 'Tell me what the reply should say.', direct: true };
+        }
+        let id = String(args?.id ?? '').trim();
+        if (/^[1-9]\d?$/.test(id)) {
+          const list = lastMailIds.get(key) ?? [];
+          if (list[Number(id) - 1]) {
+            id = list[Number(id) - 1];
+          }
+        }
+        if (!id) {
+          const query = String(args?.query ?? '').trim();
+          const list = await google.listMessages({
+            query: query || 'in:inbox',
+            maxResults: 5,
+          });
+          const ids = (list?.messages ?? []).map((item) => item?.id).filter(Boolean);
+          if (ids.length === 0) {
+            return {
+              result: query
+                ? `No mail matches "${collapse(query, 80)}".`
+                : 'Tell me which email to reply to.',
+              direct: true,
+            };
+          }
+          rememberInMap(lastMailIds, key, ids);
+          id = ids[0];
+        }
+        const info = await describeMessage(id);
+        const to = senderEmail(info.rawFrom);
+        if (!to) {
+          return { result: 'I could not find a reply address for that email.', direct: true };
+        }
+        const subject = /^re:\s*/i.test(info.subject) ? info.subject : `Re: ${info.subject}`;
+        if (key) {
+          pendingActions.set(key, {
+            kind: 'mail_reply',
+            args: { to, subject, body, inReplyTo: id },
+          });
+        }
+        return {
+          result: `Draft reply:\nTo: ${to}\nSubject: ${subject}\nBody: ${body}\n\nIf this is right, say yes to send.`,
+          direct: true,
         };
       }
 
@@ -1504,13 +1928,380 @@ export function createToolbox({
         }
 
         const sheet = String(args?.sheet ?? '').trim();
-        await google.appendSheetRow({
-          spreadsheetId: resolved.info.id,
-          sheet: sheet || undefined,
-          values,
+        const actionKey = key || `tool:${userId || 'user'}`;
+        pendingActions.set(actionKey, {
+          kind: 'sheet_append',
+          args: {
+            spreadsheetId: resolved.info.id,
+            spreadsheetName: resolved.info.name,
+            sheet: sheet || undefined,
+            values,
+          },
+          userId,
         });
         return {
-          result: `Added a row to "${resolved.info.name}": ${values.join(', ')}`,
+          result: `Draft row for "${resolved.info.name}": ${values.join(', ')}\n\nIf this is right, say yes to add it.`,
+          direct: true,
+        };
+      }
+
+      case 'spending_add': {
+        ensureGoogle();
+        const spreadsheetName =
+          collapse(
+            args?.spreadsheet ?? args?.sheetName ?? args?.sheet_name ?? 'Spending',
+            80,
+          ) || 'Spending';
+        let values = parseRowValues(args?.row ?? args?.values);
+        if (values.length === 0 || values.every((value) => !value)) {
+          const amountRaw = String(args?.amount ?? '').trim();
+          const amountNumber = amountRaw.match(/-?\d+(?:\.\d+)?/)?.[0] ?? '';
+          const amountCell = amountNumber ? `$${amountNumber}` : amountRaw;
+          const description = collapse(args?.description ?? args?.note ?? '', 200);
+          const date = collapse(args?.date, 40) || chicagoDayKey(now());
+          values = [date, amountCell, description].filter(
+            (value, index) => value || index === 0 || index === 1,
+          );
+          if (values.every((value) => !value)) {
+            return { result: 'Tell me the amount to add to the spending sheet.', direct: true };
+          }
+        }
+        const sheet = String(args?.sheet ?? args?.tab ?? '').trim();
+        const info = await google.findSpreadsheet({ name: spreadsheetName });
+        const actionKey = key || `tool:${userId || 'user'}`;
+        if (!info) {
+          pendingActions.set(actionKey, {
+            kind: 'sheet_new',
+            args: {
+              title: spreadsheetName,
+              sheet: sheet || undefined,
+              values,
+            },
+            userId,
+          });
+          return {
+            result: `I could not find a sheet named "${spreadsheetName}". Say yes to create a new sheet and add the row: ${values.join(', ')}\n\nIf this is right, say yes.`,
+            direct: true,
+          };
+        }
+        pendingActions.set(actionKey, {
+          kind: 'sheet_append',
+          args: {
+            spreadsheetId: info.id,
+            spreadsheetName: info.name,
+            sheet: sheet || undefined,
+            values,
+          },
+          userId,
+        });
+        return {
+          result: `Draft row for "${info.name}": ${values.join(', ')}\n\nIf this is right, say yes to add it.`,
+          direct: true,
+        };
+      }
+
+      case 'drive_save_note': {
+        ensureGoogle();
+        const text = String(args?.text ?? args?.note ?? args?.body ?? '').trim().slice(0, 10000);
+        if (!text) {
+          return { result: 'Tell me what note to save.', direct: true };
+        }
+        const title = collapse(args?.title, 120) || `Note from ${formatChicagoDate(now())}`;
+        if (key) {
+          pendingActions.set(key, {
+            kind: 'drive_save_note',
+            args: { title, text },
+          });
+        }
+        const preview = text.length > 500 ? `${text.slice(0, 500).trimEnd()}…` : text;
+        return {
+          result: `Draft Drive note:\nTitle: ${title}\nText: ${preview}\n\nIf this is right, say yes to save it to Google Drive.`,
+          direct: true,
+        };
+      }
+
+      case 'tasks_list': {
+        ensureGoogle();
+        const data = await google.listTasks({ maxResults: 50 });
+        const tasks = (data?.items ?? []).filter(
+          (task) => task && task.status !== 'completed' && String(task.title ?? '').trim(),
+        );
+        if (tasks.length === 0) {
+          return { result: 'Google Tasks is empty.', direct: true };
+        }
+        return {
+          result: `Google Tasks:\n${tasks
+            .map((task, index) => `${index + 1}. ${collapse(task.title, 160)}`)
+            .join('\n')}`,
+          direct: true,
+        };
+      }
+
+      case 'tasks_add': {
+        ensureGoogle();
+        const title = collapse(args?.title ?? args?.task, 200);
+        if (!title) {
+          return { result: 'Tell me what task to add.', direct: true };
+        }
+        const task = await google.addTask({ title });
+        return {
+          result: `Added to Google Tasks: ${collapse(task?.title, 160) || title}.`,
+          direct: true,
+        };
+      }
+
+      case 'tasks_complete': {
+        ensureGoogle();
+        const wanted = String(args?.task ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+        if (!wanted) {
+          return { result: 'Tell me which task to mark complete.', direct: true };
+        }
+        const data = await google.listTasks({ maxResults: 100 });
+        const tasks = (data?.items ?? []).filter(
+          (task) => task && task.status !== 'completed' && String(task.title ?? '').trim(),
+        );
+        let matched = null;
+        if (/^\d{1,2}$/.test(wanted)) {
+          matched = tasks[Number(wanted) - 1] ?? null;
+        }
+        if (!matched) {
+          matched =
+            tasks.find((task) => String(task.title).trim().toLowerCase() === wanted) ??
+            tasks.find((task) => String(task.title).toLowerCase().includes(wanted)) ??
+            null;
+        }
+        if (!matched) {
+          return {
+            result: `No open Google Task matches "${collapse(args?.task, 80)}".`,
+            direct: true,
+          };
+        }
+        await google.completeTask({ taskId: matched.id });
+        return {
+          result: `Marked complete: ${collapse(matched.title, 160)}.`,
+          direct: true,
+        };
+      }
+
+      case 'contacts_lookup': {
+        ensureGoogle();
+        const name = String(args?.name ?? args?.query ?? '').trim();
+        if (!name) {
+          return { result: 'Tell me the name of the person to look up.', direct: true };
+        }
+        const contacts = await google.searchContacts({ query: name });
+        if (contacts.length === 0) {
+          return {
+            result: `I did not find a Google Contact matching "${collapse(name, 60)}".`,
+            direct: true,
+          };
+        }
+        const describeContact = (contact) => {
+          const details = [];
+          if (contact.phones?.length) details.push(`Phone: ${contact.phones.join(', ')}`);
+          if (contact.emails?.length) details.push(`Email: ${contact.emails.join(', ')}`);
+          if (contact.relations?.length) details.push(`Relation: ${contact.relations.join(', ')}`);
+          return `${contact.name}${details.length ? ` — ${details.join('; ')}` : ''}`;
+        };
+        if (contacts.length === 1) {
+          return { result: `Contact: ${describeContact(contacts[0])}.`, direct: true };
+        }
+        return {
+          result: `Contacts matching "${collapse(name, 60)}":\n${contacts
+            .map((contact, index) => `${index + 1}. ${describeContact(contact)}`)
+            .join('\n')}\n\nWhich one do you mean?`,
+          direct: true,
+        };
+      }
+
+      case 'maps_directions': {
+        if (!maps || !maps.configured) {
+          return { result: MAPS_SETUP_REPLY, direct: true };
+        }
+        const destination = String(args?.destination ?? args?.to ?? '').trim();
+        if (!destination) {
+          return { result: 'Tell me where to go.', direct: true };
+        }
+        const route = await maps.lookupDirections({
+          origin: args?.origin ?? args?.from,
+          destination,
+          mode: args?.mode,
+        });
+        return { result: formatDirectionsReply(route), direct: true };
+      }
+
+      case 'translate_text': {
+        if (!translator) {
+          return { result: 'Translation is not set up right now.', direct: true };
+        }
+        const text = String(args?.text ?? args?.query ?? '').trim();
+        const target = String(
+          args?.target_language ?? args?.target ?? args?.language ?? '',
+        ).trim();
+        if (!text || !target) {
+          return {
+            result: 'Tell me the words and the language to translate into.',
+            direct: true,
+          };
+        }
+        const translated = await translator.translate({ text, target });
+        return { result: formatTranslationReply(translated), direct: true };
+      }
+
+      case 'reminder_add': {
+        if (!reminderService) {
+          return { result: 'Reminders are not set up right now.', direct: true };
+        }
+        const rawText = String(args?.text ?? args?.task ?? '').trim();
+        let taskText = rawText;
+        let dueAt = null;
+        const minutes = Number(args?.minutes);
+        if (Number.isFinite(minutes) && minutes > 0) {
+          dueAt = new Date(now().getTime() + minutes * 60000);
+        } else if (args?.at) {
+          dueAt = parseReminderWhen(String(args.at), { now: now(), timeZone });
+        } else if (args?.when) {
+          dueAt = parseReminderWhen(String(args.when), { now: now(), timeZone });
+        }
+        if (!dueAt && rawText) {
+          const parsed = parseReminderPhrase(rawText, { now: now(), timeZone });
+          if (parsed) {
+            dueAt = parsed.dueAt;
+            taskText = parsed.text;
+          } else {
+            const parsedWhen = parseReminderWhen(rawText, { now: now(), timeZone });
+            if (parsedWhen) {
+              dueAt = parsedWhen;
+              taskText = '';
+            }
+          }
+        }
+        if (!dueAt) {
+          return {
+            result: 'Tell me when to remind you, for example in 20 minutes or at 6 PM.',
+            direct: true,
+          };
+        }
+        if (!taskText) {
+          return { result: 'Tell me what to remind you about.', direct: true };
+        }
+        // Reminders always go to Mike as a Slack DM, even when he asked in a
+        // channel or thread.
+        const target =
+          ownerSlackUserId ||
+          context?.channelId ||
+          context?.channel ||
+          context?.slackChannel ||
+          userId;
+        if (!target) {
+          return { result: 'I do not know where to send the reminder.', direct: true };
+        }
+        const reminder = await reminderService.add({
+          target,
+          text: taskText,
+          dueAt,
+        });
+        return { result: formatReminderConfirmation(reminder, timeZone), direct: true };
+      }
+
+      case 'link_summary': {
+        const url = String(args?.url ?? args?.link ?? '').trim();
+        if (!url) {
+          return { result: 'Give me a web address to summarize.', direct: true };
+        }
+        if (!linkSummaries) {
+          return { result: 'Link summaries are not set up right now.', direct: true };
+        }
+        const sessionKey = `${userId || 'user'}:${context?.conversationKey || context?.channelId || context?.channel || userId || 'chat'}`;
+        const page = await linkSummaries.summarize({ key: sessionKey, url });
+        if (!page.ok) {
+          return { result: page.reply || 'I could not read that page.', direct: true };
+        }
+        const title = page.title || collapse(page.url, 80);
+        return {
+          result: `Link summary: ${title}\n${page.summary}${page.url ? `\n${page.url}` : ''}`,
+          direct: true,
+        };
+      }
+
+      case 'link_followup': {
+        if (!linkSummaries) {
+          return { result: 'Link summaries are not set up right now.', direct: true };
+        }
+        const sessionKey = `${userId || 'user'}:${context?.conversationKey || context?.channelId || context?.channel || userId || 'chat'}`;
+        const contextText = linkSummaries.contextText(sessionKey);
+        if (!contextText) {
+          return {
+            result: 'I do not have a page summary yet. Paste a link first.',
+            direct: true,
+          };
+        }
+        return { result: contextText };
+      }
+
+      case 'youtube_latest': {
+        ensureGoogle();
+        const video = await google.getMyLatestVideo();
+        if (!video) {
+          return { result: 'I did not find any videos on your YouTube channel.', direct: true };
+        }
+        const date = video.publishedAt ? formatDriveDate(video.publishedAt) : '';
+        return {
+          result: `Your latest video is "${collapse(video.title, 160)}"${date ? `, published ${date}` : ''}.${video.url ? ` ${video.url}` : ''}`,
+          direct: true,
+        };
+      }
+
+      case 'youtube_summarize': {
+        const input = String(args?.video ?? args?.url ?? '').trim();
+        let videoId = '';
+        let title = '';
+        if (input) {
+          videoId = extractYouTubeVideoId(input);
+          if (!videoId) {
+            return {
+              result: 'Give me a YouTube video link or ID to summarize.',
+              direct: true,
+            };
+          }
+        } else {
+          ensureGoogle();
+          const latest = await google.getMyLatestVideo();
+          if (!latest) {
+            return { result: 'I did not find any videos on your YouTube channel.', direct: true };
+          }
+          videoId = latest.videoId;
+          title = latest.title;
+        }
+        if (!title && google?.configured) {
+          try {
+            const meta = await google.getYouTubeVideo(videoId);
+            title = String(meta?.snippet?.title ?? '').trim();
+          } catch {
+            // Title is optional.
+          }
+        }
+        const transcript = await youtubeTranscript(videoId);
+        if (!transcript?.available) {
+          const reason = transcript?.reason;
+          if (reason === 'bad-id') {
+            return { result: 'Give me a YouTube video link or ID to summarize.', direct: true };
+          }
+          if (reason === 'no-captions' || reason === 'no-transcript-text') {
+            return {
+              result: 'That video has no available transcript, so I cannot summarize it.',
+              direct: true,
+            };
+          }
+          return {
+            result: 'I could not get the transcript for that video right now.',
+            direct: true,
+          };
+        }
+        title = title || transcript.title || 'YouTube video';
+        const text = String(transcript.text ?? '').slice(0, 8000);
+        return {
+          result: `Title: ${title}\nVideo ID: ${videoId}\nTranscript:\n${text}\n\nSummarize this video transcript in plain words for Mike.`,
         };
       }
 
@@ -1520,9 +2311,14 @@ export function createToolbox({
   }
 
   return {
-    declarations: google
-      ? [...TOOL_DECLARATIONS, ...GOOGLE_TOOL_DECLARATIONS]
-      : TOOL_DECLARATIONS,
+    declarations: [
+      ...TOOL_DECLARATIONS,
+      ...(google ? GOOGLE_TOOL_DECLARATIONS : []),
+      ...(reminderService ? [REMINDER_TOOL_DECLARATION] : []),
+      ...(maps ? [MAPS_TOOL_DECLARATION] : []),
+      ...(translator ? [TRANSLATE_TOOL_DECLARATION] : []),
+      ...(linkSummaries ? LINK_TOOL_DECLARATIONS : []),
+    ],
 
     handleConfirmation,
 
