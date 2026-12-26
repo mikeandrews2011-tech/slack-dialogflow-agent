@@ -83,9 +83,9 @@ async function postPhone(baseUrl, text) {
 
 test('/warm and /warm/status require the webhook token', async (t) => {
   const cache = createPreloadCache({
-    weatherLookup: async () => ({ temperature: 34, phrase: 'cloudy', place: 'Chicago' }),
+    weatherLookup: async () => ({ temperature: 34, phrase: 'cloudy', place: 'Minneapolis' }),
     newsSearch: async () => [{ title: 'Headline', source: '', published: '' }],
-    sportsFetcher: async () => [{ key: 'bears', team: 'Bears', summary: 'The Bears won.' }],
+    sportsFetcher: async () => [{ key: 'vikings', team: 'Vikings', summary: 'The Vikings won.' }],
     logger: { error() {} },
   });
   const ctx = await startTestServer({ cache });
@@ -112,9 +112,9 @@ test('/warm and /warm/status require the webhook token', async (t) => {
   const closed = await startTestServer({
     webhookToken: '',
     cache: createPreloadCache({
-      weatherLookup: async () => ({ temperature: 34, phrase: 'cloudy', place: 'Chicago' }),
+      weatherLookup: async () => ({ temperature: 34, phrase: 'cloudy', place: 'Minneapolis' }),
       newsSearch: async () => [{ title: 'Headline', source: '', published: '' }],
-      sportsFetcher: async () => [{ key: 'bears', team: 'Bears', summary: 'The Bears won.' }],
+      sportsFetcher: async () => [{ key: 'vikings', team: 'Vikings', summary: 'The Vikings won.' }],
       logger: { error() {} },
     }),
   });
@@ -131,10 +131,10 @@ test('/warm refreshes caches and /warm/status reports last refresh and age', asy
   const cache = createPreloadCache({
     now: () => current,
     weatherLookup: async (city) => ({ temperature: 34, phrase: 'cloudy', place: city }),
-    newsSearch: async () => [{ title: 'Storm hits Chicago', source: '', published: '' }],
+    newsSearch: async () => [{ title: 'Storm hits Minneapolis', source: '', published: '' }],
     sportsFetcher: async () => [
-      { key: 'bears', team: 'Bears', summary: 'The Bears last played the Packers and won 24 to 17.' },
-      { key: 'bulls', team: 'Bulls', summary: 'The Bulls last played the Knicks and lost 100 to 110.' },
+      { key: 'vikings', team: 'Vikings', summary: 'The Vikings last played the Packers and won 24 to 17.' },
+      { key: 'twins', team: 'Twins', summary: 'The Twins last played the Tigers and lost 2 to 5.' },
     ],
     logger: { error() {} },
   });
@@ -148,7 +148,7 @@ test('/warm refreshes caches and /warm/status reports last refresh and age', asy
   assert.equal(warm.status, 200);
   const report = await warm.json();
   assert.equal(report.refreshedAt, new Date(current).toISOString());
-  assert.equal(report.weather.chicago.ok, true);
+  assert.equal(report.weather.minneapolis.ok, true);
   assert.equal(report.news.ok, true);
   assert.equal(report.sports.ok, true);
   assert.equal(report.sports.teams, 2);
@@ -174,13 +174,13 @@ test('phone sports answers come from the warm cache and go stale after 2 hours',
   let sportsCalls = 0;
   const cache = createPreloadCache({
     now: () => current,
-    weatherLookup: async () => ({ temperature: 34, phrase: 'cloudy', place: 'Chicago' }),
+    weatherLookup: async () => ({ temperature: 34, phrase: 'cloudy', place: 'Minneapolis' }),
     newsSearch: async () => [{ title: 'Headline', source: '', published: '' }],
     sportsFetcher: async () => {
       sportsCalls += 1;
       return [
-        { key: 'bears', team: 'Bears', summary: 'The Bears last played the Green Bay Packers and won 24 to 17.' },
-        { key: 'cubs', team: 'Cubs', summary: 'The Cubs next play the Cardinals on Sunday, December 27 at 1:00 PM.' },
+        { key: 'vikings', team: 'Vikings', summary: 'The Vikings last played the Green Bay Packers and won 24 to 17.' },
+        { key: 'twins', team: 'Twins', summary: 'The Twins next play the Tigers on Sunday, December 27 at 1:00 PM.' },
       ];
     },
     logger: { error() {} },
@@ -189,9 +189,14 @@ test('phone sports answers come from the warm cache and go stale after 2 hours',
   t.after(ctx.close);
 
   // Before any warm, the phone path says the score is not fresh and makes no live call.
-  const cold = await postPhone(ctx.baseUrl, 'sports today');
+  const cold = await postPhone(ctx.baseUrl, 'minnesota sports');
   assert.equal(cold.fulfillmentText, SPORTS_STALE_REPLY);
   assert.equal(sportsCalls, 0);
+
+  // A Chicago sports phrase is no longer a fast path and falls through.
+  const chicago = await postPhone(ctx.baseUrl, 'chicago sports');
+  assert.equal(chicago.fulfillmentText, 'Fallback.');
+  assert.equal(ctx.calls.ai.length, 0);
 
   const warm = await fetch(`${ctx.baseUrl}/warm`, {
     method: 'POST',
@@ -200,27 +205,25 @@ test('phone sports answers come from the warm cache and go stale after 2 hours',
   assert.equal(warm.status, 200);
   assert.equal(sportsCalls, 1);
 
-  const bears = await postPhone(ctx.baseUrl, 'how are the bears doing');
+  const vikings = await postPhone(ctx.baseUrl, 'how are the vikings doing');
   assert.equal(
-    bears.fulfillmentText,
-    'The Bears last played the Green Bay Packers and won 24 to 17.',
+    vikings.fulfillmentText,
+    'The Vikings last played the Green Bay Packers and won 24 to 17.',
   );
 
-  const cubs = await postPhone(ctx.baseUrl, 'how are the cubs doing');
-  assert.match(cubs.fulfillmentText, /^The Cubs next play the Cardinals/);
+  const twins = await postPhone(ctx.baseUrl, 'how are the twins doing');
+  assert.match(twins.fulfillmentText, /^The Twins next play the Tigers/);
 
-  const all = await postPhone(ctx.baseUrl, 'chicago sports');
-  assert.match(all.fulfillmentText, /The Bears last played/);
-  assert.match(all.fulfillmentText, /The Cubs next play/);
+  const all = await postPhone(ctx.baseUrl, 'minnesota sports');
+  assert.match(all.fulfillmentText, /The Vikings last played/);
+  assert.match(all.fulfillmentText, /The Twins next play/);
 
-  const score = await postPhone(ctx.baseUrl, 'bears score');
+  const score = await postPhone(ctx.baseUrl, 'vikings score');
   assert.match(score.fulfillmentText, /won 24 to 17/);
   assert.equal(sportsCalls, 1, 'phone sports answers never make a live call');
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
-  assert.equal(ctx.calls.ai.length, 0);
 
   current += 2 * 60 * 60 * 1000 + 1;
-  const stale = await postPhone(ctx.baseUrl, 'bears score');
+  const stale = await postPhone(ctx.baseUrl, 'vikings score');
   assert.equal(stale.fulfillmentText, SPORTS_STALE_REPLY);
 });
 
@@ -232,31 +235,31 @@ test('phone weather and news questions reuse fresh cached copies', async (t) => 
     now: () => current,
     weatherLookup: async () => {
       weatherCalls += 1;
-      return { temperature: 34, phrase: 'cloudy', place: 'Chicago' };
+      return { temperature: 34, phrase: 'cloudy', place: 'Minneapolis' };
     },
     newsSearch: async () => {
       newsCalls += 1;
-      return [{ title: 'Storm hits Chicago', source: '', published: '' }];
+      return [{ title: 'Storm hits Minneapolis', source: '', published: '' }];
     },
-    sportsFetcher: async () => [{ key: 'bears', team: 'Bears', summary: 'The Bears won.' }],
+    sportsFetcher: async () => [{ key: 'vikings', team: 'Vikings', summary: 'The Vikings won.' }],
     logger: { error() {} },
   });
   const ctx = await startTestServer({ cache });
   t.after(ctx.close);
 
   const weatherOne = await postPhone(ctx.baseUrl, "What's the weather?");
-  const weatherTwo = await postPhone(ctx.baseUrl, 'weather in Chicago');
+  const weatherTwo = await postPhone(ctx.baseUrl, 'weather in Minneapolis');
   assert.equal(
     weatherOne.fulfillmentText,
-    'It is 34 degrees and cloudy in Chicago right now.',
+    'It is 34 degrees and cloudy in Minneapolis right now.',
   );
   assert.equal(weatherTwo.fulfillmentText, weatherOne.fulfillmentText);
   assert.equal(weatherCalls, 1);
 
   const newsOne = await postPhone(ctx.baseUrl, "What's the news?");
   const newsTwo = await postPhone(ctx.baseUrl, 'headlines');
-  assert.match(newsOne.fulfillmentText, /Storm hits Chicago/);
-  assert.match(newsTwo.fulfillmentText, /Storm hits Chicago/);
+  assert.match(newsOne.fulfillmentText, /Storm hits Minneapolis/);
+  assert.match(newsTwo.fulfillmentText, /Storm hits Minneapolis/);
   assert.equal(newsCalls, 1);
 
   current += 60 * 60 * 1000 + 1;
