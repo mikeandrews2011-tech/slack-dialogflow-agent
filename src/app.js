@@ -27,6 +27,11 @@ import { lookupIheartStations } from './radio.js';
 import { searchNewsItems } from './search.js';
 import { createPreloadCache } from './cache.js';
 import { verifySlackSignature } from './slack.js';
+import {
+  buildTalkLiveUrl,
+  DEFAULT_OWNER_SLACK_USER_ID,
+  DEFAULT_PUBLIC_BASE_URL,
+} from './talk-live.js';
 import { MAX_AUDIO_BYTES } from './transcribe.js';
 import { lookupPhoneWeather } from './weather.js';
 import {
@@ -34,6 +39,7 @@ import {
   extractVoiceAudio,
   MAX_VOICE_SESSION_CHARS,
   MAX_VOICE_TEXT_CHARS,
+  renderVoiceLauncher,
   renderVoicePage,
   sanitizeVoiceReply,
   VOICE_FALLBACK_REPLY,
@@ -122,6 +128,7 @@ export function createApp({
   dialogflowWebhookToken,
   voiceToken,
   voiceOptions = {},
+  talkLive = null,
   webhookMemory,
   webhookOptions = {},
   googleAuth = {},
@@ -234,6 +241,28 @@ export function createApp({
     (typeof voiceToken === 'string' && voiceToken.trim()) ||
     (typeof voiceOptions.token === 'string' && voiceOptions.token.trim()) ||
     createVoiceToken();
+  // The live service turns this on with the stable voice key. Tests and other
+  // app builds keep the old plain replies unless they opt in.
+  const talkLiveEnabled =
+    talkLive === true || (Boolean(talkLive) && typeof talkLive === 'object');
+  const talkLiveBaseUrl =
+    (typeof talkLive === 'object' &&
+      talkLive &&
+      typeof talkLive.baseUrl === 'string' &&
+      talkLive.baseUrl.trim()) ||
+    DEFAULT_PUBLIC_BASE_URL;
+  const talkLiveUserId =
+    (typeof talkLive === 'object' &&
+      talkLive &&
+      typeof talkLive.ownerSlackUserId === 'string' &&
+      talkLive.ownerSlackUserId.trim()) ||
+    DEFAULT_OWNER_SLACK_USER_ID;
+  const talkLiveUrl = talkLiveEnabled
+    ? buildTalkLiveUrl({
+        baseUrl: talkLiveBaseUrl,
+        token: resolvedVoiceToken,
+      })
+    : undefined;
   const voiceMemory =
     voiceOptions.memory ??
     createConversationMemory({
@@ -285,9 +314,17 @@ export function createApp({
   }
 
   // Public voice chat page for the browser. The page gets the API token from
-  // the embedded meta tag or from GET /voice/config.
+  // the URL key, the embedded meta tag, or from GET /voice/config.
   app.get('/voice', (req, res) => {
+    res.set('Cache-Control', 'no-store');
     res.status(200).type('html').send(renderVoicePage(resolvedVoiceToken));
+  });
+
+  // Small launcher for the Slack Talk live button. It tries a small popup and
+  // falls back to opening the voice page in the same window.
+  app.get('/voice/open', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.status(200).type('html').send(renderVoiceLauncher(resolvedVoiceToken));
   });
 
   app.get('/voice/config', (req, res) => {
@@ -879,6 +916,7 @@ export function createApp({
         uploadFile,
         transcribe,
         downloadFile,
+        ...(talkLiveUrl ? { talkLiveUrl, talkLiveUserId } : {}),
         // Slack fast path can fetch sports on demand and look up a team's
         // next game. Phone and the voice page keep cache-only sports reads.
         fastPath: (text, options = {}) =>
