@@ -7,7 +7,7 @@
   "bin": "src/main.js",
   "scripts": {
     "start": "node src/main.js",
-    "build": "pkg . --targets node22-win-x64 --output dist/CASE11-Voice-Widget.exe"
+    "build": "pkg . --targets node22-win-x64 --output dist/CASE11-Voice-Widget-v$npm_package_version.exe"
   },
   "pkg": {
     "assets": [

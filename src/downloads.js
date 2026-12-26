@@ -1,18 +1,11 @@
-export const DOWNLOAD_FILES = {
-  windows: {
-    filename: 'CASE11-Voice-Widget.exe',
-    route: '/downloads/CASE11-Voice-Widget.exe',
-    contentType: 'application/vnd.microsoft.portable-executable',
-  },
-  android: {
-    filename: 'CASE11-Voice-Android.apk',
-    route: '/downloads/CASE11-Voice-Android.apk',
-    contentType: 'application/vnd.android.package-archive',
-  },
-};
+import { APP_VERSIONS } from './app-versions.js';
+
+export { APP_VERSIONS, DOWNLOAD_FILES } from './app-versions.js';
 
 /** Small public page with two download buttons. No secrets or tokens. */
 export function renderDownloadsPage() {
+  const windows = APP_VERSIONS.windows;
+  const android = APP_VERSIONS.android;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -32,7 +25,9 @@ export function renderDownloadsPage() {
   a.windows { background: #4A154B; color: #fff; }
   a.android { background: #e8f5e9; color: #1b5e20; border: 1px solid #a5d6a7; }
   a.button:focus-visible { outline: 3px solid #1264a3; outline-offset: 2px; }
-  .meta { display: block; margin-top: 4px; font-size: 0.82rem; font-weight: 400; opacity: 0.85; }
+  .ver { display: inline-block; margin-left: 4px; padding: 1px 7px; border-radius: 999px; background: rgba(255, 255, 255, 0.2); font-size: 0.78rem; vertical-align: 1px; }
+  a.android .ver { background: rgba(27, 94, 32, 0.12); }
+  .meta { display: block; margin-top: 4px; font-size: 0.82rem; font-weight: 400; opacity: 0.85; overflow-wrap: anywhere; }
   .note { margin: 14px 0 0; font-size: 0.86rem; color: #616061; line-height: 1.4; }
   .note strong { color: #1d1c1d; }
 </style>
@@ -42,10 +37,10 @@ export function renderDownloadsPage() {
   <div class="card">
     <h1>CASE11 Voice</h1>
     <p class="line">Install the app, allow the warning or unknown apps, then tap Talk live in Slack.</p>
-    <a class="button windows" href="${DOWNLOAD_FILES.windows.route}" download>Download for Windows<span class="meta">${DOWNLOAD_FILES.windows.filename} · about 55 MB</span></a>
-    <a class="button android" href="${DOWNLOAD_FILES.android.route}" download>Download for Android<span class="meta">${DOWNLOAD_FILES.android.filename} · about 34 KB</span></a>
-    <p class="note"><strong>PC:</strong> run the file once. It sets the Talk live link and starts listening.</p>
-    <p class="note"><strong>Phone:</strong> tap the APK to install, allow "install unknown apps", open CASE11 Voice, and allow the mic.</p>
+    <a class="button windows" href="${windows.route}" download>Download for Windows<span class="ver">v${windows.version}</span><span class="meta">${windows.filename} · about 55 MB</span></a>
+    <a class="button android" href="${android.route}" download>Download for Android<span class="ver">v${android.version}</span><span class="meta">${android.filename} · about 34 KB</span></a>
+    <p class="note"><strong>PC:</strong> run the file once. It sets the Talk live link and starts listening. The version is shown at the bottom of the widget window.</p>
+    <p class="note"><strong>Phone:</strong> tap the APK to install, allow "install unknown apps", open CASE11 Voice, and allow the mic. The version is shown at the bottom of the app screen.</p>
   </div>
 </main>
 </body>

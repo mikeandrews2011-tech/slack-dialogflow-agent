@@ -20,6 +20,17 @@ let schemeRegistered = false;
 
 const SCHEME = 'case11voice';
 
+// Version comes from this app's package.json so the window label cannot drift
+// from the built file name.
+const WIDGET_VERSION = (() => {
+  try {
+    const value = require('../package.json').version;
+    return typeof value === 'string' ? value.trim() : '';
+  } catch {
+    return '';
+  }
+})();
+
 // Register case11voice://talk for the current Windows user. No admin is needed.
 function registerProtocol() {
   if (process.platform !== 'win32') return false;
@@ -49,7 +60,9 @@ function registerProtocol() {
 
 schemeRegistered = registerProtocol();
 
-const widgetHtml = fs.readFileSync(path.join(__dirname, 'widget.html'), 'utf8');
+const widgetHtml = fs
+  .readFileSync(path.join(__dirname, 'widget.html'), 'utf8')
+  .replace(/__WIDGET_VERSION__/g, WIDGET_VERSION || 'unknown');
 const openHtml = fs.readFileSync(path.join(__dirname, 'open.html'), 'utf8');
 
 function widgetIsOpen() {
@@ -259,7 +272,7 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === 'GET' && route === '/api/status') {
-    sendJson(res, 200, { ready: true, scheme: SCHEME, schemeRegistered });
+    sendJson(res, 200, { ready: true, scheme: SCHEME, schemeRegistered, version: WIDGET_VERSION });
     return;
   }
 

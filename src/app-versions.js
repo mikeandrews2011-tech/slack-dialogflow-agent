@@ -1,0 +1,19 @@
+// Single source of truth for the voice app versions and download file names.
+// The app builds must match these versions: case11-voice-widget/package.json
+// sets the widget version, and the Android manifest sets the APK version.
+export const APP_VERSIONS = {
+  windows: {
+    version: '1.1.0',
+    filename: 'CASE11-Voice-Widget-v1.1.0.exe',
+    route: '/downloads/CASE11-Voice-Widget-v1.1.0.exe',
+    contentType: 'application/vnd.microsoft.portable-executable',
+  },
+  android: {
+    version: '1.0.0',
+    filename: 'CASE11-Voice-Android-v1.0.0.apk',
+    route: '/downloads/CASE11-Voice-Android-v1.0.0.apk',
+    contentType: 'application/vnd.android.package-archive',
+  },
+};
+
+export const DOWNLOAD_FILES = APP_VERSIONS;
