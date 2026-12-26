@@ -57,12 +57,14 @@ export async function postSlackMessage({
   channel,
   text,
   threadTs,
+  blocks,
   fetchImpl = fetch,
 }) {
   const body = {
     channel,
     text,
     ...(threadTs ? { thread_ts: threadTs } : {}),
+    ...(Array.isArray(blocks) && blocks.length > 0 ? { blocks } : {}),
   };
 
   const response = await fetchImpl(SLACK_POST_MESSAGE_URL, {
@@ -170,6 +172,7 @@ export async function uploadSlackFile({
   content,
   contentType = 'application/octet-stream',
   initialComment,
+  blocks,
   fetchImpl = fetch,
 }) {
   if (!channel) {
@@ -240,7 +243,13 @@ export async function uploadSlackFile({
       files: [{ id: started.file_id, title: title || safeName }],
       channel_id: channel,
       ...(threadTs ? { thread_ts: threadTs } : {}),
-      ...(initialComment ? { initial_comment: initialComment } : {}),
+      // Slack ignores blocks when initial_comment is set, so send one or the
+      // other. With blocks, the comment text is a section block in the list.
+      ...(Array.isArray(blocks) && blocks.length > 0
+        ? { blocks }
+        : initialComment
+          ? { initial_comment: initialComment }
+          : {}),
     }),
   });
   return readSlackResult(completeResponse, 'files.completeUploadExternal');

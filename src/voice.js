@@ -79,6 +79,7 @@ export async function sendVoiceClip({
   threadTs,
   text,
   comment,
+  blocks,
   logger = console,
 }) {
   const plain = String(text ?? '').trim();
@@ -122,6 +123,8 @@ export async function sendVoiceClip({
 
   if (typeof uploadFile === 'function') {
     try {
+      const uploadBlocks =
+        Array.isArray(blocks) && blocks.length > 0 ? blocks : undefined;
       await uploadFile({
         channel,
         threadTs,
@@ -129,7 +132,9 @@ export async function sendVoiceClip({
         title: 'Voice reply',
         content: clip.audio,
         contentType: clip.mimeType || 'audio/wav',
-        initialComment: comment || plain || 'Voice clip.',
+        ...(uploadBlocks
+          ? { blocks: uploadBlocks }
+          : { initialComment: comment || plain || 'Voice clip.' }),
       });
       return 'file';
     } catch (error) {
