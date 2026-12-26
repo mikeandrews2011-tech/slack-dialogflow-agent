@@ -184,6 +184,39 @@ test('other webhook callers get plain fulfillmentText from the shared brain', as
   assert.equal(ctx.calls.ai.length, 0);
 });
 
+test('the Speak Text For Voice intent echoes the text without the trigger prefix', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => 'The brain should not answer this.',
+  });
+  t.after(ctx.close);
+
+  const response = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'speak this text: It is 20 degrees in Minneapolis.',
+      intent: 'Speak Text For Voice',
+      fulfillmentText: 'template',
+    }),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    fulfillmentText: 'It is 20 degrees in Minneapolis.',
+  });
+
+  const colonless = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'speak this text Good morning',
+      intent: 'Speak Text For Voice',
+    }),
+  );
+  assert.equal(colonless.status, 200);
+  assert.deepEqual(await colonless.json(), { fulfillmentText: 'Good morning' });
+
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
 test('the webhook rejects a missing or wrong token and stays closed with no token', async (t) => {
   const ctx = await startTestServer();
   t.after(ctx.close);
