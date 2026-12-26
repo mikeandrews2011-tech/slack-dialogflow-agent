@@ -1,3 +1,4 @@
+import path from 'node:path';
 import express from 'express';
 
 import {
@@ -10,6 +11,7 @@ import {
   VOICE_PROJECT_REQUEST_SENT_REPLY,
 } from './bot.js';
 import { answerMessage } from './brain.js';
+import { DOWNLOAD_FILES, renderDownloadsPage } from './downloads.js';
 import {
   SPEAK_INTENT_NAME,
   stripSpeakPrefix,
@@ -140,6 +142,7 @@ export function createApp({
   slackHistory,
   systemCheck,
   linkSummaries,
+  downloadsDir = path.join(process.cwd(), 'downloads'),
   eventLogger,
   logger = console,
 }) {
@@ -382,6 +385,42 @@ export function createApp({
   app.get('/voice/config', (req, res) => {
     res.status(200).json({ token: resolvedVoiceToken });
   });
+
+  // Public download page for the voice apps. No secrets or tokens here.
+  app.get('/downloads', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.status(200).type('html').send(renderDownloadsPage());
+  });
+
+  for (const file of Object.values(DOWNLOAD_FILES)) {
+    app.get(file.route, (req, res, next) => {
+      const filePath = path.join(path.resolve(downloadsDir), file.filename);
+      res.download(
+        filePath,
+        file.filename,
+        {
+          headers: {
+            'Content-Type': file.contentType,
+            'X-Content-Type-Options': 'nosniff',
+            'Cache-Control': 'public, max-age=300',
+          },
+        },
+        (error) => {
+          if (!error) {
+            return;
+          }
+          if (res.headersSent) {
+            return;
+          }
+          if (error.code === 'ENOENT' || error.status === 404) {
+            res.status(404).type('text/plain').send('That file is not ready yet.');
+            return;
+          }
+          next(error);
+        },
+      );
+    });
+  }
 
   // Live voice chat: text in, short speakable reply out. Uses the shared brain
   // with its own per-session memory key so Slack and phone history stay apart.
