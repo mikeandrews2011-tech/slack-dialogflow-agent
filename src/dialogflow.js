@@ -1,8 +1,26 @@
+import { randomUUID } from 'node:crypto';
+
 import { SessionsClient } from '@google-cloud/dialogflow';
 
 const NO_REPLY_TEXT = "I don't have a reply for that yet.";
 const FALLBACK_INTENT_NAME = 'Default Fallback Intent';
 const FALLBACK_CONFIDENCE = 0.5;
+
+// Dialogflow ES intent that reads text back through the agent's Settings voice.
+export const SPEAK_INTENT_NAME = 'Speak Text For Voice';
+export const SPEAK_TEXT_PREFIX = 'speak this text';
+export const VOICE_SYNTH_TIMEOUT_MS = 6000;
+export const AGENT_VOICE_MIME = 'audio/mpeg';
+// OutputAudioEncoding.OUTPUT_AUDIO_ENCODING_MP3 in the Dialogflow ES protos.
+const OUTPUT_AUDIO_MP3 = 2;
+const OUTPUT_AUDIO_SAMPLE_RATE = 24000;
+
+/** Remove the leading "speak this text" trigger and any colon or spaces. */
+export function stripSpeakPrefix(text) {
+  const raw = String(text ?? '').trim();
+  const match = raw.match(/^speak\s+this\s+text\s*[:-]?\s*/i);
+  return match ? raw.slice(match[0].length).trim() : raw;
+}
 
 function getReplyText(queryResult) {
   const fulfillmentText = queryResult?.fulfillmentText?.trim();
@@ -92,6 +110,64 @@ export function createDialogflowService({
     async detectIntent({ sessionId, text }) {
       const result = await this.detectIntentDetailed({ sessionId, text });
       return result.reply;
+    },
+
+    /**
+     * Ask Dialogflow to read text with the voice picked in the agent Settings.
+     * Returns { audio, mimeType, filename } or null on any failure. Nothing is
+     * cached. The text is sent as "speak this text: <text>" so the
+     * "Speak Text For Voice" intent echoes it back as fulfillmentText.
+     */
+    async synthesizeVoice(text, { timeoutMs = VOICE_SYNTH_TIMEOUT_MS } = {}) {
+      const message = String(text ?? '').trim();
+      if (!message) {
+        return null;
+      }
+      const limit =
+        Number.isFinite(timeoutMs) && timeoutMs > 0
+          ? timeoutMs
+          : VOICE_SYNTH_TIMEOUT_MS;
+      const session = sessionClient.projectAgentSessionPath(
+        projectId,
+        `voice-synth-${randomUUID()}`,
+      );
+      let timer;
+      try {
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('Voice synthesis timed out.')),
+            limit,
+          );
+        });
+        const request = sessionClient.detectIntent({
+          session,
+          queryInput: {
+            text: {
+              text: `${SPEAK_TEXT_PREFIX}: ${message}`,
+              languageCode,
+            },
+          },
+          // No synthesizeSpeechConfig: the agent Settings voice is used.
+          outputAudioConfig: {
+            audioEncoding: OUTPUT_AUDIO_MP3,
+            sampleRateHertz: OUTPUT_AUDIO_SAMPLE_RATE,
+          },
+        });
+        const [response] = await Promise.race([request, timeout]);
+        const audio = response?.outputAudio;
+        if (!audio || audio.length === 0) {
+          return null;
+        }
+        return {
+          audio: Buffer.from(audio),
+          mimeType: AGENT_VOICE_MIME,
+          filename: 'reply.mp3',
+        };
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
     },
   };
 }

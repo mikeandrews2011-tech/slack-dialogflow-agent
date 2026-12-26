@@ -72,6 +72,7 @@ export function stripVoiceSuffix(text) {
  */
 export async function sendVoiceClip({
   speech,
+  synthesizeVoice,
   uploadFile,
   postMessage,
   channel,
@@ -83,7 +84,25 @@ export async function sendVoiceClip({
   const plain = String(text ?? '').trim();
   let clip = null;
 
-  if (speech && typeof speech.speak === 'function') {
+  // The Dialogflow agent voice comes first: it uses the voice picked in the
+  // agent Settings, Speech menu.
+  if (plain && typeof synthesizeVoice === 'function') {
+    try {
+      const agentClip = await synthesizeVoice(plain);
+      if (agentClip?.audio?.length > 0) {
+        clip = {
+          audio: Buffer.from(agentClip.audio),
+          mimeType: agentClip.mimeType || 'audio/mpeg',
+          filename: agentClip.filename || 'reply.mp3',
+          provider: 'dialogflow',
+        };
+      }
+    } catch (error) {
+      logger?.warn?.('Agent voice clip failed: %s', error?.message ?? error);
+    }
+  }
+
+  if (!clip && speech && typeof speech.speak === 'function') {
     try {
       clip = await speech.speak(plain);
     } catch (error) {
