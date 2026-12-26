@@ -2,6 +2,11 @@ import { createHash } from 'node:crypto';
 
 import { answerMessage, needsSmartAnswer } from './brain.js';
 import {
+  parseSportsQuestion,
+  teamFromText,
+  WHICH_TEAM_REPLY,
+} from './phone.js';
+import {
   isSystemCheckRequest,
   SYSTEM_CHECK_FAILED_REPLY,
 } from './system-check.js';
@@ -432,19 +437,87 @@ export async function processSlackEvent(
     message.isDm && typeof history?.load === 'function'
       ? () => history.load(message.userId)
       : undefined;
+
+  // Find the team for a short sports follow-up like "when is there next
+  // game". In-memory messages come first, then BigQuery history (capped).
+  async function resolveSportsTeam() {
+    const entries = memory?.get(message.conversationKey) ?? [];
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const team = teamFromText(entries[i]?.text);
+      if (team) {
+        return { team };
+      }
+    }
+    if (typeof history?.load === 'function') {
+      try {
+        const loaded = await history.load(message.userId);
+        if (!loaded?.ok) {
+          return { unknown: true };
+        }
+        const rows = Array.isArray(loaded.rows) ? loaded.rows : [];
+        for (let i = rows.length - 1; i >= 0; i -= 1) {
+          const team =
+            teamFromText(rows[i]?.question) || teamFromText(rows[i]?.answer);
+          if (team) {
+            return { team };
+          }
+        }
+        return { none: true };
+      } catch (error) {
+        logger.error(
+          'Sports team history lookup failed: %s',
+          error?.message ?? error,
+        );
+        return { unknown: true };
+      }
+    }
+    return { none: true };
+  }
+
   try {
     // Quick answers (time, weather, news, music, scores) win over the AI and
     // Dialogflow because they are fastest.
     let fastReply = '';
-    if (typeof fastPath === 'function') {
-      try {
-        const fastOutcome = await fastPath(inputText);
-        if (fastOutcome?.handled && fastOutcome.reply) {
-          fastReply = String(fastOutcome.reply);
+    try {
+      // A sports follow-up with no team name takes the team from recent
+      // messages. If the history truly has no team, ask which team.
+      let sportsTeam = '';
+      let askTeam = false;
+      const sportsQuestion = message.isDm
+        ? parseSportsQuestion(inputText)
+        : null;
+      if (
+        sportsQuestion?.matched &&
+        !sportsQuestion.team &&
+        sportsQuestion.followUp
+      ) {
+        const resolved = await resolveSportsTeam();
+        if (resolved?.team) {
+          sportsTeam = resolved.team;
+        } else if (resolved?.none) {
+          askTeam = true;
         }
-      } catch (error) {
-        logger.error('Slack fast path failed: %s', error?.message ?? error);
       }
+      if (askTeam) {
+        fastReply = WHICH_TEAM_REPLY;
+      } else if (typeof fastPath === 'function') {
+        try {
+          const fastOutcome = await fastPath(
+            inputText,
+            sportsTeam ? { sportsTeam } : undefined,
+          );
+          if (fastOutcome?.handled && fastOutcome.reply) {
+            fastReply = String(fastOutcome.reply);
+          }
+        } catch (error) {
+          logger.error('Slack fast path failed: %s', error?.message ?? error);
+        }
+      }
+    } catch (error) {
+      logger.error(
+        'Slack sports follow-up failed: %s',
+        error?.message ?? error,
+      );
     }
     if (fastReply) {
       outcome = {
@@ -454,6 +527,9 @@ export async function processSlackEvent(
         path: 'fast_path',
       };
       fallbackReply = fastReply;
+      // Keep fast-path answers in the session memory for follow-ups.
+      memory?.add?.(message.conversationKey, 'user', inputText);
+      memory?.add?.(message.conversationKey, 'model', fastReply);
     } else {
       outcome = await answerMessage({
         text: inputText,
