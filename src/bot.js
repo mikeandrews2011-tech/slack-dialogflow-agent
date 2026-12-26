@@ -2,6 +2,14 @@ import { createHash } from 'node:crypto';
 
 import { answerMessage } from './brain.js';
 import {
+  AUDIO_FAILURE_REPLY,
+  audioFilename,
+  audioMimeType,
+  isAudioLikeFile,
+  isSupportedAudioFile,
+  MAX_AUDIO_BYTES,
+} from './transcribe.js';
+import {
   parseVoiceRequest,
   sendVoiceClip,
   stripVoiceSuffix,
@@ -34,7 +42,13 @@ export function extractSlackMessage(payload) {
   }
 
   const event = payload.event;
-  if (!event || event.bot_id || event.subtype) {
+  // Ignore bot messages (including the bot's own messages) and subtypes other
+  // than file_share, which is how Slack sends uploaded files and voice clips.
+  if (
+    !event ||
+    event.bot_id ||
+    (event.subtype && event.subtype !== 'file_share')
+  ) {
     return null;
   }
 
@@ -72,11 +86,15 @@ export function extractSlackMessage(payload) {
 
   if (event.type === 'message' && event.channel_type === 'im') {
     const text = typeof event.text === 'string' ? event.text.trim() : '';
-    if (!event.channel || !text) {
+    const files = Array.isArray(event.files) ? event.files : [];
+    const audioFile = files.find(isSupportedAudioFile) ?? null;
+    const unsupportedAudio = !audioFile && files.some(isAudioLikeFile);
+
+    if (!event.channel || (!text && !audioFile && !unsupportedAudio)) {
       return null;
     }
 
-    return {
+    const message = {
       channel: event.channel,
       text,
       threadTs: event.thread_ts,
@@ -86,6 +104,15 @@ export function extractSlackMessage(payload) {
         : event.channel,
       sessionId: createSessionId([teamId, 'im', event.channel, user]),
     };
+
+    // A voice clip or audio file with no text goes to speech-to-text.
+    if (!text && audioFile) {
+      return { ...message, audioFile };
+    }
+    if (!text && unsupportedAudio) {
+      return { ...message, audioUnsupported: true };
+    }
+    return message;
   }
 
   return null;
@@ -105,6 +132,8 @@ export async function processSlackEvent(
     postMessage,
     speech,
     uploadFile,
+    transcribe,
+    downloadFile,
     logger = console,
   },
 ) {
@@ -113,8 +142,61 @@ export async function processSlackEvent(
     return false;
   }
 
+  async function replyWithAudioFailure() {
+    try {
+      await postMessage({
+        channel: message.channel,
+        text: AUDIO_FAILURE_REPLY,
+        threadTs: message.threadTs,
+      });
+    } catch (error) {
+      logger.error('Slack reply failed: %s', error?.message ?? error);
+    }
+  }
+
+  let messageText = message.text;
+
+  // Voice clips and audio files are turned into text, then answered like a
+  // typed message. A failure posts a short plain line and asks for text.
+  if (message.audioUnsupported) {
+    await replyWithAudioFailure();
+    return true;
+  }
+  if (message.audioFile) {
+    const file = message.audioFile;
+    try {
+      if (
+        !transcribe ||
+        typeof transcribe.transcribe !== 'function' ||
+        typeof downloadFile !== 'function'
+      ) {
+        throw new Error('Voice transcription is not configured.');
+      }
+      if (Number(file.size) > MAX_AUDIO_BYTES) {
+        throw new Error('Audio file is too large.');
+      }
+      const audio = await downloadFile(file);
+      const transcript = await transcribe.transcribe({
+        audio,
+        mimeType: audioMimeType(file),
+        filename: audioFilename(file),
+      });
+      messageText = String(transcript ?? '').trim();
+      if (!messageText) {
+        throw new Error('Transcription was empty.');
+      }
+    } catch (error) {
+      logger.error(
+        'Voice clip transcription failed: %s',
+        error?.message ?? error,
+      );
+      await replyWithAudioFailure();
+      return true;
+    }
+  }
+
   // Voice clip commands are handled here, before Dialogflow.
-  const voiceRequest = parseVoiceRequest(message.text);
+  const voiceRequest = parseVoiceRequest(messageText);
   if (voiceRequest) {
     if (voiceRequest.mode === 'last') {
       const history = memory?.get(message.conversationKey) ?? [];
@@ -160,9 +242,9 @@ export async function processSlackEvent(
   }
 
   // "what time is it out loud" adds a voice clip to the normal reply.
-  const strippedVoice = stripVoiceSuffix(message.text);
+  const strippedVoice = stripVoiceSuffix(messageText);
   const voiceAnswer = strippedVoice.voice && Boolean(strippedVoice.text);
-  const inputText = voiceAnswer ? strippedVoice.text : message.text;
+  const inputText = voiceAnswer ? strippedVoice.text : messageText;
 
   async function replyToSlack(replyText, comment) {
     if (voiceAnswer) {
