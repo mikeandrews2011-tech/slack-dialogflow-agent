@@ -343,6 +343,114 @@ test('email tools log email_action rows with the action and short details only',
   assert.equal(JSON.stringify(del).includes('Short snippet'), false);
 });
 
+test('Slack start a project relays the text and logs a project_request row', async (t) => {
+  const ctx = await startTestServer({ ai: async () => 'AI answer should not be used.' });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'Start A Project   build a weather page', 'Ev-project-1');
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.deepEqual(ctx.calls.postMessage, [
+    { channel: 'D1', text: 'PROJECT REQUEST: build a weather page', threadTs: undefined },
+  ]);
+  assert.equal(ctx.events.length, 1);
+  const row = ctx.events[0];
+  assert.equal(row.kind, 'project_request');
+  assert.equal(row.source, 'slack');
+  assert.equal(row.userId, 'U1');
+  assert.equal(row.question, 'Start A Project   build a weather page');
+  assert.equal(row.answer, 'PROJECT REQUEST: build a weather page');
+  assert.equal(row.ok, true);
+  assert.equal(row.meta.path, 'project_request');
+
+  await sendSlack(ctx.baseUrl, 'start a project', 'Ev-project-2');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(ctx.calls.postMessage[1].text, 'PROJECT REQUEST: (no details yet)');
+  assert.equal(ctx.events[1].kind, 'project_request');
+  assert.equal(ctx.events[1].meta.noDetails, true);
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('phone path is truthful: fast_path, dialogflow set answer, ai fallback, and dialogflow when AI fails', async (t) => {
+  const session = 'projects/slack-bot-518722/agent/sessions/path-phone-1';
+  const postCall = (baseUrl, body) =>
+    fetch(`${baseUrl}/dialogflow-webhook`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-webhook-token': WEBHOOK_TOKEN,
+      },
+      body: JSON.stringify({
+        session,
+        queryResult: {
+          queryText: `phone: ${body.text}`,
+          parameters: {},
+          fulfillmentText: body.fulfillmentText ?? 'Fallback.',
+          intent: { displayName: body.intent ?? 'Default Fallback Intent' },
+          intentDetectionConfidence: 1,
+        },
+        originalDetectIntentRequest: { source: 'GOOGLE_TELEPHONY' },
+      }),
+    });
+
+  // Fast lane wins and logs fast_path.
+  const fastCtx = await startTestServer({
+    ai: async () => 'AI should not answer.',
+  });
+  t.after(fastCtx.close);
+  const fast = await postCall(fastCtx.baseUrl, { text: 'what time is it?' });
+  assert.equal(fast.status, 200);
+  assert.equal(fastCtx.calls.ai.length, 0);
+  assert.equal(fastCtx.events[0].kind, 'call');
+  assert.equal(fastCtx.events[0].meta.path, 'fast_path');
+
+  // Dialogflow set answer wins and logs dialogflow.
+  const setCtx = await startTestServer({
+    ai: async () => 'AI should not answer.',
+  });
+  t.after(setCtx.close);
+  const set = await postCall(setCtx.baseUrl, {
+    text: 'what is the capital of France',
+    intent: 'Capital Of France',
+    fulfillmentText: 'Paris.',
+  });
+  assert.equal(set.status, 200);
+  assert.deepEqual(await set.json(), { fulfillmentText: 'Paris.' });
+  assert.equal(setCtx.calls.ai.length, 0);
+  assert.equal(setCtx.events[0].answer, 'Paris.');
+  assert.equal(setCtx.events[0].meta.path, 'dialogflow');
+
+  // Fallback intent: the AI answers and logs ai.
+  const aiCtx = await startTestServer({
+    ai: async () => 'AI fallback answer.',
+  });
+  t.after(aiCtx.close);
+  const aiCall = await postCall(aiCtx.baseUrl, { text: 'what is the capital of France' });
+  assert.equal(aiCall.status, 200);
+  assert.deepEqual(await aiCall.json(), { fulfillmentText: 'AI fallback answer.' });
+  assert.equal(aiCtx.calls.ai.length, 1);
+  assert.equal(aiCtx.events[0].answer, 'AI fallback answer.');
+  assert.equal(aiCtx.events[0].meta.path, 'ai');
+
+  // Fallback intent and the AI fails: the Dialogflow reply is used and logs dialogflow.
+  const failCtx = await startTestServer({
+    ai: async () => {
+      throw new Error('mock AI outage');
+    },
+  });
+  t.after(failCtx.close);
+  const failed = await postCall(failCtx.baseUrl, {
+    text: 'what is the capital of France',
+    fulfillmentText: 'Paris.',
+  });
+  assert.equal(failed.status, 200);
+  assert.deepEqual(await failed.json(), { fulfillmentText: 'Paris.' });
+  assert.equal(failCtx.calls.ai.length, 1);
+  assert.equal(failCtx.events[0].answer, 'Paris.');
+  assert.equal(failCtx.events[0].meta.path, 'dialogflow');
+});
+
 test('a logging failure never breaks a reply', async (t) => {
   const app = createApp({
     signingSecret: SIGNING_SECRET,
