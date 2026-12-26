@@ -15,6 +15,7 @@ import {
   cleanSpokenText,
   TELEPHONY_SOURCE,
   tokenMatches,
+  WEBHOOK_EMPTY_INPUT_REPLY,
   WEBHOOK_TIMEOUT_REPLY,
   WEBHOOK_UNAVAILABLE_REPLY,
 } from '../src/webhook.js';
@@ -268,6 +269,45 @@ test('caller text is not logged and bad requests are rejected', async (t) => {
   assert.equal(data.fulfillmentMessages[0].platform, 'TELEPHONY');
   assert.ok(DIALOGFLOW_ERROR_REPLY.length > 0);
   assert.ok(WEBHOOK_UNAVAILABLE_REPLY.length > 0);
+});
+
+test('empty queryText returns 200 instead of 400', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: 'Fallback.', isFallback: true }),
+    ai: async () => 'Should not be called.',
+  });
+  t.after(ctx.close);
+
+  const phone = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: '',
+      source: TELEPHONY_SOURCE,
+      intent: 'Default Fallback Intent',
+      fulfillmentText: 'Static fallback.',
+    }),
+  );
+  assert.equal(phone.status, 200);
+  const phoneData = await phone.json();
+  assert.equal(phoneData.fulfillmentMessages[0].platform, 'TELEPHONY');
+  assert.equal(
+    phoneData.fulfillmentMessages[0].telephonySynthesizeSpeech.text,
+    WEBHOOK_EMPTY_INPUT_REPLY,
+  );
+  assert.equal(phoneData.fulfillmentText, WEBHOOK_EMPTY_INPUT_REPLY);
+
+  const other = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: '', fulfillmentText: 'Say that again.' }),
+  );
+  assert.equal(other.status, 200);
+  assert.deepEqual(await other.json(), { fulfillmentText: 'Say that again.' });
+
+  const missingSession = await postWebhook(ctx.baseUrl, {
+    queryResult: { queryText: 'hello' },
+  });
+  assert.equal(missingSession.status, 400);
+  assert.equal(ctx.calls.ai.length, 0);
 });
 
 test('conversation memory drops sessions that go quiet', () => {
