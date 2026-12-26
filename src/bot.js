@@ -99,6 +99,7 @@ export function extractSlackMessage(payload) {
       text,
       threadTs: event.thread_ts,
       userId: user,
+      isDm: true,
       conversationKey: event.thread_ts
         ? `${event.channel}:${event.thread_ts}`
         : event.channel,
@@ -299,6 +300,43 @@ export async function processSlackEvent(
       durationMs: Date.now() - startedAt,
       meta: { channel: message.channel, threadTs: message.threadTs, step: 'reply' },
     });
+    return true;
+  }
+
+  // "start a project ..." is a relay command for the Freebuff agent. It does
+  // not go to the AI or Dialogflow. Only Slack DMs use it.
+  const projectMatch = message.isDm
+    ? messageText.match(/^start\s+a\s+project(?:\s+|$)/i)
+    : null;
+  if (projectMatch) {
+    const details = messageText.slice(projectMatch[0].length).trim();
+    const projectReply = `PROJECT REQUEST: ${details || '(no details yet)'}`;
+    logEvent({
+      kind: 'project_request',
+      source: 'slack',
+      sessionId: message.sessionId,
+      userId: message.userId,
+      question: messageText,
+      answer: projectReply,
+      intent: 'project_request',
+      durationMs: Date.now() - startedAt,
+      ok: true,
+      meta: {
+        channel: message.channel,
+        threadTs: message.threadTs,
+        path: 'project_request',
+        ...(details ? {} : { noDetails: true }),
+      },
+    });
+    try {
+      await postMessage({
+        channel: message.channel,
+        text: projectReply,
+        threadTs: message.threadTs,
+      });
+    } catch (error) {
+      logger.error('Slack reply failed: %s', error?.message ?? error);
+    }
     return true;
   }
 
