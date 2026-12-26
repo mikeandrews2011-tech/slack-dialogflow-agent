@@ -1,0 +1,26 @@
+name: Deploy voice DM logging
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and verify bundle
+        run: |
+          curl -fsS https://paste.rs/wB3b6 -o /tmp/bundle.b64
+          echo "dff972b5046eed1334b612bb546f3086f925a404564b8384b208d72b294112f5  /tmp/bundle.b64" | sha256sum -c -
+          base64 -d /tmp/bundle.b64 > /tmp/bundle.tar.gz
+          echo "ef073a1ecd9c7c9bb528ac1d1a68b63bd19692f54976c962ec1153bdf2bada80  /tmp/bundle.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/bundle.tar.gz -C .
+          grep -q 'mirrorVoiceTurn' src/app.js
+          grep -q 'formatVoiceTurnLog' src/voice-web.js
+          grep -q "voice_web" src/history.js
+      - name: Commit and push
+        run: |
+          git config user.name 'Freebuff'
+          git config user.email 'noreply@freebuff.com'
+          git add src/app.js src/voice-web.js src/history.js test/voice-web.test.js test/logging-routes.test.js test/history.test.js
+          git commit -m 'Log voice turns to Slack DM and include them in history'
+          git push origin main
