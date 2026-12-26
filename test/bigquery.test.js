@@ -72,7 +72,7 @@ test('getGoogleAccessToken signs a JWT and returns the access token', async () =
   assert.equal(result.token, 'abc');
   assert.equal(result.expiresInMs, 3600000);
   const body = new URLSearchParams(requests[0].init.body);
-  assert.equal(body.get('grant_type'), 'urn:ietf:params:oauth2:grant-type:jwt-bearer');
+  assert.equal(body.get('grant_type'), 'urn:ietf:params:oauth:grant-type:jwt-bearer');
   const [header, claims, signature] = body.get('assertion').split('.');
   assert.equal(
     JSON.parse(Buffer.from(header, 'base64url').toString()).alg,
