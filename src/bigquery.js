@@ -8,7 +8,6 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const BIGQUERY_SCOPE = 'https://www.googleapis.com/auth/bigquery';
 const MAX_TEXT_CHARS = 2000;
 const MAX_ERROR_CHARS = 1000;
-const MAX_META_CHARS = 4000;
 
 function base64url(value) {
   return Buffer.from(value).toString('base64url');
@@ -71,20 +70,27 @@ function text(value, max = MAX_TEXT_CHARS) {
   return clean.length > max ? clean.slice(0, max) : clean;
 }
 
-function metaText(meta) {
+// The bot_events.meta column is a JSON type. Send a JSON object in the load
+// job row, not a JSON string, so JSON_EXTRACT_SCALAR(meta, '$.path') works.
+function metaValue(meta) {
   if (meta === undefined || meta === null) {
     return null;
   }
-  let value;
-  try {
-    value = typeof meta === 'string' ? meta : JSON.stringify(meta);
-  } catch {
+  let value = meta;
+  if (typeof meta === 'string') {
+    try {
+      value = JSON.parse(meta);
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return null;
   }
-  if (!value || value === '{}') {
+  if (Object.keys(value).length === 0) {
     return null;
   }
-  return value.length > MAX_META_CHARS ? value.slice(0, MAX_META_CHARS) : value;
+  return value;
 }
 
 /** Turn one event into a bot_events row. Secrets, tokens and bodies stay out. */
@@ -102,7 +108,7 @@ export function toRow(event = {}, ts = new Date()) {
     duration_ms: Number.isFinite(duration) ? Math.max(0, Math.round(duration)) : null,
     ok: event.ok === undefined ? true : Boolean(event.ok),
     error: text(event.error, MAX_ERROR_CHARS),
-    meta: metaText(event.meta),
+    meta: metaValue(event.meta),
   };
 }
 
