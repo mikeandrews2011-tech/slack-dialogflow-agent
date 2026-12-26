@@ -202,7 +202,7 @@ function main() {
     );
     if (ai) {
       console.log(
-        'Tools on: web lookup, web pages (in memory), iHeartRadio links, to-do list (in memory), Chicago time.',
+        'Tools on: web lookup, web pages (in memory), iHeartRadio links, to-do list (in memory), Minneapolis time.',
       );
     }
     console.log(
