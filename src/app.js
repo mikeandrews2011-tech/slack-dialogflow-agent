@@ -257,11 +257,36 @@ export function createApp({
         res.status(400).json({ error: 'Say something short and try again.' });
         return;
       }
+      const memoryKey = `voice-web:${sessionId}`;
+      // Quick spoken answers (time, weather, news, music, scores) skip the
+      // Dialogflow canned intents and use the same fast paths as the phone.
+      try {
+        const fastOutcome = await runPhoneFastPath({
+          text,
+          now: webhookNow,
+          radioLookup: webhookRadioLookup,
+          newsSearch: preloadCache.getNews,
+          weatherLookup: preloadCache.getWeather,
+          readSports: () => preloadCache.readSports(),
+          logger,
+        });
+        if (fastOutcome?.handled && fastOutcome.reply) {
+          const reply = sanitizeVoiceReply(fastOutcome.reply) || VOICE_FALLBACK_REPLY;
+          if (voiceMemory) {
+            voiceMemory.add(memoryKey, 'user', text);
+            voiceMemory.add(memoryKey, 'model', reply);
+          }
+          res.status(200).json({ reply });
+          return;
+        }
+      } catch (error) {
+        logger.error('Voice fast path failed: %s', error?.message ?? error);
+      }
       try {
         const outcome = await answerMessage({
           text,
-          userId: `voice-web:${sessionId}`,
-          conversationKey: `voice-web:${sessionId}`,
+          userId: memoryKey,
+          conversationKey: memoryKey,
           sessionId: `voice-web-${sessionId}`,
           dialogflow,
           ai,
