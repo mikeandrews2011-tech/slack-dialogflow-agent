@@ -230,8 +230,23 @@ export function createGeminiService({
       return toolbox.handleConfirmation({ conversationKey, userId, text });
     },
 
-    async generateReply({ text, history = [], userId, conversationKey }) {
+    async generateReply({
+      text,
+      history = [],
+      userId,
+      conversationKey,
+      timeoutMs: timeoutOverride,
+      maxToolRounds = MAX_TOOL_ROUNDS,
+    }) {
       const message = typeof text === 'string' ? text.trim() : '';
+      const requestTimeoutMs =
+        Number.isFinite(timeoutOverride) && timeoutOverride > 0
+          ? timeoutOverride
+          : timeoutMs;
+      const toolRounds =
+        Number.isInteger(maxToolRounds) && maxToolRounds >= 0
+          ? maxToolRounds
+          : MAX_TOOL_ROUNDS;
       if (!message) {
         throw new Error('Message text must not be empty.');
       }
@@ -281,7 +296,7 @@ export function createGeminiService({
         },
       };
 
-      for (let round = 0; round <= MAX_TOOL_ROUNDS; round += 1) {
+      for (let round = 0; round <= toolRounds; round += 1) {
         const response = await fetchImpl(modelUrl(modelName), {
           method: 'POST',
           headers: {
@@ -289,7 +304,7 @@ export function createGeminiService({
             'x-goog-api-key': key,
           },
           body: JSON.stringify({ ...baseBody, contents }),
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: AbortSignal.timeout(requestTimeoutMs),
         });
 
         if (!response.ok) {

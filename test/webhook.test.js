@@ -8,9 +8,14 @@ import {
   DIALOGFLOW_ERROR_REPLY,
 } from '../src/bot.js';
 import {
+  PHONE_GEMINI_TIMEOUT_MS,
+  PHONE_GEMINI_TOOL_ROUNDS,
+} from '../src/phone.js';
+import {
   cleanSpokenText,
   TELEPHONY_SOURCE,
   tokenMatches,
+  WEBHOOK_TIMEOUT_REPLY,
   WEBHOOK_UNAVAILABLE_REPLY,
 } from '../src/webhook.js';
 
@@ -23,6 +28,7 @@ async function startTestServer({
   detectIntentDetailed,
   ai,
   logger,
+  webhookOptions,
 } = {}) {
   const calls = { detectIntentDetailed: [], ai: [], postMessage: [] };
   const dialogflow = {
@@ -55,6 +61,7 @@ async function startTestServer({
       calls.postMessage.push(message);
     },
     dialogflowWebhookToken: webhookToken,
+    webhookOptions,
     logger: logger ?? { error() {}, warn() {} },
   });
 
@@ -119,7 +126,7 @@ test('GOOGLE_TELEPHONY gets a TELEPHONY message with short clean speech', async 
   const response = await postWebhook(
     ctx.baseUrl,
     webhookBody({
-      text: 'play z100 chicago',
+      text: 'tell me about z100 radio',
       source: TELEPHONY_SOURCE,
     }),
   );
@@ -137,7 +144,7 @@ test('GOOGLE_TELEPHONY gets a TELEPHONY message with short clean speech', async 
   assert.doesNotMatch(spoken, /Extra sentence two/);
   assert.ok(spoken.length <= 400);
   assert.equal(ctx.calls.ai.length, 1);
-  assert.equal(ctx.calls.ai[0].text, 'play z100 chicago');
+  assert.equal(ctx.calls.ai[0].text, 'tell me about z100 radio');
 });
 
 test('other webhook callers get plain fulfillmentText from the shared brain', async (t) => {
@@ -287,6 +294,156 @@ test('conversation memory drops sessions that go quiet', () => {
 
   now += 6000;
   assert.deepEqual(memory.get('c'), []);
+});
+
+test('phone music requests use the radio fast path and speak up to 3 stations', async (t) => {
+  const radioCalls = [];
+  const stations = [
+    { name: 'Z100', url: 'https://www.iheart.com/live/z100-1469/', detail: 'New York, NY · 100.3 FM' },
+    { name: '103.5 Kiss FM', url: 'https://www.iheart.com/live/kiss-849/', detail: 'Chicago, IL · 103.5 FM' },
+    { name: 'KIIS FM', url: 'https://www.iheart.com/live/kiis-123/', detail: 'Los Angeles, CA · 102.7 FM' },
+    { name: 'Fourth Station', url: 'https://www.iheart.com/live/fourth-456/', detail: 'Miami, FL · 99.9 FM' },
+  ];
+  const ctx = await startTestServer({
+    webhookOptions: {
+      radioLookup: async (query, options) => {
+        radioCalls.push({ query, options });
+        return stations;
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  const music = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'play music', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(music.status, 200);
+  const musicData = await music.json();
+  assert.equal(musicData.fulfillmentMessages[0].platform, 'TELEPHONY');
+  const musicSpoken = musicData.fulfillmentMessages[0].telephonySynthesizeSpeech.text;
+  assert.match(musicSpoken, /Z100/);
+  assert.match(musicSpoken, /103\.5 Kiss FM/);
+  assert.match(musicSpoken, /KIIS FM/);
+  assert.doesNotMatch(musicSpoken, /Fourth Station/);
+  assert.doesNotMatch(musicSpoken, /https?:\/\//);
+  assert.doesNotMatch(musicSpoken, /iheart\.com/);
+  assert.equal(radioCalls[0].query, 'top hits');
+
+  const station = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'iheart z100', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(station.status, 200);
+  assert.equal(radioCalls[1].query, 'z100');
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+});
+
+test('phone news requests use keyless Google News RSS and speak 2 to 3 headlines', async (t) => {
+  const newsCalls = [];
+  const ctx = await startTestServer({
+    webhookOptions: {
+      newsSearch: async (query, options) => {
+        newsCalls.push({ query, options });
+        return [
+          { title: 'Storm hits Chicago & suburbs', source: 'WGN News', published: 'Dec 26' },
+          { title: 'City council votes on budget', source: '', published: '' },
+          { title: 'Third headline', source: '', published: '' },
+          { title: 'Fourth headline should be dropped', source: '', published: '' },
+        ];
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  const response = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'Current news.', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.fulfillmentMessages[0].platform, 'TELEPHONY');
+  const spoken = data.fulfillmentMessages[0].telephonySynthesizeSpeech.text;
+  assert.match(spoken, /Storm hits Chicago & suburbs/);
+  assert.match(spoken, /City council votes on budget/);
+  assert.match(spoken, /Third headline/);
+  assert.doesNotMatch(spoken, /Fourth headline/);
+  assert.doesNotMatch(spoken, /https?:\/\//);
+  assert.equal(newsCalls.length, 1);
+  assert.equal(newsCalls[0].query, 'current news');
+  assert.equal(newsCalls[0].options.timeoutMs, 1500);
+  assert.equal(ctx.calls.ai.length, 0);
+
+  const headlines = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'headlines', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(headlines.status, 200);
+  assert.equal(newsCalls.length, 2);
+});
+
+test('phone time and date questions answer in Chicago time without the model', async (t) => {
+  const ctx = await startTestServer({
+    webhookOptions: {
+      now: () => new Date('2026-12-26T20:05:00Z'),
+    },
+  });
+  t.after(ctx.close);
+
+  const time = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'What time is it?', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(time.status, 200);
+  const timeSpoken =
+    (await time.json()).fulfillmentMessages[0].telephonySynthesizeSpeech.text;
+  assert.match(timeSpoken, /2:05 PM/);
+  assert.match(timeSpoken, /Chicago/);
+
+  const date = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'What is the date?', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(date.status, 200);
+  const dateSpoken =
+    (await date.json()).fulfillmentMessages[0].telephonySynthesizeSpeech.text;
+  assert.match(dateSpoken, /December 26, 2026/);
+  assert.match(dateSpoken, /Chicago/);
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('phone webhook returns a short 200 reply when the brain passes the deadline', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: 'Fallback.', isFallback: true }),
+    ai: async () => new Promise(() => {}),
+    webhookOptions: { deadlineMs: 60 },
+  });
+  t.after(ctx.close);
+
+  const startedAt = Date.now();
+  const response = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'explain quantum physics',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+  const elapsed = Date.now() - startedAt;
+
+  assert.equal(response.status, 200);
+  assert.ok(elapsed < 1000, `deadline reply took ${elapsed}ms`);
+  const data = await response.json();
+  assert.equal(data.fulfillmentMessages[0].platform, 'TELEPHONY');
+  assert.equal(
+    data.fulfillmentMessages[0].telephonySynthesizeSpeech.text,
+    WEBHOOK_TIMEOUT_REPLY,
+  );
+  assert.equal(data.fulfillmentText, WEBHOOK_TIMEOUT_REPLY);
+  // Phone Gemini calls use shorter timeout and fewer tool rounds than Slack.
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai[0].timeoutMs, PHONE_GEMINI_TIMEOUT_MS);
+  assert.equal(ctx.calls.ai[0].maxToolRounds, PHONE_GEMINI_TOOL_ROUNDS);
 });
 
 test('cleanSpokenText removes links and keeps short sentences', () => {

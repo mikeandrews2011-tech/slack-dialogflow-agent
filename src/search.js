@@ -152,9 +152,10 @@ async function getText(url, fetchImpl, timeoutMs, accept) {
 }
 
 /**
- * Free, keyless news search with Google News RSS.
+ * Free, keyless news search with Google News RSS. It returns the raw
+ * headline items so callers can format them for Slack or for speech.
  */
-export async function searchNews(
+export async function searchNewsItems(
   query,
   { fetchImpl = fetch, timeoutMs = SEARCH_TIMEOUT_MS } = {},
 ) {
@@ -173,6 +174,15 @@ export async function searchNews(
   if (items.length === 0) {
     throw new SearchError('Google News RSS returned no items.');
   }
+  return items;
+}
+
+/**
+ * Free, keyless news search with Google News RSS.
+ */
+export async function searchNews(query, options = {}) {
+  const question = String(query ?? '').trim();
+  const items = await searchNewsItems(question, options);
   return formatNewsResults(question, items);
 }
 
