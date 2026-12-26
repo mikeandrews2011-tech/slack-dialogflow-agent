@@ -235,7 +235,7 @@ test('uploadSlackFile sends blocks instead of initial_comment for voice clips', 
     if (url === 'https://files.slack.com/upload/v1/abc') {
       return new Response('', { status: 200 });
     }
-    if (url === 'https://files.slack.com/api/files.completeUploadExternal') {
+    if (url === 'https://slack.com/api/files.completeUploadExternal') {
       return new Response(
         JSON.stringify({ ok: true, files: [{ id: 'F123' }] }),
         { status: 200, headers: { 'content-type': 'application/json' } },
