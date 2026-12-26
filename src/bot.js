@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { answerMessage } from './brain.js';
+import { answerMessage, needsSmartAnswer } from './brain.js';
 import {
   AUDIO_FAILURE_REPLY,
   audioFilename,
@@ -278,6 +278,9 @@ export async function processSlackEvent(
       ai,
       backupAi,
       memory,
+      // Email, calendar, Drive, Sheets, web, music, news, and list requests
+      // skip Dialogflow set answers so they reach the tools.
+      skipDialogflow: needsSmartAnswer(inputText),
       logger,
     });
     fallbackReply = outcome.reply;

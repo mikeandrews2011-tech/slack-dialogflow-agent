@@ -4,10 +4,22 @@ import { HELP_REPLY, isHelpRequest } from './help.js';
 export const DIALOGFLOW_ERROR_REPLY =
   'Sorry, I could not get a reply from Dialogflow right now. Please try again later.';
 
+export const SMART_FALLBACK_REPLY =
+  'Sorry, I could not answer that right now. Please try again.';
+
+// Requests that need the smart brain and its tools instead of a Dialogflow
+// set answer: email, calendar, Drive, Sheets, web, music, news, memory, lists.
+const SMART_REQUEST_RE =
+  /\b(?:e-?mails?|mails?|gmail|delete|trash|inbox|unread|send|calendars?|events?|drive|sheets?|spreadsheets?|search|open|links?|web|remind|todos?|lists?)\b/i;
+
+export function needsSmartAnswer(text) {
+  return SMART_REQUEST_RE.test(String(text ?? ''));
+}
+
 /**
  * One shared brain for Slack and the phone webhook. It handles pending
- * confirmations, the help list, Dialogflow intents, the Groq/Gemini fallback,
- * and the short per-conversation history.
+ * confirmations, the help list, Dialogflow intents, the Gemini fallback, and
+ * the short per-conversation history.
  */
 export async function answerMessage({
   text,
@@ -19,6 +31,8 @@ export async function answerMessage({
   backupAi,
   memory,
   limits = {},
+  skipDialogflow = false,
+  skipHelp = false,
   logger = console,
 }) {
   const inputText = typeof text === 'string' ? text.trim() : '';
@@ -53,31 +67,37 @@ export async function answerMessage({
   }
 
   // Help and command questions get the real command list, before Dialogflow.
-  if (isHelpRequest(inputText)) {
+  if (!skipHelp && isHelpRequest(inputText)) {
     remember(HELP_REPLY);
     return { reply: HELP_REPLY, handled: true };
   }
 
   let result;
   let dialogflowFailed = false;
-  try {
-    result =
-      typeof dialogflow.detectIntentDetailed === 'function'
-        ? await dialogflow.detectIntentDetailed({
-            sessionId,
-            text: inputText,
-          })
-        : {
-            reply: await dialogflow.detectIntent({
+  if (skipDialogflow) {
+    // Tool requests and the voice site skip Dialogflow set answers and go
+    // straight to Groq or Gemini with tools.
+    result = { reply: SMART_FALLBACK_REPLY, isFallback: true };
+  } else {
+    try {
+      result =
+        typeof dialogflow.detectIntentDetailed === 'function'
+          ? await dialogflow.detectIntentDetailed({
               sessionId,
               text: inputText,
-            }),
-            isFallback: false,
-          };
-  } catch (error) {
-    logger.error('Dialogflow request failed: %s', error?.message ?? error);
-    dialogflowFailed = true;
-    result = { reply: DIALOGFLOW_ERROR_REPLY, isFallback: false };
+            })
+          : {
+              reply: await dialogflow.detectIntent({
+                sessionId,
+                text: inputText,
+              }),
+              isFallback: false,
+            };
+    } catch (error) {
+      logger.error('Dialogflow request failed: %s', error?.message ?? error);
+      dialogflowFailed = true;
+      result = { reply: DIALOGFLOW_ERROR_REPLY, isFallback: false };
+    }
   }
 
   let reply = result?.reply ?? DIALOGFLOW_ERROR_REPLY;
