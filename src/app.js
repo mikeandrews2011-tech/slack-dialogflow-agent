@@ -6,7 +6,11 @@ import {
   processSlackEvent,
 } from './bot.js';
 import { answerMessage } from './brain.js';
-import { summarizeQueryResult } from './dialogflow.js';
+import {
+  SPEAK_INTENT_NAME,
+  stripSpeakPrefix,
+  summarizeQueryResult,
+} from './dialogflow.js';
 import {
   buildGoogleAuthUrl,
   createGoogleClient,
@@ -220,6 +224,25 @@ export function createApp({
     res.json({ status: 'ok' });
   });
 
+  // Ask the agent to read the reply in the voice from its Settings.
+  async function readReplyWithAgentVoice(reply) {
+    if (typeof dialogflow.synthesizeVoice !== 'function') {
+      return null;
+    }
+    try {
+      const clip = await dialogflow.synthesizeVoice(reply);
+      if (clip?.audio?.length > 0) {
+        return {
+          audioBase64: Buffer.from(clip.audio).toString('base64'),
+          audioMime: clip.mimeType || 'audio/mpeg',
+        };
+      }
+    } catch (error) {
+      logger.warn?.('Agent voice synthesis failed: %s', error?.message ?? error);
+    }
+    return null;
+  }
+
   function requireVoiceToken(req, res, next) {
     if (!tokenMatches(resolvedVoiceToken, req.get(VOICE_TOKEN_HEADER))) {
       res.status(401).json({ error: 'Unauthorized.' });
@@ -276,7 +299,8 @@ export function createApp({
             voiceMemory.add(memoryKey, 'user', text);
             voiceMemory.add(memoryKey, 'model', reply);
           }
-          res.status(200).json({ reply });
+          const audio = await readReplyWithAgentVoice(reply);
+          res.status(200).json({ reply, ...(audio ?? {}) });
           return;
         }
       } catch (error) {
@@ -298,7 +322,8 @@ export function createApp({
           logger,
         });
         const reply = sanitizeVoiceReply(outcome?.reply) || VOICE_FALLBACK_REPLY;
-        res.status(200).json({ reply });
+        const audio = await readReplyWithAgentVoice(reply);
+        res.status(200).json({ reply, ...(audio ?? {}) });
       } catch (error) {
         logger.error('Voice answer failed: %s', error?.message ?? error);
         res.status(500).json({ error: VOICE_FALLBACK_REPLY });
@@ -433,6 +458,15 @@ export function createApp({
           return summarizeQueryResult(queryResult).reply;
         },
       };
+
+      // Voice synthesis echo: Dialogflow sends "speak this text: ..." here
+      // and reads back the rest of the text in the agent's Settings voice.
+      if (request.intentName === SPEAK_INTENT_NAME) {
+        res.status(200).json({
+          fulfillmentText: stripSpeakPrefix(request.text),
+        });
+        return;
+      }
 
       const { source } = request;
       const isTelephony = source === TELEPHONY_SOURCE;
