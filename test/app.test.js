@@ -5,6 +5,7 @@ import test from 'node:test';
 
 import { createApp } from '../src/app.js';
 import { DIALOGFLOW_ERROR_REPLY } from '../src/bot.js';
+import { HELP_REPLY } from '../src/help.js';
 
 const SIGNING_SECRET = 'test-signing-secret';
 const AGENT_REPLY = 'Hello from the mocked Dialogflow agent.';
@@ -142,7 +143,7 @@ function dmPayload({ eventId = 'Ev-dm-1', text = 'hello' } = {}) {
 
 function mentionPayload({
   eventId = 'Ev-mention-1',
-  text = '<@U0BOT> help',
+  text = '<@U0BOT> hello',
 } = {}) {
   return {
     type: 'event_callback',
@@ -211,7 +212,7 @@ test('channel mention strips the bot mention and replies in a thread', async (t)
   await ctx.app.locals.waitForIdle();
 
   assert.equal(ctx.calls.detectIntent.length, 1);
-  assert.equal(ctx.calls.detectIntent[0].text, 'help');
+  assert.equal(ctx.calls.detectIntent[0].text, 'hello');
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'C1',
@@ -518,6 +519,35 @@ test('say that out loud uploads a voice clip in the same DM after a reply', asyn
   );
   assert.equal(ctx.calls.postMessage.length, 1);
   assert.equal(ctx.calls.postMessage[0].text, MODEL_REPLY);
+});
+
+test('help and commands questions get the real command list before Dialogflow', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: 'Generic help text.',
+      isFallback: false,
+    }),
+    ai: async () => MODEL_REPLY,
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-help-1', text: 'What are the commands to open website' }),
+  );
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-help-2', text: 'help' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.detectIntent.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.deepEqual(ctx.calls.postMessage, [
+    { channel: 'D1', text: HELP_REPLY, threadTs: undefined },
+    { channel: 'D1', text: HELP_REPLY, threadTs: undefined },
+  ]);
 });
 
 test('passes recent thread messages to the model for follow-ups', async (t) => {
