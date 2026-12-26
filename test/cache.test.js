@@ -7,6 +7,7 @@ import {
   SPORTS_CACHE_TTL_MS,
   SPORTS_MAX_AGE_MS,
   WEATHER_CACHE_TTL_MS,
+  WEATHER_STALE_MAX_AGE_MS,
 } from '../src/cache.js';
 import {
   ESPN_SCOREBOARD_URLS,
@@ -39,7 +40,7 @@ function scoreboardEvent({
 
 const vikings = { key: 'vikings', name: 'Vikings', league: 'nfl', abbreviation: 'min' };
 
-test('weather cache uses a copy under 15 minutes and refetches after that', async () => {
+test('weather cache uses a copy under 30 minutes and refetches after that', async () => {
   let now = 1_000_000;
   const calls = [];
   const cache = createPreloadCache({
@@ -57,16 +58,60 @@ test('weather cache uses a copy under 15 minutes and refetches after that', asyn
   now += 60_000;
   const second = await cache.getWeather('minneapolis', { timeoutMs: 1500 });
   assert.equal(second.phrase, 'cloudy');
-  assert.equal(calls.length, 1, 'under 15 minutes uses the cached copy');
+  assert.equal(calls.length, 1, 'under 30 minutes uses the cached copy');
 
   now += WEATHER_CACHE_TTL_MS;
   await cache.getWeather('Minneapolis');
-  assert.equal(calls.length, 2, 'after 15 minutes fetches again');
+  assert.equal(calls.length, 2, 'after 30 minutes fetches again');
 
   const status = cache.status();
   assert.equal(status.weather.fresh, true);
   assert.equal(status.weather.ageSeconds, 0);
   assert.ok(status.weather.cities.minneapolis.lastUpdated);
+});
+
+test('weather cache serves the last good copy when a refresh fails or hangs', async () => {
+  let now = 2_000_000;
+  let calls = 0;
+  let fail = false;
+  const cache = createPreloadCache({
+    now: () => now,
+    weatherLookup: async () => {
+      calls += 1;
+      if (fail) {
+        throw new Error('mock weather outage');
+      }
+      return { temperature: 34, phrase: 'cloudy', place: 'Minneapolis' };
+    },
+    logger: { error() {} },
+  });
+
+  await cache.getWeather('Minneapolis', { timeoutMs: 1500 });
+  now += WEATHER_CACHE_TTL_MS + 1;
+  fail = true;
+
+  const stale = await cache.getWeather('Minneapolis', { timeoutMs: 1500 });
+  assert.equal(stale.temperature, 34);
+  assert.equal(stale.stale, true);
+  assert.equal(calls, 2, 'an old copy is used instead of throwing');
+
+  now += WEATHER_STALE_MAX_AGE_MS + 1;
+  await assert.rejects(
+    cache.getWeather('Minneapolis', { timeoutMs: 1500 }),
+    /mock weather outage/,
+  );
+  assert.equal(calls, 3, 'very old copies are not served');
+
+  const hanging = createPreloadCache({
+    weatherLookup: () => new Promise(() => {}),
+    logger: { error() {} },
+  });
+  const startedAt = Date.now();
+  await assert.rejects(
+    hanging.getWeather('Minneapolis', { timeoutMs: 40 }),
+    /timed out/,
+  );
+  assert.ok(Date.now() - startedAt < 500, 'a hung lookup is cut off quickly');
 });
 
 test('news cache serves a copy under 60 minutes and refetches after that', async () => {

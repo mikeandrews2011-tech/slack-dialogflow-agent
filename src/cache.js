@@ -2,7 +2,8 @@ import { searchNewsItems } from './search.js';
 import { fetchSportsSummaries, lookupNextGame } from './sports.js';
 import { DEFAULT_WEATHER_CITY, lookupPhoneWeather } from './weather.js';
 
-export const WEATHER_CACHE_TTL_MS = 15 * 60 * 1000;
+export const WEATHER_CACHE_TTL_MS = 30 * 60 * 1000;
+export const WEATHER_STALE_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 export const NEWS_CACHE_TTL_MS = 60 * 60 * 1000;
 export const SPORTS_CACHE_TTL_MS = 60 * 60 * 1000;
 export const SPORTS_MAX_AGE_MS = 2 * 60 * 60 * 1000;
@@ -18,6 +19,28 @@ function cityKey(city) {
 
 function isoTime(value) {
   return Number.isFinite(value) ? new Date(value).toISOString() : null;
+}
+
+/**
+ * Run a lookup with a hard timeout so a slow network cannot hold the phone
+ * webhook until Dialogflow's cutoff.
+ */
+async function runWithTimeout(task, ms) {
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return task();
+  }
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Weather lookup timed out after ${ms} ms.`)),
+      ms,
+    );
+  });
+  try {
+    return await Promise.race([Promise.resolve().then(task), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -56,24 +79,47 @@ export function createPreloadCache({
 
   async function getWeather(
     city = DEFAULT_WEATHER_CITY,
-    { timeoutMs } = {},
+    {
+      timeoutMs,
+      maxStaleMs = WEATHER_STALE_MAX_AGE_MS,
+    } = {},
   ) {
     const query = String(city ?? '').trim() || DEFAULT_WEATHER_CITY;
     const key = cityKey(query);
     noteCity(key, query);
     const entry = weather.get(key);
-    if (entry && ageOf(entry) < WEATHER_CACHE_TTL_MS) {
+    const age = ageOf(entry);
+    if (entry && age < WEATHER_CACHE_TTL_MS) {
       return entry.data;
     }
-    const data = await weatherLookup(
-      query,
-      Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {},
-    );
-    weather.set(key, { data, updatedAt: now() });
-    if (data?.place) {
-      noteCity(key, data.place);
+    const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
+    try {
+      const data = await runWithTimeout(
+        () =>
+          weatherLookup(
+            query,
+            budget > 0 ? { timeoutMs: budget } : {},
+          ),
+        budget,
+      );
+      weather.set(key, { data, updatedAt: now() });
+      if (data?.place) {
+        noteCity(key, data.place);
+      }
+      return data;
+    } catch (error) {
+      // A stale copy from the warm cache is better than a failure line. The
+      // reply says it is from the last check so it stays honest.
+      if (entry && age <= maxStaleMs) {
+        logger?.warn?.(
+          'Weather live lookup failed for %s; using last good copy: %s',
+          key,
+          error?.message ?? error,
+        );
+        return { ...entry.data, stale: true };
+      }
+      throw error;
     }
-    return data;
   }
 
   async function getNews(query = 'current news', { timeoutMs } = {}) {
