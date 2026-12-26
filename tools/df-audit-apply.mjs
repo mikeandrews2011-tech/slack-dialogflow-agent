@@ -106,7 +106,7 @@ console.log(`patched: ${patched}`);
 let deleted = 0;
 for (const r of plan.removals) {
   const it = byNameBefore.get(r.displayName);
-  await api(it.id, { method: 'DELETE' });
+  await api(`https://dialogflow.googleapis.com/v2/${it.id}`, { method: 'DELETE' });
   deleted++;
   console.log(`  deleted: ${r.displayName} (${r.reason})`);
 }
@@ -141,7 +141,6 @@ let wrongRewrite = 0;
 let missingRefill = 0;
 let wrongRefill = 0;
 let coreMissing = 0;
-let webhookOn = 0;
 for (const r of plan.rewrites) {
   const cur = afterByName.get(r.displayName);
   if (!cur || cur.answer !== r.after) { wrongRewrite++; if (wrongRewrite <= 5) console.log('REWRITE NOT APPLIED:', r.displayName); }
