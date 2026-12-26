@@ -321,7 +321,7 @@ export function createApp({
             intent: 'fast_path',
             durationMs: Date.now() - startedAt,
             ok: true,
-            meta: { fastPath: true, hasAudio: Boolean(audio) },
+            meta: { fastPath: true, path: 'fast_path', hasAudio: Boolean(audio) },
           });
           res.status(200).json({ reply, ...(audio ?? {}) });
           return;
@@ -356,7 +356,7 @@ export function createApp({
           intent: outcome?.intentName || undefined,
           durationMs: Date.now() - startedAt,
           ok: true,
-          meta: { fastPath: false, hasAudio: Boolean(audio) },
+          meta: { fastPath: false, path: outcome?.path || 'ai', hasAudio: Boolean(audio) },
         });
         res.status(200).json({ reply, ...(audio ?? {}) });
       } catch (error) {
@@ -542,7 +542,7 @@ export function createApp({
           intent: request.intentName,
           durationMs: Date.now() - startedAt,
           ok: true,
-          meta: { step: 'speak_echo' },
+          meta: { step: 'speak_echo', path: 'speak_echo' },
         });
         res.status(200).json({
           fulfillmentText: echoed,
@@ -592,7 +592,7 @@ export function createApp({
             intent: request.intentName || 'fast_path',
             durationMs: Date.now() - startedAt,
             ok: true,
-            meta: { fastPath: true, providerSource: source },
+            meta: { fastPath: true, path: 'fast_path', providerSource: source },
           });
           res.status(200).json(fastReply);
           return;
@@ -643,7 +643,7 @@ export function createApp({
         durationMs: Date.now() - startedAt,
         ok: !callError,
         error: callError || undefined,
-        meta: { providerSource: source },
+        meta: { providerSource: source, path: outcome?.path || 'error' },
       });
       res.status(200).json(webhookReply);
     },
@@ -855,6 +855,16 @@ export function createApp({
         uploadFile,
         transcribe,
         downloadFile,
+        fastPath: (text) =>
+          runPhoneFastPath({
+            text,
+            now: webhookNow,
+            radioLookup: webhookRadioLookup,
+            newsSearch: preloadCache.getNews,
+            weatherLookup: preloadCache.getWeather,
+            readSports: () => preloadCache.readSports(),
+            logger,
+          }),
         eventLogger,
         logger,
       }).catch((error) => {
