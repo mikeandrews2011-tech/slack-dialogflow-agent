@@ -49,7 +49,7 @@ export function sanitizeVoiceReply(text) {
   }
 
   // Keep at most 4 sentences and stay inside the speech length limit.
-  const sentences = value.match(/[^.!?]+[.!?]+(?:\s+|$)|[^.!?]+$/g) ?? [value];
+  const sentences = value.split(/(?<=[.!?])\s+/).filter(Boolean);
   let result = '';
   for (const sentence of sentences.slice(0, 4)) {
     const next = `${result} ${sentence.trim()}`.trim();
