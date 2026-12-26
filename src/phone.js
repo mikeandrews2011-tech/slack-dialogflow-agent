@@ -20,7 +20,24 @@ import {
 export const PHONE_RADIO_TIMEOUT_MS = 1200;
 export const PHONE_NEWS_TIMEOUT_MS = 1500;
 export const PHONE_GEMINI_TIMEOUT_MS = 4000;
+export const PHONE_WEATHER_GUARD_MS = 500;
 export const PHONE_GEMINI_TOOL_ROUNDS = 2;
+
+/** Run a task with a hard timeout so the caller always gets a reply. */
+async function withTimeout(task, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Task timed out after ${ms} ms.`)),
+      ms,
+    );
+  });
+  try {
+    return await Promise.race([Promise.resolve().then(task), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export const PHONE_NEWS_FAILED_REPLY =
   'Sorry, I could not get the news right now. Please try again in a moment.';
@@ -359,9 +376,13 @@ export async function runPhoneFastPath({
   const weather = parseWeatherQuestion(normalized);
   if (weather.matched) {
     try {
-      const current = await weatherLookup(weather.city, {
-        timeoutMs: PHONE_WEATHER_TIMEOUT_MS,
-      });
+      const current = await withTimeout(
+        () =>
+          weatherLookup(weather.city, {
+            timeoutMs: PHONE_WEATHER_TIMEOUT_MS,
+          }),
+        PHONE_WEATHER_TIMEOUT_MS + PHONE_WEATHER_GUARD_MS,
+      );
       return { handled: true, reply: formatWeatherReply(current) };
     } catch (error) {
       logger?.error?.(

@@ -1,7 +1,7 @@
 export const GEOCODING_API_URL =
   'https://geocoding-api.open-meteo.com/v1/search';
 export const FORECAST_API_URL = 'https://api.open-meteo.com/v1/forecast';
-export const PHONE_WEATHER_TIMEOUT_MS = 1500;
+export const PHONE_WEATHER_TIMEOUT_MS = 2500;
 export const DEFAULT_WEATHER_CITY = 'Minneapolis';
 
 export const PHONE_WEATHER_FAILED_REPLY =
@@ -49,7 +49,7 @@ export function weatherCodeToPhrase(code) {
   return '';
 }
 
-export function formatWeatherReply({ temperature, phrase, place } = {}) {
+export function formatWeatherReply({ temperature, phrase, place, stale } = {}) {
   const temp = Math.round(Number(temperature));
   if (!Number.isFinite(temp)) {
     return PHONE_WEATHER_FAILED_REPLY;
@@ -59,6 +59,11 @@ export function formatWeatherReply({ temperature, phrase, place } = {}) {
       .replace(/\s+/g, ' ')
       .trim() || DEFAULT_WEATHER_CITY;
   const condition = String(phrase ?? '').trim();
+  if (stale) {
+    return condition
+      ? `As of my last check, it is ${temp} degrees and ${condition} in ${city}.`
+      : `As of my last check, it is ${temp} degrees in ${city}.`;
+  }
   return condition
     ? `It is ${temp} degrees and ${condition} in ${city} right now.`
     : `It is ${temp} degrees in ${city} right now.`;

@@ -50,6 +50,19 @@ test('formatWeatherReply gives one short sentence with no links', () => {
     'It is 71 degrees in Austin right now.',
   );
   assert.equal(
+    formatWeatherReply({
+      temperature: 34.4,
+      phrase: 'cloudy',
+      place: 'Minneapolis',
+      stale: true,
+    }),
+    'As of my last check, it is 34 degrees and cloudy in Minneapolis.',
+  );
+  assert.equal(
+    formatWeatherReply({ temperature: 71, phrase: '', place: 'Austin', stale: true }),
+    'As of my last check, it is 71 degrees in Austin.',
+  );
+  assert.equal(
     formatWeatherReply({ temperature: 'nope', phrase: 'clear', place: 'Minneapolis' }),
     PHONE_WEATHER_FAILED_REPLY,
   );
@@ -177,5 +190,5 @@ test('lookupPhoneWeather defaults to Minneapolis with no city and fails cleanly'
     /Weather API returned no temperature/,
   );
 
-  assert.equal(PHONE_WEATHER_TIMEOUT_MS, 1500);
+  assert.equal(PHONE_WEATHER_TIMEOUT_MS, 2500);
 });
