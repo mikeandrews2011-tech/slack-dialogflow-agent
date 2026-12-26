@@ -21,6 +21,7 @@ import {
 } from './phone.js';
 import { lookupIheartStations } from './radio.js';
 import { searchNewsItems } from './search.js';
+import { createPreloadCache } from './cache.js';
 import { verifySlackSignature } from './slack.js';
 import { lookupPhoneWeather } from './weather.js';
 import {
@@ -168,11 +169,52 @@ export function createApp({
     typeof webhookOptions.weatherLookup === 'function'
       ? webhookOptions.weatherLookup
       : lookupPhoneWeather;
+  const preloadCache =
+    webhookOptions.cache ??
+    createPreloadCache({
+      weatherLookup: webhookWeatherLookup,
+      newsSearch: webhookNewsSearch,
+      ...(typeof webhookOptions.sportsFetch === 'function'
+        ? { sportsFetcher: webhookOptions.sportsFetch }
+        : {}),
+      ...(typeof webhookOptions.cacheNow === 'function'
+        ? { now: webhookOptions.cacheNow }
+        : {}),
+      logger,
+    });
 
   app.disable('x-powered-by');
 
   app.get('/healthz', (req, res) => {
     res.json({ status: 'ok' });
+  });
+
+  // Warm all phone caches before a call needs them. Protected by the same
+  // shared token as the Dialogflow webhook. GET and POST both work.
+  app.all('/warm', async (req, res) => {
+    if (
+      !tokenMatches(dialogflowWebhookToken, req.get(WEBHOOK_TOKEN_HEADER))
+    ) {
+      res.status(401).json({ error: 'Unauthorized.' });
+      return;
+    }
+    try {
+      const report = await preloadCache.refreshAll();
+      res.status(200).json(report);
+    } catch (error) {
+      logger.error('Warm refresh failed: %s', error?.message ?? error);
+      res.status(500).json({ error: 'Warm refresh failed.' });
+    }
+  });
+
+  app.get('/warm/status', (req, res) => {
+    if (
+      !tokenMatches(dialogflowWebhookToken, req.get(WEBHOOK_TOKEN_HEADER))
+    ) {
+      res.status(401).json({ error: 'Unauthorized.' });
+      return;
+    }
+    res.status(200).json(preloadCache.status());
   });
 
   // Dialogflow ES webhook for phone gateways and other voice integrations.
@@ -238,8 +280,9 @@ export function createApp({
               text: request.text,
               now: webhookNow,
               radioLookup: webhookRadioLookup,
-              newsSearch: webhookNewsSearch,
-              weatherLookup: webhookWeatherLookup,
+              newsSearch: preloadCache.getNews,
+              weatherLookup: preloadCache.getWeather,
+              readSports: () => preloadCache.readSports(),
               logger,
             }),
           ),
