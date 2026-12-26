@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { HELP_REPLY, isHelpRequest } from './help.js';
 import {
   parseVoiceRequest,
   sendVoiceClip,
@@ -202,6 +203,20 @@ export async function processSlackEvent(
     } catch (error) {
       logger.error('Pending action check failed: %s', error?.message ?? error);
     }
+  }
+
+  // Help and command questions get the real command list, before Dialogflow.
+  if (isHelpRequest(inputText)) {
+    try {
+      await replyToSlack(HELP_REPLY);
+    } catch (error) {
+      logger.error('Slack reply failed: %s', error?.message ?? error);
+    }
+    if (memory) {
+      memory.add(message.conversationKey, 'user', inputText);
+      memory.add(message.conversationKey, 'model', HELP_REPLY);
+    }
+    return true;
   }
 
   let result;

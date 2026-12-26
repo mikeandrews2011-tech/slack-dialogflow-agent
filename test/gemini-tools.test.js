@@ -250,17 +250,62 @@ test('createGroundedSearch rejects HTTP errors and empty results', async () => {
   const lookup = createGroundedSearch({
     apiKey: 'test-gemini-key',
     fetchImpl: async () => new Response('denied', { status: 429 }),
+    fallback: null,
   });
   await assert.rejects(lookup('news'), /Gemini search returned HTTP 429/);
 
   const empty = createGroundedSearch({
     apiKey: 'test-gemini-key',
     fetchImpl: async () => jsonResponse({ candidates: [] }),
+    fallback: null,
   });
   await assert.rejects(empty('news'), /Gemini search returned no text/);
 
   assert.throws(
     () => createGroundedSearch({ apiKey: '  ' }),
     /A Gemini API key is required/,
+  );
+});
+
+test('createGroundedSearch falls back to keyless search when Gemini fails', async () => {
+  const warnings = [];
+  const fallbackCalls = [];
+  const lookup = createGroundedSearch({
+    apiKey: 'test-gemini-key',
+    fetchImpl: async () => new Response('denied', { status: 400 }),
+    logger: {
+      warn(message, detail) {
+        warnings.push({ message, detail });
+      },
+    },
+    fallback: async (query) => {
+      fallbackCalls.push(query);
+      return 'Headlines: one, two.';
+    },
+  });
+
+  const reply = await lookup('Can you search internet tell me current news');
+
+  assert.equal(reply, 'Headlines: one, two.');
+  assert.deepEqual(fallbackCalls, [
+    'Can you search internet tell me current news',
+  ]);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0].message, /Using keyless web search/);
+});
+
+test('createGroundedSearch reports when both grounded and keyless search fail', async () => {
+  const lookup = createGroundedSearch({
+    apiKey: 'test-gemini-key',
+    fetchImpl: async () => new Response('denied', { status: 429 }),
+    logger: silentLogger,
+    fallback: async () => {
+      throw new Error('news feed down');
+    },
+  });
+
+  await assert.rejects(
+    lookup('current news'),
+    /Web search failed\. Grounded: Gemini search returned HTTP 429\. Keyless: news feed down/,
   );
 });

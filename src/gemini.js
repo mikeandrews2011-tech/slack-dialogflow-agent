@@ -1,3 +1,5 @@
+import { searchWeb } from './search.js';
+
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const MAX_REPLY_CHARS = 3500;
 const MAX_TOOL_ROUNDS = 4;
@@ -14,7 +16,7 @@ export const GEMINI_SYSTEM_PROMPT = [
 ].join(' ');
 
 const GEMINI_TOOLS_PROMPT = [
-  'You can use tools to look up current facts on the web with Google Search,',
+  'You can use tools to look up current facts on the web with Google Search (web_lookup). Always call web_lookup when the user asks to search the internet, search for something, look something up, or asks for current news or headlines.',
   'open a web page to read its title, summary, and numbered links (web_open) and go back with web_back (when the user says "open a website" with no address, it opens https://www.iheart.com),',
   'find iHeartRadio station links with iheart_station for "play z100 chicago" or "iheart z100",',
   'keep a short to-do list for each Slack user, tell the current date and time in Chicago,',
@@ -107,15 +109,12 @@ export function createGroundedSearch({
   model = DEFAULT_GEMINI_MODEL,
   fetchImpl = fetch,
   timeoutMs = 15000,
+  fallback = searchWeb,
+  logger = console,
 }) {
   const { key, modelName } = readKeyAndModel(apiKey, model);
 
-  return async function lookup(query) {
-    const question = typeof query === 'string' ? query.trim() : '';
-    if (!question) {
-      throw new Error('Search text must not be empty.');
-    }
-
+  async function groundedLookup(question) {
     const response = await fetchImpl(modelUrl(modelName), {
       method: 'POST',
       headers: {
@@ -153,6 +152,34 @@ export function createGroundedSearch({
         : reply;
 
     return truncateReply(withSources);
+  }
+
+  return async function lookup(query) {
+    const question = typeof query === 'string' ? query.trim() : '';
+    if (!question) {
+      throw new Error('Search text must not be empty.');
+    }
+
+    try {
+      return await groundedLookup(question);
+    } catch (error) {
+      if (typeof fallback !== 'function') {
+        throw error;
+      }
+      logger?.warn?.(
+        'Gemini grounded search failed (%s). Using keyless web search.',
+        error?.message ?? error,
+      );
+      try {
+        return truncateReply(
+          await fallback(question, { fetchImpl, timeoutMs }),
+        );
+      } catch (fallbackError) {
+        throw new Error(
+          `Web search failed. Grounded: ${error?.message ?? error} Keyless: ${fallbackError?.message ?? fallbackError}`,
+        );
+      }
+    }
   };
 }
 
