@@ -195,6 +195,12 @@ export async function processSlackEvent(
     }
   }
 
+  // The Dialogflow agent voice is tried first for every voice clip.
+  const synthesizeVoice =
+    typeof dialogflow?.synthesizeVoice === 'function'
+      ? (text) => dialogflow.synthesizeVoice(text)
+      : undefined;
+
   // Voice clip commands are handled here, before Dialogflow.
   const voiceRequest = parseVoiceRequest(messageText);
   if (voiceRequest) {
@@ -218,6 +224,7 @@ export async function processSlackEvent(
       }
       await sendVoiceClip({
         speech,
+        synthesizeVoice,
         uploadFile,
         postMessage,
         channel: message.channel,
@@ -230,6 +237,7 @@ export async function processSlackEvent(
     }
     await sendVoiceClip({
       speech,
+      synthesizeVoice,
       uploadFile,
       postMessage,
       channel: message.channel,
@@ -250,6 +258,7 @@ export async function processSlackEvent(
     if (voiceAnswer) {
       await sendVoiceClip({
         speech,
+        synthesizeVoice,
         uploadFile,
         postMessage,
         channel: message.channel,

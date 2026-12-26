@@ -206,9 +206,7 @@ function main() {
       );
     }
     console.log(
-      speech.geminiTtsModel
-        ? `Voice clips on: Gemini TTS (${speech.geminiTtsModel}) first, Google Translate as fallback.`
-        : 'Voice clips on: Google Translate TTS (no GEMINI_API_KEY for Gemini TTS).',
+      'Voice clips use the Dialogflow agent voice (Settings, Speech) first, then Gemini TTS or Google Translate.',
     );
     console.log(
       transcribe

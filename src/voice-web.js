@@ -261,6 +261,7 @@ export function renderVoicePage(token) {
   var chunks = [];
   var heardText = '';
   var recordDiscard = false;
+  var currentAudio = null;
 
   function setStatus(text, isError) {
     statusEl.textContent = text;
@@ -303,6 +304,10 @@ export function renderVoicePage(token) {
     if (stream) {
       stream.getTracks().forEach(function (track) { try { track.stop(); } catch (e) {} });
       stream = null;
+    }
+    if (currentAudio) {
+      try { currentAudio.pause(); } catch (e) {}
+      currentAudio = null;
     }
     if ('speechSynthesis' in window) {
       try { window.speechSynthesis.cancel(); } catch (e) {}
@@ -362,6 +367,31 @@ export function renderVoicePage(token) {
     }
   }
 
+  // Play the reply audio made by the Dialogflow agent voice. If the reply has
+  // no audio, the browser voice (speak) is used instead.
+  function playAudio(base64, mime, after) {
+    setStatus('Speaking...');
+    var done = false;
+    function finish() {
+      if (done) return;
+      done = true;
+      currentAudio = null;
+      if (running) setTimeout(after, 250);
+    }
+    try {
+      var audio = new Audio('data:' + (mime || 'audio/mpeg') + ';base64,' + base64);
+      currentAudio = audio;
+      audio.onended = finish;
+      audio.onerror = finish;
+      var playing = audio.play();
+      if (playing && typeof playing.catch === 'function') {
+        playing.catch(finish);
+      }
+    } catch (e) {
+      finish();
+    }
+  }
+
   var SR_broken = false;
 
   function returnToListening() {
@@ -395,7 +425,15 @@ export function renderVoicePage(token) {
         }
         var reply = result.data.reply;
         addLog('bot', reply);
-        speak(reply, returnToListening);
+        if (result.data.audioBase64) {
+          playAudio(
+            result.data.audioBase64,
+            result.data.audioMime || 'audio/mpeg',
+            returnToListening
+          );
+        } else {
+          speak(reply, returnToListening);
+        }
       })
       .catch(function (error) {
         addLog('note', error.message || 'Something went wrong.');
