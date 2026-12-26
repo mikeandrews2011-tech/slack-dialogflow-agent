@@ -23,7 +23,24 @@ import { lookupIheartStations } from './radio.js';
 import { searchNewsItems } from './search.js';
 import { createPreloadCache } from './cache.js';
 import { verifySlackSignature } from './slack.js';
+import { MAX_AUDIO_BYTES } from './transcribe.js';
 import { lookupPhoneWeather } from './weather.js';
+import {
+  createVoiceToken,
+  extractVoiceAudio,
+  MAX_VOICE_SESSION_CHARS,
+  MAX_VOICE_TEXT_CHARS,
+  renderVoicePage,
+  sanitizeVoiceReply,
+  VOICE_FALLBACK_REPLY,
+  VOICE_TOKEN_HEADER,
+  VOICE_TRANSCRIBE_BODY_LIMIT,
+  VOICE_TRANSCRIBE_BAD_TYPE,
+  VOICE_TRANSCRIBE_EMPTY,
+  VOICE_TRANSCRIBE_FAILED,
+  VOICE_TRANSCRIBE_NOT_CONFIGURED,
+  VOICE_TRANSCRIBE_TOO_BIG,
+} from './voice-web.js';
 import {
   buildWebhookResponse,
   parseWebhookRequest,
@@ -99,6 +116,8 @@ export function createApp({
   transcribe,
   downloadFile,
   dialogflowWebhookToken,
+  voiceToken,
+  voiceOptions = {},
   webhookMemory,
   webhookOptions = {},
   googleAuth = {},
@@ -183,11 +202,133 @@ export function createApp({
       logger,
     });
 
+  const resolvedVoiceToken =
+    (typeof voiceToken === 'string' && voiceToken.trim()) ||
+    (typeof voiceOptions.token === 'string' && voiceOptions.token.trim()) ||
+    createVoiceToken();
+  const voiceMemory =
+    voiceOptions.memory ??
+    createConversationMemory({
+      maxMessages: 8,
+      maxConversations: WEBHOOK_MAX_CONVERSATIONS,
+      ttlMs: WEBHOOK_MEMORY_TTL_MS,
+    });
+
   app.disable('x-powered-by');
 
   app.get('/healthz', (req, res) => {
     res.json({ status: 'ok' });
   });
+
+  function requireVoiceToken(req, res, next) {
+    if (!tokenMatches(resolvedVoiceToken, req.get(VOICE_TOKEN_HEADER))) {
+      res.status(401).json({ error: 'Unauthorized.' });
+      return;
+    }
+    next();
+  }
+
+  // Public voice chat page for the browser. The page gets the API token from
+  // the embedded meta tag or from GET /voice/config.
+  app.get('/voice', (req, res) => {
+    res.status(200).type('html').send(renderVoicePage(resolvedVoiceToken));
+  });
+
+  app.get('/voice/config', (req, res) => {
+    res.status(200).json({ token: resolvedVoiceToken });
+  });
+
+  // Live voice chat: text in, short speakable reply out. Uses the shared brain
+  // with its own per-session memory key so Slack and phone history stay apart.
+  app.post(
+    '/voice/answer',
+    requireVoiceToken,
+    express.json({ limit: '16kb' }),
+    async (req, res) => {
+      const sessionId =
+        typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+      const text =
+        typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+      if (!sessionId || sessionId.length > MAX_VOICE_SESSION_CHARS) {
+        res.status(400).json({ error: 'Missing session.' });
+        return;
+      }
+      if (!text || text.length > MAX_VOICE_TEXT_CHARS) {
+        res.status(400).json({ error: 'Say something short and try again.' });
+        return;
+      }
+      try {
+        const outcome = await answerMessage({
+          text,
+          userId: `voice-web:${sessionId}`,
+          conversationKey: `voice-web:${sessionId}`,
+          sessionId: `voice-web-${sessionId}`,
+          dialogflow,
+          ai,
+          backupAi,
+          memory: voiceMemory,
+          logger,
+        });
+        const reply = sanitizeVoiceReply(outcome?.reply) || VOICE_FALLBACK_REPLY;
+        res.status(200).json({ reply });
+      } catch (error) {
+        logger.error('Voice answer failed: %s', error?.message ?? error);
+        res.status(500).json({ error: VOICE_FALLBACK_REPLY });
+      }
+    },
+  );
+
+  // Live voice chat fallback: raw audio or multipart audio goes to the same
+  // Groq Whisper client that Slack voice clips use.
+  app.post(
+    '/voice/transcribe',
+    requireVoiceToken,
+    express.raw({ type: () => true, limit: VOICE_TRANSCRIBE_BODY_LIMIT }),
+    async (req, res) => {
+      if (!transcribe || typeof transcribe.transcribe !== 'function') {
+        res.status(503).json({ error: VOICE_TRANSCRIBE_NOT_CONFIGURED });
+        return;
+      }
+      const contentType = String(req.get('content-type') ?? '');
+      const isMultipart = /^multipart\/form-data/i.test(contentType);
+      const isAudio = /^(?:audio\/|application\/octet-stream)/i.test(contentType);
+      if (!isMultipart && !isAudio) {
+        res.status(415).json({ error: VOICE_TRANSCRIBE_BAD_TYPE });
+        return;
+      }
+      let clip = null;
+      try {
+        clip = extractVoiceAudio(req);
+      } catch {
+        clip = null;
+      }
+      if (!clip) {
+        res.status(400).json({ error: VOICE_TRANSCRIBE_BAD_TYPE });
+        return;
+      }
+      if (clip.audio.length > MAX_AUDIO_BYTES) {
+        res.status(413).json({ error: VOICE_TRANSCRIBE_TOO_BIG });
+        return;
+      }
+      try {
+        const text = String(
+          (await transcribe.transcribe({
+            audio: clip.audio,
+            mimeType: clip.mimeType,
+            filename: clip.filename,
+          })) ?? '',
+        ).trim();
+        if (!text) {
+          res.status(422).json({ error: VOICE_TRANSCRIBE_EMPTY });
+          return;
+        }
+        res.status(200).json({ text });
+      } catch (error) {
+        logger.error('Voice transcription failed: %s', error?.message ?? error);
+        res.status(502).json({ error: VOICE_TRANSCRIBE_FAILED });
+      }
+    },
+  );
 
   // Warm all phone caches before a call needs them. Protected by the same
   // shared token as the Dialogflow webhook. GET and POST both work.
@@ -568,6 +709,19 @@ export function createApp({
   app.use((error, req, res, next) => {
     if (res.headersSent) {
       next(error);
+      return;
+    }
+
+    const isVoiceApi =
+      typeof req.path === 'string' && req.path.startsWith('/voice/');
+    if (isVoiceApi) {
+      const status = error?.status === 413 ? 413 : error?.status === 400 ? 400 : 500;
+      res.status(status).json({
+        error:
+          status === 413
+            ? 'That request is too large.'
+            : 'Request failed.',
+      });
       return;
     }
 
