@@ -1,0 +1,133 @@
+import { GEMINI_SYSTEM_PROMPT } from './gemini.js';
+
+export const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
+export const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b';
+
+const MAX_REPLY_CHARS = 3500;
+const MAX_TOKENS = 300;
+
+export const GROQ_SYSTEM_PROMPT = [
+  GEMINI_SYSTEM_PROMPT,
+  'Reply in plain text only.',
+  'Do not use Markdown, bullet symbols, or code fences.',
+  'Never show tokens, secrets, links, or long IDs.',
+].join(' ');
+
+// Questions that need a tool (Gmail, Calendar, Drive, Sheets, web lookup,
+// web pages, iHeartRadio, to-do list, time, news) stay on the Gemini path.
+const TOOL_PATTERNS = [
+  /\b(?:gmail|e-?mails?|inbox|unread|mailbox|mail)\b/i,
+  /\b(?:calendar|meetings?|appointments?|schedule)\b/i,
+  /\b(?:google\s+drive|my\s+drive|drive|folders?|my\s+files?)\b/i,
+  /\b(?:google\s+sheets?|spreadsheets?|sheets?)\b/i,
+  /\b(?:search|google|look\s*up|lookup|internet|online|web|website|webpage|web\s+page|url|links?|https?|browse)\b/i,
+  /^open\b/i,
+  /\b(?:go\s+back|iheart(?:radio)?|radio|stations?|play|music|songs?|stream|fm)\b/i,
+  /\b(?:to-?dos?|tasks?|list|remind(?:er)?s?)\b/i,
+  /\b(?:news|headlines?|weather|forecast|stocks?|scores?|latest|breaking|current)\b/i,
+  /\b(?:time|date|today|tomorrow|tonight)\b/i,
+];
+
+/**
+ * True when the question may need the Gemini toolbox. When unsure, return
+ * true so the tool path keeps working.
+ */
+export function needsTools(text) {
+  const value = String(text ?? '').trim();
+  if (!value) {
+    return true;
+  }
+  return TOOL_PATTERNS.some((pattern) => pattern.test(value));
+}
+
+function cleanGroqText(text) {
+  return String(text ?? '')
+    .replace(/```[a-z0-9-]*\n?/gi, '')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/(^|\s)[*_]([^*_\n]+)[*_](?=\s|$)/g, '$1$2')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Small Groq chat completions client. It uses the OpenAI-compatible API with
+ * the key in a header, so the key stays out of URLs and logs.
+ */
+export function createGroqService({
+  apiKey,
+  model = DEFAULT_GROQ_MODEL,
+  fetchImpl = fetch,
+  timeoutMs = 15000,
+} = {}) {
+  const key = typeof apiKey === 'string' ? apiKey.trim() : '';
+  if (!key) {
+    throw new Error('A Groq API key is required.');
+  }
+  const modelName =
+    (typeof model === 'string' ? model.trim() : '') || DEFAULT_GROQ_MODEL;
+
+  return {
+    model: modelName,
+
+    async generateReply({ text, history = [], timeoutMs: timeoutOverride } = {}) {
+      const message = typeof text === 'string' ? text.trim() : '';
+      if (!message) {
+        throw new Error('Message text must not be empty.');
+      }
+      const requestTimeoutMs =
+        Number.isFinite(timeoutOverride) && timeoutOverride > 0
+          ? timeoutOverride
+          : timeoutMs;
+
+      const messages = [{ role: 'system', content: GROQ_SYSTEM_PROMPT }];
+      for (const entry of Array.isArray(history) ? history : []) {
+        if (
+          (entry?.role === 'user' || entry?.role === 'model') &&
+          typeof entry?.text === 'string' &&
+          entry.text.trim()
+        ) {
+          messages.push({
+            role: entry.role === 'model' ? 'assistant' : 'user',
+            content: entry.text.trim(),
+          });
+        }
+      }
+      messages.push({ role: 'user', content: message });
+
+      const response = await fetchImpl(GROQ_API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${key}`,
+        },
+        body: JSON.stringify({
+          model: modelName,
+          messages,
+          max_tokens: MAX_TOKENS,
+          temperature: 0.4,
+        }),
+        signal: AbortSignal.timeout(requestTimeoutMs),
+      });
+
+      if (!response.ok) {
+        throw new Error(`Groq API returned HTTP ${response.status}.`);
+      }
+
+      const data = await response.json().catch(() => null);
+      const content = data?.choices?.[0]?.message?.content;
+      const reply = cleanGroqText(typeof content === 'string' ? content : '');
+      if (!reply) {
+        throw new Error('Groq API returned no text.');
+      }
+      return reply.length > MAX_REPLY_CHARS
+        ? `${reply.slice(0, MAX_REPLY_CHARS - 1)}…`
+        : reply;
+    },
+  };
+}

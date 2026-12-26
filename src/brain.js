@@ -1,3 +1,4 @@
+import { needsTools } from './groq.js';
 import { HELP_REPLY, isHelpRequest } from './help.js';
 
 export const DIALOGFLOW_ERROR_REPLY =
@@ -5,8 +6,8 @@ export const DIALOGFLOW_ERROR_REPLY =
 
 /**
  * One shared brain for Slack and the phone webhook. It handles pending
- * confirmations, the help list, Dialogflow intents, the Gemini fallback, and
- * the short per-conversation history.
+ * confirmations, the help list, Dialogflow intents, the Groq/Gemini fallback,
+ * and the short per-conversation history.
  */
 export async function answerMessage({
   text,
@@ -15,6 +16,7 @@ export async function answerMessage({
   sessionId,
   dialogflow,
   ai,
+  backupAi,
   memory,
   limits = {},
   logger = console,
@@ -81,17 +83,42 @@ export async function answerMessage({
   let reply = result?.reply ?? DIALOGFLOW_ERROR_REPLY;
   let modelFailed = false;
 
-  if (!dialogflowFailed && result?.isFallback && ai) {
-    try {
-      reply = await ai.generateReply({
-        text: inputText,
-        history: memory?.get(memoryKey) ?? [],
-        userId,
-        conversationKey: memoryKey,
-        ...limits,
-      });
-    } catch (error) {
-      logger.error('Gemini request failed: %s', error?.message ?? error);
+  if (!dialogflowFailed && result?.isFallback && (ai || backupAi)) {
+    let answered = false;
+
+    // Plain questions go to Groq first. Tool questions stay on Gemini.
+    if (backupAi && !needsTools(inputText)) {
+      try {
+        reply = await backupAi.generateReply({
+          text: inputText,
+          history: memory?.get(memoryKey) ?? [],
+          userId,
+          conversationKey: memoryKey,
+          ...(Number.isFinite(limits.timeoutMs) && limits.timeoutMs > 0
+            ? { timeoutMs: limits.timeoutMs }
+            : {}),
+        });
+        answered = true;
+      } catch (error) {
+        logger.error('Groq request failed: %s', error?.message ?? error);
+      }
+    }
+
+    if (!answered && ai) {
+      try {
+        reply = await ai.generateReply({
+          text: inputText,
+          history: memory?.get(memoryKey) ?? [],
+          userId,
+          conversationKey: memoryKey,
+          ...limits,
+        });
+      } catch (error) {
+        logger.error('Gemini request failed: %s', error?.message ?? error);
+        modelFailed = true;
+        reply = result.reply;
+      }
+    } else if (!answered && !ai) {
       modelFailed = true;
       reply = result.reply;
     }

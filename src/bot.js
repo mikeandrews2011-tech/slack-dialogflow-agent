@@ -97,7 +97,16 @@ export function extractSlackMessage(payload) {
  */
 export async function processSlackEvent(
   payload,
-  { dialogflow, ai, memory, postMessage, speech, uploadFile, logger = console },
+  {
+    dialogflow,
+    ai,
+    backupAi,
+    memory,
+    postMessage,
+    speech,
+    uploadFile,
+    logger = console,
+  },
 ) {
   const message = extractSlackMessage(payload);
   if (!message) {
@@ -185,6 +194,7 @@ export async function processSlackEvent(
       sessionId: message.sessionId,
       dialogflow,
       ai,
+      backupAi,
       memory,
       logger,
     });
