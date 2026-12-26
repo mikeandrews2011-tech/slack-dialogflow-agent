@@ -6,6 +6,7 @@ import {
   STATION_SEARCH_FAILED_REPLY,
 } from './radio.js';
 import { searchNewsItems } from './search.js';
+import { SPORTS_STALE_REPLY } from './sports.js';
 import { CHICAGO_TIME_ZONE } from './tools.js';
 import {
   DEFAULT_WEATHER_CITY,
@@ -106,6 +107,60 @@ export function parseWeatherQuestion(text) {
     }
   }
   return { matched: false, city: '' };
+}
+
+const SPORTS_TEAM_PATTERNS = [
+  ['bears', /\bbears\b/],
+  ['bulls', /\bbulls\b/],
+  ['cubs', /\bcubs\b/],
+  ['white-sox', /\bwhite sox\b/],
+  ['blackhawks', /\bblackhawks\b/],
+];
+
+const SPORTS_HINT =
+  /\b(?:scores?|doing|plays?|playing|played|games?|won|win|lose|lost|results?|how's|how are|how did|how is|update|latest)\b/;
+
+/**
+ * Find a phone sports question. A team name gives that team, otherwise the
+ * question asks about Chicago sports in general.
+ */
+export function parseSportsQuestion(text) {
+  const value = normalizeText(text);
+  if (!value) {
+    return { matched: false, team: '' };
+  }
+  for (const [team, pattern] of SPORTS_TEAM_PATTERNS) {
+    if (pattern.test(value) && SPORTS_HINT.test(value)) {
+      return { matched: true, team };
+    }
+  }
+  if (
+    /^(?:chicago )?sports(?: today| scores)?$/.test(value) ||
+    /^(?:chicago )?scores(?: today)?$/.test(value) ||
+    /^how are (?:the )?(?:chicago )?teams(?: doing)?$/.test(value)
+  ) {
+    return { matched: true, team: '' };
+  }
+  return { matched: false, team: '' };
+}
+
+/**
+ * Build a short spoken sports reply from cached summaries only. Never makes
+ * a live call. Returns the stale line when no fresh copy is available.
+ */
+export function formatSportsReply(items, team = '') {
+  const list = Array.isArray(items) ? items : [];
+  const summaries = list
+    .map((item) => String(item?.summary ?? '').trim())
+    .filter(Boolean);
+  if (summaries.length === 0) {
+    return SPORTS_STALE_REPLY;
+  }
+  if (team) {
+    const item = list.find((entry) => entry?.key === team);
+    return String(item?.summary ?? '').trim() || SPORTS_STALE_REPLY;
+  }
+  return summaries.join(' ');
 }
 
 function isDateQuestion(text) {
@@ -219,6 +274,7 @@ export async function runPhoneFastPath({
   radioLookup = lookupIheartStations,
   newsSearch = searchNewsItems,
   weatherLookup = lookupPhoneWeather,
+  readSports = () => ({ fresh: false, ageMs: null, items: [] }),
   logger = console,
 } = {}) {
   const raw = String(text ?? '').trim();
@@ -251,6 +307,26 @@ export async function runPhoneFastPath({
       );
       return { handled: true, reply: PHONE_WEATHER_FAILED_REPLY };
     }
+  }
+
+  const sports = parseSportsQuestion(normalized);
+  if (sports.matched) {
+    let cache = { fresh: false, items: [] };
+    try {
+      cache = await readSports();
+    } catch (error) {
+      logger?.error?.(
+        'Phone sports cache read failed: %s',
+        error?.message ?? error,
+      );
+    }
+    if (!cache?.fresh || !Array.isArray(cache.items) || cache.items.length === 0) {
+      return { handled: true, reply: SPORTS_STALE_REPLY };
+    }
+    return {
+      handled: true,
+      reply: formatSportsReply(cache.items, sports.team),
+    };
   }
 
   if (isMusicRequest(raw)) {
