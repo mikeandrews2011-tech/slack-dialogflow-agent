@@ -15,8 +15,8 @@
           "lang": "en",
           "condition": "",
           "speech": [
-            "I can help with Gmail, Calendar, Drive, Sheets, a to-do list, Chicago time, and web lookups. I also answer common questions. Say \"hello\" or just ask me something.",
-            "Send me a direct message or mention me in a channel. Ask me for mail, calendar, files, sheets, a to-do list, the time, or a web lookup."
+            "Here is what I can do. Ask in plain words. Open a website: open example.com. Open a link number: open link 3. Go back: back. Search the web or get news: search for Chicago weather, or what is the current news. Play music: play z100 chicago, or iheart z100. Read email: any unread mail. Send or delete email: email bob@example.com about lunch, or delete the last email from alice. To-do list: add milk to my list, show my list, or mark milk done. Voice reply: say that out loud after a reply, or what time is it out loud. Time: what time is it.",
+            "Send me a direct message or mention me in a channel. Ask in plain words to open a website, search the web, play music, read email, use your to-do list, get a voice reply, or check the time."
           ]
         }
       ],
