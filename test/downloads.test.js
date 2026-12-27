@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
-import { APP_VERSIONS } from '../src/app-versions.js';
+import { APP_VERSIONS, DOWNLOAD_FILES } from '../src/app-versions.js';
 
 const silentLogger = { error() {}, warn() {} };
 
@@ -31,6 +31,7 @@ async function startTestServer(downloadsDir) {
 test('/downloads is a public small page with both app buttons and versions', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'case11-downloads-'));
   fs.writeFileSync(path.join(dir, APP_VERSIONS.windows.filename), Buffer.from('MZ-test-exe'));
+  fs.writeFileSync(path.join(dir, APP_VERSIONS.windows.checkFilename), Buffer.from('@echo off\n'));
   fs.writeFileSync(path.join(dir, APP_VERSIONS.android.filename), Buffer.from('PK-test-apk'));
   const ctx = await startTestServer(dir);
   t.after(async () => {
@@ -46,17 +47,24 @@ test('/downloads is a public small page with both app buttons and versions', asy
   assert.match(html, /Install the app, allow the warning or unknown apps, then tap Talk live in Slack\./);
   assert.match(html, new RegExp(`href="/downloads/${APP_VERSIONS.windows.filename.replace(/\./g, '\\.')}"`));
   assert.match(html, new RegExp(`href="/downloads/${APP_VERSIONS.android.filename.replace(/\./g, '\\.')}"`));
-  assert.match(html, /Download for Windows[\s\S]*v1\.1\.0/);
+  assert.match(html, /Download for Windows[\s\S]*v1\.2\.0/);
   assert.match(html, /Download for Android[\s\S]*v1\.0\.0/);
-  assert.match(html, /CASE11-Voice-Widget-v1\.1\.0\.exe/);
+  assert.match(html, /CASE11-Voice-Widget-v1\.2\.0\.exe/);
+  assert.match(html, /CASE11-Voice-Widget-v1\.2\.0-Check\.cmd/);
   assert.match(html, /CASE11-Voice-Android-v1\.0\.0\.apk/);
   assert.doesNotMatch(html, /xoxb|token|secret|VOICE_TOKEN/i);
 
   const exe = await fetch(`${ctx.baseUrl}${APP_VERSIONS.windows.route}`);
   assert.equal(exe.status, 200);
   assert.equal(exe.headers.get('content-type'), 'application/vnd.microsoft.portable-executable');
-  assert.match(exe.headers.get('content-disposition') ?? '', /attachment; filename="?CASE11-Voice-Widget-v1\.1\.0\.exe"?/);
+  assert.match(exe.headers.get('content-disposition') ?? '', /attachment; filename="?CASE11-Voice-Widget-v1\.2\.0\.exe"?/);
   assert.equal(await exe.text(), 'MZ-test-exe');
+
+  const check = await fetch(`${ctx.baseUrl}${APP_VERSIONS.windows.checkRoute}`);
+  assert.equal(check.status, 200);
+  assert.equal(check.headers.get('content-type'), 'application/octet-stream');
+  assert.match(check.headers.get('content-disposition') ?? '', /attachment; filename="?CASE11-Voice-Widget-v1\.2\.0-Check\.cmd"?/);
+  assert.equal(await check.text(), '@echo off\n');
 
   const apk = await fetch(`${ctx.baseUrl}${APP_VERSIONS.android.route}`);
   assert.equal(apk.status, 200);
@@ -77,6 +85,15 @@ test('backend download versions match the app versions', () => {
     APP_VERSIONS.windows.filename,
     `CASE11-Voice-Widget-v${widgetPackage.version}.exe`,
   );
+  assert.equal(
+    APP_VERSIONS.windows.checkFilename,
+    `CASE11-Voice-Widget-v${widgetPackage.version}-Check.cmd`,
+  );
+  assert.equal(
+    APP_VERSIONS.windows.checkRoute,
+    `/downloads/${APP_VERSIONS.windows.checkFilename}`,
+  );
+  assert.equal(DOWNLOAD_FILES.windowsCheck.filename, APP_VERSIONS.windows.checkFilename);
   assert.equal(APP_VERSIONS.android.version, '1.0.0');
   assert.equal(
     APP_VERSIONS.android.filename,

@@ -7,8 +7,9 @@ secrets
 .gitignore
 dialogflow-agent
 dialogflow-agent.zip
-test
 README.md
 slack-app-manifest.yaml
 Dockerfile
 .dockerignore
+case11-voice-widget/node_modules
+case11-voice-widget/dist
