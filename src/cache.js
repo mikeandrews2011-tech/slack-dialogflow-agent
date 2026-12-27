@@ -10,6 +10,8 @@ export const SPORTS_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 export const NEXT_GAME_TTL_MS = 10 * 60 * 1000;
 export const SEEN_CITY_TTL_MS = 24 * 60 * 60 * 1000;
 export const WARM_TIMEOUT_MS = 8000;
+export const NEWS_REFRESH_ATTEMPTS = 3;
+export const NEWS_REFRESH_RETRY_DELAY_MS = 1000;
 
 function cityKey(city) {
   return String(city ?? '')
@@ -55,6 +57,8 @@ export function createPreloadCache({
   sportsFetcher = fetchSportsSummaries,
   nextGameLookup = lookupNextGame,
   lastGameLookup = lookupLastGame,
+  newsRetryDelayMs = NEWS_REFRESH_RETRY_DELAY_MS,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   logger = console,
 } = {}) {
   const weather = new Map();
@@ -128,15 +132,27 @@ export function createPreloadCache({
     if (news && ageOf(news) < NEWS_CACHE_TTL_MS) {
       return news.data;
     }
-    const items = await newsSearch(
-      query,
-      Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {},
-    );
-    if (!Array.isArray(items) || items.length === 0) {
-      throw new Error('News lookup returned no items.');
+    try {
+      const items = await newsSearch(
+        query,
+        Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {},
+      );
+      if (!Array.isArray(items) || items.length === 0) {
+        throw new Error('News lookup returned no items.');
+      }
+      news = { data: items, updatedAt: now() };
+      return news.data;
+    } catch (error) {
+      // Keep the last good items so the bot still has news to answer with.
+      if (news && Array.isArray(news.data) && news.data.length > 0) {
+        logger?.warn?.(
+          'News live lookup failed; using last good copy: %s',
+          error?.message ?? error,
+        );
+        return news.data;
+      }
+      throw error;
     }
-    news = { data: items, updatedAt: now() };
-    return news.data;
   }
 
   /**
@@ -260,28 +276,49 @@ export function createPreloadCache({
   }
 
   async function refreshNews(results) {
-    try {
-      const items = await newsSearch('current news', {
-        timeoutMs: WARM_TIMEOUT_MS,
-      });
-      if (!Array.isArray(items) || items.length === 0) {
-        throw new Error('News lookup returned no items.');
+    let lastError = null;
+    for (let attempt = 1; attempt <= NEWS_REFRESH_ATTEMPTS; attempt += 1) {
+      try {
+        const items = await newsSearch('current news', {
+          timeoutMs: WARM_TIMEOUT_MS,
+        });
+        if (!Array.isArray(items) || items.length === 0) {
+          throw new Error('News lookup returned no items.');
+        }
+        // Only a good fetch replaces the cache. A failed refresh keeps the
+        // last good items so the bot still has news to answer with.
+        news = { data: items, updatedAt: now() };
+        results.news = {
+          ok: true,
+          items: items.length,
+          updatedAt: isoTime(news.updatedAt),
+        };
+        return;
+      } catch (error) {
+        lastError = error;
+        if (attempt < NEWS_REFRESH_ATTEMPTS) {
+          logger?.warn?.(
+            'Warm news lookup attempt %d/%d failed: %s; retrying in %d ms',
+            attempt,
+            NEWS_REFRESH_ATTEMPTS,
+            error?.message ?? error,
+            newsRetryDelayMs,
+          );
+          await sleep(newsRetryDelayMs);
+        }
       }
-      news = { data: items, updatedAt: now() };
-      results.news = {
-        ok: true,
-        items: items.length,
-        updatedAt: isoTime(news.updatedAt),
-      };
-    } catch (error) {
-      logger?.error?.('Warm news lookup failed: %s', error?.message ?? error);
-      results.news = {
-        ok: false,
-        error: error?.message ?? 'error',
-        keptLastGood: Boolean(news),
-        updatedAt: isoTime(news?.updatedAt),
-      };
     }
+    logger?.error?.(
+      'Warm news lookup failed after %d attempts: %s',
+      NEWS_REFRESH_ATTEMPTS,
+      lastError?.message ?? lastError,
+    );
+    results.news = {
+      ok: false,
+      error: lastError?.message ?? 'error',
+      keptLastGood: Boolean(news),
+      updatedAt: isoTime(news?.updatedAt),
+    };
   }
 
   async function refreshSports(results) {

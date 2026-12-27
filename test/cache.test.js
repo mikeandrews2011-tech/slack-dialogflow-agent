@@ -4,6 +4,8 @@ import test from 'node:test';
 import {
   createPreloadCache,
   NEWS_CACHE_TTL_MS,
+  NEWS_REFRESH_ATTEMPTS,
+  NEWS_REFRESH_RETRY_DELAY_MS,
   SPORTS_CACHE_TTL_MS,
   SPORTS_MAX_AGE_MS,
   WEATHER_CACHE_TTL_MS,
@@ -294,6 +296,83 @@ test('warm refresh updates Minneapolis plus seen cities, news, and sports', asyn
   weatherCalls.length = 0;
   await cache.refreshAll();
   assert.ok(!weatherCalls.includes('Austin'));
+});
+
+test('warm news refresh retries with a short gap and succeeds when a later try works', async () => {
+  assert.equal(NEWS_REFRESH_ATTEMPTS, 3);
+  assert.equal(NEWS_REFRESH_RETRY_DELAY_MS, 1000);
+  const delays = [];
+  let newsCalls = 0;
+  const cache = createPreloadCache({
+    weatherLookup: async () => ({ temperature: 34, phrase: 'cloudy', place: 'Minneapolis' }),
+    newsSearch: async () => {
+      newsCalls += 1;
+      if (newsCalls === 1) {
+        throw new Error('mock news outage');
+      }
+      return [
+        { title: 'Headline', source: '', published: '' },
+        { title: 'Second headline', source: '', published: '' },
+      ];
+    },
+    sportsFetcher: async () => [{ key: 'vikings', team: 'Vikings', summary: 'The Vikings won.' }],
+    sleep: async (ms) => {
+      delays.push(ms);
+    },
+    logger: { error() {}, warn() {} },
+  });
+
+  const report = await cache.refreshAll();
+  assert.equal(report.news.ok, true);
+  assert.equal(report.news.items, 2);
+  assert.equal(newsCalls, 2, 'the second try succeeds');
+  assert.deepEqual(delays, [1000], 'one 1 second gap between tries');
+});
+
+test('warm news refresh marks not ok only after all tries fail and keeps the last good items', async () => {
+  let now = 30_000_000;
+  let newsCalls = 0;
+  let failNews = false;
+  const delays = [];
+  const cache = createPreloadCache({
+    now: () => now,
+    weatherLookup: async () => ({ temperature: 34, phrase: 'cloudy', place: 'Minneapolis' }),
+    newsSearch: async () => {
+      newsCalls += 1;
+      if (failNews) {
+        throw new Error('mock news outage');
+      }
+      return [{ title: 'Last good headline', source: '', published: '' }];
+    },
+    sportsFetcher: async () => [{ key: 'vikings', team: 'Vikings', summary: 'The Vikings won.' }],
+    sleep: async (ms) => {
+      delays.push(ms);
+    },
+    logger: { error() {}, warn() {} },
+  });
+
+  const first = await cache.refreshAll();
+  assert.equal(first.news.ok, true);
+  newsCalls = 0;
+  failNews = true;
+  now += 30 * 60 * 1000;
+
+  const report = await cache.refreshAll();
+  assert.equal(newsCalls, 3, 'three total tries before failing');
+  assert.deepEqual(delays, [1000, 1000], 'two 1 second gaps between the three tries');
+  assert.equal(report.news.ok, false);
+  assert.equal(report.news.keptLastGood, true);
+  assert.match(report.news.error, /mock news outage/);
+  assert.equal(report.news.updatedAt, new Date(30_000_000).toISOString());
+  const status = cache.status();
+  assert.equal(status.news.items, 1, 'last good items stay cached');
+  assert.equal(status.news.lastUpdated, new Date(30_000_000).toISOString());
+
+  // A phone news question still tries live and keeps the last good items if
+  // the live fetch also fails.
+  const items = await cache.getNews('current news', { timeoutMs: 1500 });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].title, 'Last good headline');
 });
 
 test('warm failures keep the last good cache and readSports goes stale after 2 hours', async () => {
