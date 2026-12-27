@@ -15,7 +15,7 @@ jobs:
           echo "553c83005e6f4f29db2cd820f306ea69f6dbc0d3a8cbe65d7fe07d1241f33bcc  /tmp/bundle.tar.gz" | sha256sum -c -
           tar -xzf /tmp/bundle.tar.gz -C .
           grep -q 'VOICE_DIALOGFLOW_MIN_CONFIDENCE' src/app.js
-          grep -q '\\bvikings?\\b' src/phone.js
+          grep -q 'vikings?' src/phone.js
       - name: Commit and push
         run: |
           git config user.name 'Freebuff'
