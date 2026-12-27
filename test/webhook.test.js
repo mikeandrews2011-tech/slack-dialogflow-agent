@@ -133,6 +133,15 @@ async function postWebhook(baseUrl, body, { token = TOKEN } = {}) {
   });
 }
 
+function telephonyReply(text) {
+  return {
+    fulfillmentText: text,
+    fulfillmentMessages: [
+      { platform: 'TELEPHONY', telephonySynthesizeSpeech: { text } },
+    ],
+  };
+}
+
 test('GOOGLE_TELEPHONY gets a TELEPHONY message with short clean speech', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({
@@ -154,8 +163,11 @@ test('GOOGLE_TELEPHONY gets a TELEPHONY message with short clean speech', async 
 
   assert.equal(response.status, 200);
   const data = await response.json();
-  assert.deepEqual(Object.keys(data), ['fulfillmentText']);
+  assert.deepEqual(Object.keys(data), ['fulfillmentText', 'fulfillmentMessages']);
   const spoken = data.fulfillmentText;
+  assert.deepEqual(data.fulfillmentMessages, [
+    { platform: 'TELEPHONY', telephonySynthesizeSpeech: { text: spoken } },
+  ]);
   assert.match(spoken, /Z100/);
   assert.match(spoken, /New York/);
   assert.doesNotMatch(spoken, /https?:\/\//);
@@ -316,7 +328,7 @@ test('caller text is not logged and bad requests are rejected', async (t) => {
   );
   assert.equal(telephony.status, 200);
   const data = await telephony.json();
-  assert.deepEqual(data, { fulfillmentText: 'Fallback.' });
+  assert.deepEqual(data, telephonyReply('Fallback.'));
   assert.ok(DIALOGFLOW_ERROR_REPLY.length > 0);
   assert.ok(WEBHOOK_UNAVAILABLE_REPLY.length > 0);
 });
@@ -339,7 +351,7 @@ test('empty queryText returns 200 instead of 400', async (t) => {
   );
   assert.equal(phone.status, 200);
   const phoneData = await phone.json();
-  assert.deepEqual(phoneData, { fulfillmentText: WEBHOOK_EMPTY_INPUT_REPLY });
+  assert.deepEqual(phoneData, telephonyReply(WEBHOOK_EMPTY_INPUT_REPLY));
 
   const other = await postWebhook(
     ctx.baseUrl,
@@ -405,8 +417,11 @@ test('phone music requests use the radio fast path and speak up to 3 stations', 
   );
   assert.equal(music.status, 200);
   const musicData = await music.json();
-  assert.deepEqual(Object.keys(musicData), ['fulfillmentText']);
+  assert.deepEqual(Object.keys(musicData), ['fulfillmentText', 'fulfillmentMessages']);
   const musicSpoken = musicData.fulfillmentText;
+  assert.deepEqual(musicData.fulfillmentMessages, [
+    { platform: 'TELEPHONY', telephonySynthesizeSpeech: { text: musicSpoken } },
+  ]);
   assert.match(musicSpoken, /Z100/);
   assert.match(musicSpoken, /103\.5 Kiss FM/);
   assert.match(musicSpoken, /KIIS FM/);
@@ -448,8 +463,11 @@ test('phone news requests use keyless Google News RSS and speak 2 to 3 headlines
   );
   assert.equal(response.status, 200);
   const data = await response.json();
-  assert.deepEqual(Object.keys(data), ['fulfillmentText']);
+  assert.deepEqual(Object.keys(data), ['fulfillmentText', 'fulfillmentMessages']);
   const spoken = data.fulfillmentText;
+  assert.deepEqual(data.fulfillmentMessages, [
+    { platform: 'TELEPHONY', telephonySynthesizeSpeech: { text: spoken } },
+  ]);
   assert.match(spoken, /Storm hits Chicago & suburbs/);
   assert.match(spoken, /City council votes on budget/);
   assert.match(spoken, /Third headline/);
@@ -497,7 +515,7 @@ test('phone plain questions use Groq with the phone timeout, and fast paths skip
   );
   assert.equal(plain.status, 200);
   const data = await plain.json();
-  assert.deepEqual(data, { fulfillmentText: 'Groq phone answer.' });
+  assert.deepEqual(data, telephonyReply('Groq phone answer.'));
   assert.equal(ctx.calls.backupAi.length, 1);
   assert.equal(ctx.calls.backupAi[0].timeoutMs, PHONE_GEMINI_TIMEOUT_MS);
   assert.equal(ctx.calls.ai.length, 0);
@@ -527,9 +545,10 @@ test('phone weather questions use Open-Meteo with a city or default to Minneapol
     }),
   );
   assert.equal(withCity.status, 200);
-  assert.deepEqual(await withCity.json(), {
-    fulfillmentText: 'It is 34 degrees and cloudy in Austin right now.',
-  });
+  assert.deepEqual(
+    await withCity.json(),
+    telephonyReply('It is 34 degrees and cloudy in Austin right now.'),
+  );
   assert.equal(weatherCalls[0].city, 'austin');
   assert.equal(weatherCalls[0].options.timeoutMs, PHONE_WEATHER_TIMEOUT_MS);
 
@@ -538,9 +557,10 @@ test('phone weather questions use Open-Meteo with a city or default to Minneapol
     webhookBody({ text: "What's the weather?", source: TELEPHONY_SOURCE }),
   );
   assert.equal(noCity.status, 200);
-  assert.deepEqual(await noCity.json(), {
-    fulfillmentText: 'It is 34 degrees and cloudy in Minneapolis right now.',
-  });
+  assert.deepEqual(
+    await noCity.json(),
+    telephonyReply('It is 34 degrees and cloudy in Minneapolis right now.'),
+  );
   assert.equal(weatherCalls[1].city, 'Minneapolis');
 
   const snowing = await postWebhook(
@@ -571,9 +591,10 @@ test('phone weather lookup failure speaks a short failure line', async (t) => {
     webhookBody({ text: 'weather', source: TELEPHONY_SOURCE }),
   );
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
-    fulfillmentText: PHONE_WEATHER_FAILED_REPLY,
-  });
+  assert.deepEqual(
+    await response.json(),
+    telephonyReply(PHONE_WEATHER_FAILED_REPLY),
+  );
   assert.equal(ctx.calls.ai.length, 0);
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
 });
@@ -604,9 +625,10 @@ test('phone weather falls back to the last good cached copy when a refresh fails
     }),
   );
   assert.equal(fresh.status, 200);
-  assert.deepEqual(await fresh.json(), {
-    fulfillmentText: 'It is 34 degrees and cloudy in Minneapolis right now.',
-  });
+  assert.deepEqual(
+    await fresh.json(),
+    telephonyReply('It is 34 degrees and cloudy in Minneapolis right now.'),
+  );
   assert.equal(calls, 1);
 
   fail = true;
@@ -622,9 +644,10 @@ test('phone weather falls back to the last good cached copy when a refresh fails
   const elapsed = Date.now() - startedAt;
   assert.equal(stale.status, 200);
   assert.ok(elapsed < 1000, `stale weather reply took ${elapsed}ms`);
-  assert.deepEqual(await stale.json(), {
-    fulfillmentText: 'As of my last check, it is 34 degrees and cloudy in Minneapolis.',
-  });
+  assert.deepEqual(
+    await stale.json(),
+    telephonyReply('As of my last check, it is 34 degrees and cloudy in Minneapolis.'),
+  );
   assert.equal(calls, 2);
   assert.equal(ctx.calls.ai.length, 0);
 });
@@ -643,9 +666,10 @@ test('phone time check and is it morning use the Minneapolis clock', async (t) =
     webhookBody({ text: 'Is it morning?', source: TELEPHONY_SOURCE }),
   );
   assert.equal(morning.status, 200);
-  assert.deepEqual(await morning.json(), {
-    fulfillmentText: 'Yes, it is morning in Minneapolis.',
-  });
+  assert.deepEqual(
+    await morning.json(),
+    telephonyReply('Yes, it is morning in Minneapolis.'),
+  );
 
   current = new Date('2026-12-26T20:05:00Z'); // 2:05 PM Minneapolis
   const afternoon = await postWebhook(
@@ -653,9 +677,10 @@ test('phone time check and is it morning use the Minneapolis clock', async (t) =
     webhookBody({ text: 'is it morning now', source: TELEPHONY_SOURCE }),
   );
   assert.equal(afternoon.status, 200);
-  assert.deepEqual(await afternoon.json(), {
-    fulfillmentText: 'No, it is not morning in Minneapolis.',
-  });
+  assert.deepEqual(
+    await afternoon.json(),
+    telephonyReply('No, it is not morning in Minneapolis.'),
+  );
 
   const timeCheck = await postWebhook(
     ctx.baseUrl,
@@ -732,7 +757,7 @@ test('phone webhook returns a short 200 reply when the brain passes the deadline
   assert.equal(response.status, 200);
   assert.ok(elapsed < 1000, `deadline reply took ${elapsed}ms`);
   const data = await response.json();
-  assert.deepEqual(data, { fulfillmentText: WEBHOOK_TIMEOUT_REPLY });
+  assert.deepEqual(data, telephonyReply(WEBHOOK_TIMEOUT_REPLY));
   // Phone Gemini calls use shorter timeout and fewer tool rounds than Slack.
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].timeoutMs, PHONE_GEMINI_TIMEOUT_MS);
@@ -754,7 +779,7 @@ test('phone order is unchanged: Dialogflow first, then the AI on a fallback inte
     }),
   );
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { fulfillmentText: 'AI phone answer.' });
+  assert.deepEqual(await response.json(), telephonyReply('AI phone answer.'));
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.events.at(-1).kind, 'call');
   assert.equal(ctx.events.at(-1).meta.path, 'ai');
@@ -774,7 +799,7 @@ test('phone order is unchanged: Dialogflow first, then the AI on a fallback inte
     }),
   );
   assert.equal(second.status, 200);
-  assert.deepEqual(await second.json(), { fulfillmentText: 'Set answer.' });
+  assert.deepEqual(await second.json(), telephonyReply('Set answer.'));
   assert.equal(setAnswer.calls.ai.length, 0);
   assert.equal(setAnswer.events.at(-1).meta.path, 'dialogflow');
 });

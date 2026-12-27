@@ -96,16 +96,22 @@ export function cleanSpokenText(
 }
 
 /**
- * Build the Dialogflow ES WebhookResponse. Every caller, including Google
- * Telephony, gets plain fulfillmentText only. Automatic Text to Speech is on
- * in the agent, so the Phone Gateway speaks fulfillmentText like set intents.
- * Telephony replies keep the short spoken cleaning.
+ * Build the Dialogflow ES WebhookResponse. Phone replies include a TELEPHONY
+ * message so the Google Phone Gateway speaks them. Other callers get plain
+ * fulfillmentText. Phone replies keep the short spoken cleaning.
  */
 export function buildWebhookResponse({ reply, source } = {}) {
   const text = String(reply ?? '').trim();
   if (source === TELEPHONY_SOURCE) {
+    const spoken = cleanSpokenText(text) || WEBHOOK_UNAVAILABLE_REPLY;
     return {
-      fulfillmentText: cleanSpokenText(text) || WEBHOOK_UNAVAILABLE_REPLY,
+      fulfillmentText: spoken,
+      fulfillmentMessages: [
+        {
+          platform: 'TELEPHONY',
+          telephonySynthesizeSpeech: { text: spoken },
+        },
+      ],
     };
   }
 

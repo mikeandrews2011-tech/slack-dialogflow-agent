@@ -584,7 +584,12 @@ test('phone path is truthful: fast_path, dialogflow set answer, ai fallback, and
     fulfillmentText: 'Paris.',
   });
   assert.equal(set.status, 200);
-  assert.deepEqual(await set.json(), { fulfillmentText: 'Paris.' });
+  assert.deepEqual(await set.json(), {
+    fulfillmentText: 'Paris.',
+    fulfillmentMessages: [
+      { platform: 'TELEPHONY', telephonySynthesizeSpeech: { text: 'Paris.' } },
+    ],
+  });
   assert.equal(setCtx.calls.ai.length, 0);
   assert.equal(setCtx.events[0].answer, 'Paris.');
   assert.equal(setCtx.events[0].meta.path, 'dialogflow');
@@ -596,7 +601,15 @@ test('phone path is truthful: fast_path, dialogflow set answer, ai fallback, and
   t.after(aiCtx.close);
   const aiCall = await postCall(aiCtx.baseUrl, { text: 'what is the capital of France' });
   assert.equal(aiCall.status, 200);
-  assert.deepEqual(await aiCall.json(), { fulfillmentText: 'AI fallback answer.' });
+  assert.deepEqual(await aiCall.json(), {
+    fulfillmentText: 'AI fallback answer.',
+    fulfillmentMessages: [
+      {
+        platform: 'TELEPHONY',
+        telephonySynthesizeSpeech: { text: 'AI fallback answer.' },
+      },
+    ],
+  });
   assert.equal(aiCtx.calls.ai.length, 1);
   assert.equal(aiCtx.events[0].answer, 'AI fallback answer.');
   assert.equal(aiCtx.events[0].meta.path, 'ai');
@@ -613,7 +626,12 @@ test('phone path is truthful: fast_path, dialogflow set answer, ai fallback, and
     fulfillmentText: 'Paris.',
   });
   assert.equal(failed.status, 200);
-  assert.deepEqual(await failed.json(), { fulfillmentText: 'Paris.' });
+  assert.deepEqual(await failed.json(), {
+    fulfillmentText: 'Paris.',
+    fulfillmentMessages: [
+      { platform: 'TELEPHONY', telephonySynthesizeSpeech: { text: 'Paris.' } },
+    ],
+  });
   assert.equal(failCtx.calls.ai.length, 1);
   assert.equal(failCtx.events[0].answer, 'Paris.');
   assert.equal(failCtx.events[0].meta.path, 'dialogflow');
