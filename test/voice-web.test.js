@@ -157,6 +157,7 @@ test('/voice/answer needs the token and returns a short clean reply', async (t) 
       reply:
         'The capital of France is **Paris**. See [details](https://example.com/paris).\n- First point\n- Second point',
       isFallback: false,
+      confidence: 1,
     }),
     ai: async () => 'AI answer should not be used.',
   });
@@ -366,7 +367,7 @@ test('/voice/answer uses the phone fast paths for weather, time, news, music, an
   const ctx = await startTestServer({
     detectIntentDetailed: async ({ text }) => {
       order.push(`dialogflow:${text}`);
-      return { reply: canned, isFallback: false };
+      return { reply: canned, isFallback: false, confidence: 1 };
     },
     webhookOptions: {
       cache,
@@ -489,6 +490,7 @@ test('/voice/answer asks Dialogflow first and uses its answer', async (t) => {
         reply: 'Hello from Dialogflow.',
         isFallback: false,
         intentName: 'Greeting',
+        confidence: 1,
       };
     },
     backupAi: async () => {
@@ -514,6 +516,91 @@ test('/voice/answer asks Dialogflow first and uses its answer', async (t) => {
     ctx.calls.postMessage[0].text,
     'Voice: hello\nBot: Hello from Dialogflow.',
   );
+});
+
+test('/voice/answer ignores a weak Dialogflow match and lets the AI answer', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: 'Have a good one!',
+      isFallback: false,
+      intentName: 'Chat Goodnight',
+      confidence: 0.79,
+    }),
+    backupAi: async () => 'I can answer that.',
+    ai: async () => 'Gemini answer.',
+  });
+  t.after(ctx.close);
+
+  const response = await postAnswer(ctx.baseUrl, {
+    sessionId: 'weak-1',
+    text: "I'm going to have a Saturday night party tree.",
+  });
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.reply, 'I can answer that.');
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(ctx.calls.backupAi.length, 1);
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('/voice/answer uses Dialogflow set answers at 0.9 confidence or higher', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: 'Hello from Dialogflow.',
+      isFallback: false,
+      intentName: 'Greeting',
+      confidence: 0.9,
+    }),
+    ai: async () => 'AI should not be used.',
+    backupAi: async () => 'Groq should not be used.',
+  });
+  t.after(ctx.close);
+
+  const response = await postAnswer(ctx.baseUrl, { sessionId: 'strong-1', text: 'hello' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { reply: 'Hello from Dialogflow.' });
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.backupAi.length, 0);
+});
+
+test('/voice/answer sends "Viking score" to the scores fast path', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: 'Thanks for the correction. I will use the wild from now on.',
+      isFallback: false,
+      intentName: 'Chat Team Wild - Correction',
+      confidence: 0.659,
+    }),
+    ai: async () => 'AI should not be used.',
+    webhookOptions: {
+      cache: {
+        readSports() {
+          return {
+            fresh: true,
+            ageMs: 1000,
+            items: [
+              {
+                key: 'vikings',
+                team: 'Vikings',
+                summary: 'The Vikings last played the Green Bay Packers and won 24 to 17.',
+              },
+            ],
+          };
+        },
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  const response = await postAnswer(ctx.baseUrl, {
+    sessionId: 'viking-1',
+    text: 'Can you tell me the Viking score?',
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    reply: 'The Vikings last played the Green Bay Packers and won 24 to 17.',
+  });
+  assert.equal(ctx.calls.ai.length, 0);
 });
 
 test('/voice/answer never returns a Dialogflow set answer for email requests or help', async (t) => {

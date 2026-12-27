@@ -53,6 +53,15 @@ test('sports follow-up phrases parse and team names resolve', () => {
   assert.equal(parseSportsQuestion('what is the weather').matched, false);
 
   assert.equal(teamFromText('can you tell me next time the vikings play'), 'vikings');
+  assert.equal(teamFromText('Can you tell me the Viking score?'), 'vikings');
+  assert.equal(teamFromText('what is the vikings score'), 'vikings');
+  assert.deepEqual(parseSportsQuestion('Can you tell me the Viking score?'), {
+    matched: true,
+    team: 'vikings',
+    nextGame: false,
+    lastGame: false,
+    followUp: false,
+  });
   assert.equal(teamFromText('The Twins next play the Tigers'), 'twins');
   assert.equal(teamFromText('hello there'), '');
 });

@@ -77,6 +77,8 @@ import {
 
 const WEBHOOK_MEMORY_TTL_MS = 30 * 60 * 1000;
 const WEBHOOK_MAX_CONVERSATIONS = 200;
+// Voice set answers must match strongly; weaker matches go to fast paths or AI.
+const VOICE_DIALOGFLOW_MIN_CONFIDENCE = 0.9;
 const DEADLINE_REACHED = Symbol('deadline');
 
 /**
@@ -564,7 +566,12 @@ export function createApp({
               dfOutcome.error?.message ?? dfOutcome.error,
             );
           } else if (dfOutcome) {
-            dialogflowResult = dfOutcome;
+            const strongMatch =
+              typeof dfOutcome.confidence === 'number' &&
+              dfOutcome.confidence >= VOICE_DIALOGFLOW_MIN_CONFIDENCE;
+            dialogflowResult = strongMatch
+              ? dfOutcome
+              : { ...dfOutcome, isFallback: true };
           }
         }
 

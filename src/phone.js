@@ -137,7 +137,7 @@ export function parseWeatherQuestion(text) {
 }
 
 const SPORTS_TEAM_PATTERNS = [
-  ['vikings', /\bvikings\b/],
+  ['vikings', /\bvikings?\b/],
   ['timberwolves', /\b(?:timberwolves|wolves)\b/],
   ['twins', /\btwins\b/],
   ['wild', /\bwild\b/],
