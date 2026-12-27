@@ -15,6 +15,7 @@ import { answerMessage, needsSmartAnswer } from './brain.js';
 import { isHelpRequest } from './help.js';
 import { DOWNLOAD_FILES, renderDownloadsPage } from './downloads.js';
 import {
+  DIALOGFLOW_SET_ANSWER_MIN_CONFIDENCE,
   SPEAK_INTENT_NAME,
   stripSpeakPrefix,
   summarizeQueryResult,
@@ -77,8 +78,6 @@ import {
 
 const WEBHOOK_MEMORY_TTL_MS = 30 * 60 * 1000;
 const WEBHOOK_MAX_CONVERSATIONS = 200;
-// Voice set answers must match strongly; weaker matches go to fast paths or AI.
-const VOICE_DIALOGFLOW_MIN_CONFIDENCE = 0.9;
 const DEADLINE_REACHED = Symbol('deadline');
 
 /**
@@ -567,8 +566,9 @@ export function createApp({
             );
           } else if (dfOutcome) {
             const strongMatch =
+              dfOutcome.isFallback !== true &&
               typeof dfOutcome.confidence === 'number' &&
-              dfOutcome.confidence >= VOICE_DIALOGFLOW_MIN_CONFIDENCE;
+              dfOutcome.confidence >= DIALOGFLOW_SET_ANSWER_MIN_CONFIDENCE;
             dialogflowResult = strongMatch
               ? dfOutcome
               : { ...dfOutcome, isFallback: true };

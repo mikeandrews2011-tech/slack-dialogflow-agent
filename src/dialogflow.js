@@ -5,6 +5,17 @@ import { SessionsClient } from '@google-cloud/dialogflow';
 const NO_REPLY_TEXT = "I don't have a reply for that yet.";
 const FALLBACK_INTENT_NAME = 'Default Fallback Intent';
 const FALLBACK_CONFIDENCE = 0.5;
+// Slack and voice use a set answer only when the match is this strong.
+export const DIALOGFLOW_SET_ANSWER_MIN_CONFIDENCE = 0.9;
+// The live agent's Default Fallback Intent text. Treat the same text as a
+// fallback even when Dialogflow labels the intent differently.
+const FALLBACK_TEXTS = new Set([
+  'sorry, i could not answer that right now. please try again.',
+]);
+
+function normalizeReplyText(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
 
 // Dialogflow ES intent that reads text back through the agent's Settings voice.
 export const SPEAK_INTENT_NAME = 'Speak Text For Voice';
@@ -45,18 +56,20 @@ export function summarizeQueryResult(queryResult) {
       ? queryResult.intentDetectionConfidence
       : undefined;
 
+  const reply = getReplyText(queryResult);
   const fallbackIntent =
     intent?.isFallback === true ||
     intentName.toLowerCase() === FALLBACK_INTENT_NAME.toLowerCase();
+  const fallbackText = FALLBACK_TEXTS.has(normalizeReplyText(reply));
   const lowConfidence =
     confidence !== undefined && confidence < FALLBACK_CONFIDENCE;
   const hasIntent = Boolean(intentName) || confidence !== undefined;
 
   return {
-    reply: getReplyText(queryResult),
+    reply,
     intentName,
     confidence,
-    isFallback: fallbackIntent || lowConfidence || !hasIntent,
+    isFallback: fallbackIntent || fallbackText || lowConfidence || !hasIntent,
   };
 }
 

@@ -4,6 +4,8 @@ import { once } from 'node:events';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
+import { SMART_FALLBACK_REPLY } from '../src/brain.js';
+import { summarizeQueryResult } from '../src/dialogflow.js';
 import {
   createConversationMemory,
   parseProjectRequest,
@@ -30,7 +32,7 @@ async function startTestServer({ ai, backupAi, dialogflowExtra } = {}) {
       return 'Agent reply.';
     },
     async detectIntentDetailed() {
-      return { reply: 'Agent reply.', isFallback: false, intentName: 'Greeting' };
+      return { reply: 'Agent reply.', isFallback: false, intentName: 'Greeting', confidence: 1 };
     },
     ...(dialogflowExtra ?? {}),
   };
@@ -154,6 +156,123 @@ test('Slack AI first logs path ai, and an AI failure logs the Dialogflow fallbac
   assert.equal(failing.events[0].ok, true);
   assert.equal(failing.events[0].answer, 'Agent reply.');
   assert.equal(failing.events[0].meta.path, 'dialogflow');
+});
+
+test('Slack keeps genuine Dialogflow set answers at confidence 1.0', async (t) => {
+  const answers = {
+    hello: 'Greeting',
+    thanks: 'Thanks',
+    'tell me a joke': 'Tell Me A Joke',
+  };
+  const ctx = await startTestServer({
+    dialogflowExtra: {
+      async detectIntentDetailed({ text }) {
+        return {
+          reply: `Set answer for ${text}.`,
+          isFallback: false,
+          intentName: answers[text],
+          confidence: 1,
+        };
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  for (const [index, text] of Object.keys(answers).entries()) {
+    await sendSlack(ctx.baseUrl, text, `Ev-set-${index}`);
+    await ctx.app.locals.waitForIdle();
+    const row = ctx.events.at(-1);
+    assert.equal(row.answer, `Set answer for ${text}.`);
+    assert.equal(row.intent, answers[text]);
+    assert.equal(row.meta.path, 'dialogflow');
+  }
+});
+
+test('Slack does not use a weak Dialogflow set answer and asks the AI again', async (t) => {
+  let aiCalls = 0;
+  const ctx = await startTestServer({
+    dialogflowExtra: {
+      async detectIntentDetailed() {
+        return {
+          reply: 'Okay, I will use yesterday for the plan.',
+          isFallback: false,
+          intentName: 'Chat Time Yesterday - How About',
+          confidence: 0.8179779,
+        };
+      },
+    },
+    ai: async () => {
+      aiCalls += 1;
+      if (aiCalls === 1) {
+        throw new Error('mock AI outage');
+      }
+      return 'Here is the latest tech news.';
+    },
+  });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'How about tech', 'Ev-weak-1');
+  await ctx.app.locals.waitForIdle();
+
+  const row = ctx.events[0];
+  assert.equal(row.answer, 'Here is the latest tech news.');
+  assert.equal(row.meta.path, 'ai');
+  assert.equal(aiCalls, 2);
+  assert.equal(ctx.calls.ai.length, 2);
+});
+
+test('Slack never posts a weak set answer or fallback text when the AI cannot answer', async (t) => {
+  const cases = [
+    {
+      text: "That's not an answer",
+      result: {
+        reply: 'Got it. I will treat your answer as yes.',
+        isFallback: false,
+        intentName: 'Chat Affirm Yes - My Answer',
+        confidence: 0.7457807,
+      },
+    },
+    {
+      text: 'Is there a Minneapolis in Washington?',
+      result: {
+        reply: "I'm not sure how to help with that yet. Try saying hello or ask for help.",
+        isFallback: true,
+        intentName: 'Default Fallback Intent',
+        confidence: 1,
+      },
+    },
+    {
+      text: 'Read above',
+      result: {
+        reply: 'Sorry, I could not answer that right now. Please try again.',
+        isFallback: false,
+        intentName: 'Chat Time Yesterday - How About',
+        confidence: 1,
+      },
+    },
+  ];
+  for (const [index, item] of cases.entries()) {
+    const ctx = await startTestServer({
+      dialogflowExtra: {
+        async detectIntentDetailed() {
+          return summarizeQueryResult({
+            fulfillmentText: item.result.reply,
+            intent: {
+              displayName: item.result.intentName,
+              isFallback: item.result.isFallback,
+            },
+            intentDetectionConfidence: item.result.confidence,
+          });
+        },
+      },
+    });
+    t.after(ctx.close);
+    await sendSlack(ctx.baseUrl, item.text, `Ev-weak-no-ai-${index}`);
+    await ctx.app.locals.waitForIdle();
+    const row = ctx.events[0];
+    assert.equal(row.answer, SMART_FALLBACK_REPLY, item.text);
+    assert.equal(row.meta.path, 'fallback', item.text);
+  }
 });
 
 test('phone webhook logs a call row and the speak echo logs a webhook row', async (t) => {

@@ -234,3 +234,33 @@ test('detectIntentDetailed marks the Default Fallback intent and low confidence'
   assert.equal(result.isFallback, false);
   assert.equal(result.intentName, 'Greeting');
 });
+
+test('detectIntentDetailed treats the Default Fallback text as a fallback', async () => {
+  const client = {
+    projectAgentSessionPath(projectId, sessionId) {
+      return `projects/${projectId}/agent/sessions/${sessionId}`;
+    },
+    async detectIntent() {
+      return [
+        {
+          queryResult: {
+            fulfillmentText:
+              'Sorry, I could not answer that right now. Please try again.',
+            intent: { displayName: 'Chat Time Yesterday - How About', isFallback: false },
+            intentDetectionConfidence: 1,
+          },
+        },
+      ];
+    },
+  };
+  const service = createDialogflowService({
+    projectId: 'demo-project',
+    languageCode: 'en',
+    client,
+  });
+  const result = await service.detectIntentDetailed({
+    sessionId: 'session-1',
+    text: 'Read above',
+  });
+  assert.equal(result.isFallback, true);
+});

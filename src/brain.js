@@ -1,3 +1,4 @@
+import { DIALOGFLOW_SET_ANSWER_MIN_CONFIDENCE } from './dialogflow.js';
 import { needsTools } from './groq.js';
 import { HELP_REPLY, isHelpRequest } from './help.js';
 import { NO_HISTORY_REPLY, isRecallQuestion } from './history.js';
@@ -201,7 +202,7 @@ export async function answerMessage({
   }
 
   // Slack: the smart model answers first. Dialogflow set answers are the
-  // fallback when the AI fails, times out, or returns nothing.
+      // fallback only when the match is strong and the AI fails or returns nothing.
   if (aiFirst) {
     // BigQuery memory: recent DM chat rows for this user as background. A
     // slow or failed query returns no context and never blocks the reply.
@@ -247,23 +248,68 @@ export async function answerMessage({
     }
 
     const dfOutcome = await askDialogflow();
+    if (dfOutcome.failed) {
+      return {
+        reply: DIALOGFLOW_ERROR_REPLY,
+        handled: false,
+        dialogflowFailed: true,
+        modelFailed: aiOutcome.attempted,
+        intentName: '',
+        path: 'error',
+        memoryUsed: false,
+        memoryRows: historyRows,
+      };
+    }
+
+    // A set answer needs a strong match and must not be a fallback. Weak
+    // matches and the Default Fallback Intent go to the AI instead of a
+    // wrong set answer or the fallback text.
     const result = dfOutcome.result;
     const dfReply = typeof result?.reply === 'string' ? result.reply.trim() : '';
-    const reply = dfReply
-      ? result.reply
-      : dfOutcome.failed
-        ? DIALOGFLOW_ERROR_REPLY
-        : SMART_FALLBACK_REPLY;
-    if (!dfOutcome.failed) {
-      remember(reply);
+    const strongMatch =
+      typeof result?.confidence === 'number' &&
+      result.confidence >= DIALOGFLOW_SET_ANSWER_MIN_CONFIDENCE;
+    if (result?.isFallback !== true && strongMatch && dfReply) {
+      remember(result.reply);
+      return {
+        reply: result.reply,
+        handled: false,
+        dialogflowFailed: false,
+        modelFailed: aiOutcome.attempted,
+        intentName: result?.intentName ?? '',
+        path: 'dialogflow',
+        memoryUsed: false,
+        memoryRows: historyRows,
+      };
+    }
+
+    // The AI already failed above. Try it once more before a plain apology so
+    // a weak Dialogflow match still reaches the AI when it can answer.
+    let modelFailed = aiOutcome.attempted;
+    if (ai || backupAi) {
+      const retry = await runAiChain(context);
+      if (retry.answered) {
+        remember(retry.reply);
+        return {
+          reply: retry.reply,
+          handled: false,
+          dialogflowFailed: false,
+          modelFailed: false,
+          intentName: '',
+          path: 'ai',
+          memoryUsed: historyRows > 0,
+          memoryRows: historyRows,
+        };
+      }
+      modelFailed = modelFailed || retry.attempted;
     }
     return {
-      reply,
+      reply: SMART_FALLBACK_REPLY,
       handled: false,
-      dialogflowFailed: dfOutcome.failed,
-      modelFailed: aiOutcome.attempted,
-      intentName: result?.intentName ?? '',
-      path: dfOutcome.failed ? 'error' : 'dialogflow',
+      dialogflowFailed: false,
+      modelFailed,
+      intentName: '',
+      path: 'fallback',
       memoryUsed: false,
       memoryRows: historyRows,
     };

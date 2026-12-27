@@ -19,7 +19,7 @@ async function startTestServer({ ai, backupAi, webhookOptions } = {}) {
     },
     async detectIntentDetailed(input) {
       calls.detectIntentDetailed.push(input);
-      return { reply: AGENT_REPLY, isFallback: false };
+      return { reply: AGENT_REPLY, isFallback: false, confidence: 1 };
     },
   };
   const app = createApp({

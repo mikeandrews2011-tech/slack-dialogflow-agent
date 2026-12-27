@@ -73,6 +73,7 @@ function makeContext(overrides = {}) {
         reply: 'It is 2:05 PM in Minneapolis.',
         isFallback: false,
         intentName: 'Time',
+        confidence: 1,
       };
     },
     async detectIntent() {
@@ -339,7 +340,7 @@ test('the signed Slack webhook path builds the live button from the voice token'
         return 'Hello Mike.';
       },
       async detectIntentDetailed() {
-        return { reply: 'Hello Mike.', isFallback: false, intentName: 'Greeting' };
+        return { reply: 'Hello Mike.', isFallback: false, intentName: 'Greeting', confidence: 1 };
       },
     },
     postMessage: async (message) => {

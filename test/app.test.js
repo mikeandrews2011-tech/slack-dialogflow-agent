@@ -5,6 +5,7 @@ import test from 'node:test';
 
 import { createApp } from '../src/app.js';
 import { DIALOGFLOW_ERROR_REPLY } from '../src/bot.js';
+import { SMART_FALLBACK_REPLY } from '../src/brain.js';
 import { HELP_REPLY } from '../src/help.js';
 import { AUDIO_FAILURE_REPLY, MAX_AUDIO_BYTES } from '../src/transcribe.js';
 
@@ -62,6 +63,18 @@ async function startTestServer({
     dialogflow.detectIntentDetailed = async (input) => {
       calls.detectIntentDetailed.push(input);
       return detectIntentDetailed(input);
+    };
+  } else {
+    // Older tests mock only detectIntent. Give that mock a strong set-answer
+    // shape so the Slack path can use it like a real Dialogflow match.
+    dialogflow.detectIntentDetailed = async (input) => {
+      const reply = await dialogflow.detectIntent(input);
+      return {
+        reply,
+        isFallback: false,
+        intentName: 'Greeting',
+        confidence: 1,
+      };
     };
   }
 
@@ -421,7 +434,7 @@ test('Slack asks the smart model first for a normal question', async (t) => {
   ]);
 });
 
-test('uses the fallback reply when the model fails', async (t) => {
+test('does not post the Dialogflow fallback text when the model fails', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({
       reply: FALLBACK_REPLY,
@@ -437,17 +450,17 @@ test('uses the fallback reply when the model fails', async (t) => {
   assert.equal(response.status, 200);
   await ctx.app.locals.waitForIdle();
 
-  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai.length, 2);
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
-      text: FALLBACK_REPLY,
+      text: SMART_FALLBACK_REPLY,
       threadTs: undefined,
     },
   ]);
 });
 
-test('keeps the Dialogflow fallback reply when no model key is set', async (t) => {
+test('does not post the Dialogflow fallback text when no model key is set', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({
       reply: FALLBACK_REPLY,
@@ -464,7 +477,7 @@ test('keeps the Dialogflow fallback reply when no model key is set', async (t) =
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
-      text: FALLBACK_REPLY,
+      text: SMART_FALLBACK_REPLY,
       threadTs: undefined,
     },
   ]);
