@@ -78,6 +78,7 @@ test('generateReply runs the function-call loop and sends tool results back', as
       'get_current_time',
       'web_open',
       'web_back',
+      'song_search',
       'iheart_station',
     ],
   );

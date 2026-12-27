@@ -36,6 +36,7 @@ import {
 } from './phone.js';
 import { lookupIheartStations } from './radio.js';
 import { searchNewsItems } from './search.js';
+import { searchSongs } from './songs.js';
 import { createPreloadCache } from './cache.js';
 import { verifySlackSignature } from './slack.js';
 import {
@@ -218,6 +219,10 @@ export function createApp({
     typeof webhookOptions.radioLookup === 'function'
       ? webhookOptions.radioLookup
       : lookupIheartStations;
+  const webhookSongLookup =
+    typeof webhookOptions.songLookup === 'function'
+      ? webhookOptions.songLookup
+      : searchSongs;
   const webhookNewsSearch =
     typeof webhookOptions.newsSearch === 'function'
       ? webhookOptions.newsSearch
@@ -254,6 +259,7 @@ export function createApp({
       text,
       now: webhookNow,
       radioLookup: webhookRadioLookup,
+      songLookup: webhookSongLookup,
       newsSearch: preloadCache.getNews,
       weatherLookup: preloadCache.getWeather,
       readSports: () => preloadCache.readSports(),

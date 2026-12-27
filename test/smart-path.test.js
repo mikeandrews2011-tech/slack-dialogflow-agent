@@ -207,6 +207,55 @@ test('an empty AI reply falls back to Dialogflow', async (t) => {
   assert.equal(ctx.events[0].meta.path, 'dialogflow');
 });
 
+test('Slack song requests return clickable song links before iHeartRadio stations', async (t) => {
+  const songCalls = [];
+  const radioCalls = [];
+  const ctx = await startTestServer({
+    ai: async () => 'AI answer should not be used.',
+    webhookOptions: {
+      songLookup: async (query) => {
+        songCalls.push(query);
+        return [
+          {
+            title: 'Happy',
+            artist: 'Pharrell Williams',
+            url: 'https://www.deezer.com/track/123',
+            previewUrl: 'https://cdnt-preview.dzcdn.net/api/1/abc.mp3',
+          },
+        ];
+      },
+      radioLookup: async (query) => {
+        radioCalls.push(query);
+        return [
+          {
+            name: 'Delilah',
+            url: 'https://www.iheart.com/live/delilah-1/',
+            detail: 'New York, NY · iHeartRadio',
+          },
+        ];
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'i need a link to a song');
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.backupAi.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.deepEqual(songCalls, ['i need a link to a song']);
+  assert.deepEqual(radioCalls, ['i need a link to a song']);
+  const text = ctx.calls.postMessage[0].text;
+  const songAt = text.indexOf('1. <https://www.deezer.com/track/123|Happy>');
+  const stationAt = text.indexOf('iHeartRadio matches:');
+  assert.ok(songAt >= 0, text);
+  assert.ok(stationAt > songAt, text);
+  assert.match(text, /free 30-second preview/);
+  assert.match(text, /iheart\.com\/live\/delilah-1/);
+  assert.equal(ctx.events[0].meta.path, 'fast_path');
+});
+
 test('Slack fast paths still win over the AI and Dialogflow', async (t) => {
   const ctx = await startTestServer({
     ai: async () => 'AI answer should not be used.',

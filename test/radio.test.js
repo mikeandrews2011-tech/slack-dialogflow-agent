@@ -269,6 +269,93 @@ test('iheart_station tool returns Slack links directly, and handles empty or fai
   assert.equal(notFound.result, STATION_NOT_FOUND_REPLY);
 });
 
+test('iheart_station keeps song links first and iHeartRadio stations after them', async () => {
+  const toolbox = createToolbox({
+    iheartSearch: async () => [
+      {
+        name: 'Delilah',
+        url: 'https://www.iheart.com/live/delilah-1/',
+        detail: 'New York, NY · iHeartRadio',
+      },
+    ],
+    songSearch: async () => [
+      {
+        title: 'Happy',
+        artist: 'Pharrell Williams',
+        url: 'https://www.deezer.com/track/123',
+        previewUrl: 'https://cdnt-preview.dzcdn.net/api/1/abc.mp3',
+      },
+    ],
+    logger: silentLogger,
+  });
+
+  const found = await toolbox.run(
+    'iheart_station',
+    { query: 'link to a song' },
+    { userId: 'U1' },
+  );
+  assert.equal(found.direct, true);
+  assert.equal(
+    found.result,
+    [
+      'Song matches:',
+      '1. <https://www.deezer.com/track/123|Happy> — Pharrell Williams · <https://cdnt-preview.dzcdn.net/api/1/abc.mp3|free 30-second preview>',
+      '',
+      'iHeartRadio matches:',
+      '1. <https://www.iheart.com/live/delilah-1/|Delilah> — New York, NY · iHeartRadio',
+    ].join('\n'),
+  );
+});
+
+test('song_search returns song links, and uses the Free Music Archive link when no song is found', async () => {
+  const toolbox = createToolbox({
+    songSearch: async (query) => {
+      assert.equal(query, 'Queen');
+      return [
+        {
+          title: 'Bohemian Rhapsody',
+          artist: 'Queen',
+          url: 'https://www.deezer.com/track/999',
+          previewUrl: '',
+        },
+      ];
+    },
+    logger: silentLogger,
+  });
+
+  assert.equal(
+    toolbox.declarations.some((item) => item.name === 'song_search'),
+    true,
+  );
+  const found = await toolbox.run('song_search', { query: 'Queen' }, { userId: 'U1' });
+  assert.equal(found.direct, true);
+  assert.match(
+    found.result,
+    /^Song matches:\n1\. <https:\/\/www\.deezer\.com\/track\/999\|Bohemian Rhapsody> — Queen$/,
+  );
+
+  const none = createToolbox({
+    songSearch: async () => [],
+    logger: silentLogger,
+  });
+  const fallback = await none.run('song_search', { query: 'Queen' }, { userId: 'U1' });
+  assert.equal(fallback.direct, true);
+  assert.match(
+    fallback.result,
+    /Free music archive: <https:\/\/freemusicarchive\.org\/search\?quicksearch=Queen\|Free Music Archive: Queen>/,
+  );
+
+  const failing = createToolbox({
+    songSearch: async () => {
+      throw new Error('network down');
+    },
+    logger: silentLogger,
+  });
+  const failed = await failing.run('song_search', { query: 'Queen' }, { userId: 'U1' });
+  assert.equal(failed.direct, true);
+  assert.match(failed.result, /Free music archive/);
+});
+
 test('web_open with no address opens iheart.com as the default page', async () => {
   assert.equal(IHEART_HOME_URL, 'https://www.iheart.com');
   const requests = [];

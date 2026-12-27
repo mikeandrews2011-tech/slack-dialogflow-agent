@@ -73,9 +73,9 @@ test('all Google tools answer with the setup line when Google is not connected',
     logger: silentLogger,
   });
 
-  assert.equal(toolbox.declarations.length, 30);
+  assert.equal(toolbox.declarations.length, 31);
   assert.deepEqual(
-    toolbox.declarations.slice(8).map((item) => item.name),
+    toolbox.declarations.slice(9).map((item) => item.name),
     [
       'mail_unread',
       'mail_search',
@@ -1069,10 +1069,10 @@ test('Gemini returns the Google setup line as a direct reply', async () => {
   assert.equal(geminiRequests.length, 1);
   assert.equal(
     geminiRequests[0].body.tools[0].functionDeclarations.length,
-    8 + 22,
+    9 + 22,
   );
   assert.deepEqual(
-    geminiRequests[0].body.tools[0].functionDeclarations.slice(8).map((item) => item.name),
+    geminiRequests[0].body.tools[0].functionDeclarations.slice(9).map((item) => item.name),
     [
       'mail_unread',
       'mail_search',

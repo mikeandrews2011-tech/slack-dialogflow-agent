@@ -681,10 +681,10 @@ export async function processSlackEvent(
         fastReply = WHICH_TEAM_REPLY;
       } else if (typeof fastPath === 'function') {
         try {
-          const fastOutcome = await fastPath(
-            inputText,
-            sportsTeam ? { sportsTeam } : undefined,
-          );
+          const fastOutcome = await fastPath(inputText, {
+            slackLinks: true,
+            ...(sportsTeam ? { sportsTeam } : {}),
+          });
           if (fastOutcome?.handled && fastOutcome.reply) {
             fastReply = String(fastOutcome.reply);
           }

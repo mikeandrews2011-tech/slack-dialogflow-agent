@@ -1,10 +1,17 @@
 import {
+  formatStationResults,
   lookupIheartStations,
   normalizeStationQuery,
   STATION_EMPTY_QUERY_REPLY,
   STATION_NOT_FOUND_REPLY,
   STATION_SEARCH_FAILED_REPLY,
 } from './radio.js';
+import {
+  formatSongFallback,
+  formatSongResults,
+  isSongRequest,
+  searchSongs,
+} from './songs.js';
 import { searchNewsItems } from './search.js';
 import {
   lookupLastGame,
@@ -51,6 +58,10 @@ export const SPORTS_LOOKUP_TIMEOUT_MS = 2500;
 
 export const WHICH_TEAM_REPLY =
   'Which Minnesota team do you mean? I can check the Vikings, Timberwolves, Twins, Wild, Lynx, or Minnesota United.';
+
+export const SONG_NOT_FOUND_SPEECH =
+  'I could not find that song. Try a song title or artist.';
+const SLACK_SONG_TIMEOUT_MS = 2500;
 
 const NEWS_PHRASES = new Set([
   'news',
@@ -317,6 +328,35 @@ function formatDateReply(now, timeZone = CHICAGO_TIME_ZONE) {
 }
 
 /**
+ * Short spoken song list: up to 3 titles with artist, never raw links.
+ */
+export function formatSongSpeech(songs) {
+  const items = (Array.isArray(songs) ? songs : [])
+    .slice(0, 3)
+    .map((song) => {
+      const title = String(song?.title ?? '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const artist = String(song?.artist ?? '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!title) {
+        return '';
+      }
+      return artist ? `${title} by ${artist}` : title;
+    })
+    .filter(Boolean);
+  if (items.length === 0) {
+    return '';
+  }
+  const label =
+    items.length === 1
+      ? 'I found this song: '
+      : `I found ${items.length} songs: `;
+  return `${label}${items.join('. ')}.`;
+}
+
+/**
  * Short spoken station list: up to 3 station names with city and frequency,
  * never raw links.
  */
@@ -373,6 +413,8 @@ export async function runPhoneFastPath({
   text,
   now = () => new Date(),
   radioLookup = lookupIheartStations,
+  songLookup = searchSongs,
+  slackLinks = false,
   newsSearch = searchNewsItems,
   weatherLookup = lookupPhoneWeather,
   readSports = () => ({ fresh: false, ageMs: null, items: [] }),
@@ -488,26 +530,75 @@ export async function runPhoneFastPath({
     };
   }
 
-  if (isMusicRequest(raw)) {
+  const songRequest = isSongRequest(raw);
+  if (songRequest) {
+    let songs = [];
+    try {
+      songs = await songLookup(raw, {
+        timeoutMs: slackLinks ? SLACK_SONG_TIMEOUT_MS : PHONE_RADIO_TIMEOUT_MS,
+        maxMatches: slackLinks ? 5 : 3,
+      });
+    } catch (error) {
+      logger?.error?.(
+        'Song lookup failed: %s',
+        error?.message ?? error,
+      );
+    }
+    if (slackLinks) {
+      let stations = [];
+      try {
+        stations = await radioLookup(raw, {
+          timeoutMs: PHONE_RADIO_TIMEOUT_MS,
+          maxMatches: 5,
+        });
+      } catch (error) {
+        logger?.error?.(
+          'Slack radio lookup failed: %s',
+          error?.message ?? error,
+        );
+      }
+      const parts = [formatSongResults(songs) || formatSongFallback(raw)];
+      if (Array.isArray(stations) && stations.length > 0) {
+        parts.push(formatStationResults(stations));
+      }
+      return { handled: true, reply: parts.join('\n\n') };
+    }
+    const songSpeech = formatSongSpeech(songs);
+    if (songSpeech) {
+      return { handled: true, reply: songSpeech };
+    }
+    // No song found: fall through to station matches below.
+  }
+
+  if (isMusicRequest(raw) || songRequest) {
     let query = normalizeStationQuery(raw);
     if (/^(?:music|some music|songs|some songs|a song|anything|something)$/i.test(query)) {
       query = 'top hits';
     }
     if (!query) {
-      return { handled: true, reply: STATION_EMPTY_QUERY_REPLY };
+      return {
+        handled: true,
+        reply: songRequest ? SONG_NOT_FOUND_SPEECH : STATION_EMPTY_QUERY_REPLY,
+      };
     }
     try {
       const stations = await radioLookup(query, {
         timeoutMs: PHONE_RADIO_TIMEOUT_MS,
         maxMatches: 3,
       });
+      if (songRequest && (!Array.isArray(stations) || stations.length === 0)) {
+        return { handled: true, reply: SONG_NOT_FOUND_SPEECH };
+      }
       return { handled: true, reply: formatStationSpeech(stations) };
     } catch (error) {
       logger?.error?.(
         'Phone radio lookup failed: %s',
         error?.message ?? error,
       );
-      return { handled: true, reply: STATION_SEARCH_FAILED_REPLY };
+      return {
+        handled: true,
+        reply: songRequest ? SONG_NOT_FOUND_SPEECH : STATION_SEARCH_FAILED_REPLY,
+      };
     }
   }
 

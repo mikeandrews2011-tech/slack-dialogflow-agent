@@ -440,6 +440,71 @@ test('phone music requests use the radio fast path and speak up to 3 stations', 
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
 });
 
+test('phone song requests speak songs first and keep station requests unchanged', async (t) => {
+  const songCalls = [];
+  const radioCalls = [];
+  const ctx = await startTestServer({
+    webhookOptions: {
+      songLookup: async (query, options) => {
+        songCalls.push({ query, options });
+        return [
+          { title: 'Bohemian Rhapsody', artist: 'Queen', url: 'https://www.deezer.com/track/999', previewUrl: '' },
+          { title: 'We Will Rock You', artist: 'Queen', url: 'https://www.deezer.com/track/998', previewUrl: '' },
+        ];
+      },
+      radioLookup: async (query, options) => {
+        radioCalls.push({ query, options });
+        return [{ name: 'Z100', detail: 'New York, NY · 100.3 FM', url: 'https://www.iheart.com/live/z100-1469/' }];
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  const song = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'play song by queen', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(song.status, 200);
+  const spoken = (await song.json()).fulfillmentText;
+  assert.equal(
+    spoken,
+    'I found 2 songs: Bohemian Rhapsody by Queen. We Will Rock You by Queen.',
+  );
+  assert.doesNotMatch(spoken, /https?:\/\//);
+  assert.equal(songCalls.length, 1);
+  assert.equal(songCalls[0].query, 'play song by queen');
+  assert.equal(radioCalls.length, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+
+  // A station request does not use the song source.
+  const station = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'play 90s', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(station.status, 200);
+  assert.match((await station.json()).fulfillmentText, /Z100/);
+  assert.equal(songCalls.length, 1);
+  assert.equal(radioCalls.length, 1);
+  assert.equal(radioCalls[0].query, '90s');
+
+  // A link-to-a-song ask also uses songs, and falls back to stations when no song is found.
+  const empty = await startTestServer({
+    webhookOptions: {
+      songLookup: async () => [],
+      radioLookup: async () => [
+        { name: 'Delilah', detail: 'New York, NY', url: 'https://www.iheart.com/live/delilah-1/' },
+      ],
+    },
+  });
+  t.after(empty.close);
+  const none = await postWebhook(
+    empty.baseUrl,
+    webhookBody({ text: 'i need a link to a song', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(none.status, 200);
+  assert.match((await none.json()).fulfillmentText, /Delilah/);
+});
+
 test('phone news requests use keyless Google News RSS and speak 2 to 3 headlines', async (t) => {
   const newsCalls = [];
   const ctx = await startTestServer({

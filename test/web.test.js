@@ -381,7 +381,7 @@ test('the web tools use the conversation history and format pages', async () => 
   const toolbox = createToolbox({ browser, logger: silentLogger });
 
   assert.deepEqual(
-    toolbox.declarations.slice(0, 8).map((item) => item.name),
+    toolbox.declarations.slice(0, 9).map((item) => item.name),
     [
       'web_lookup',
       'add_todo',
@@ -390,6 +390,7 @@ test('the web tools use the conversation history and format pages', async () => 
       'get_current_time',
       'web_open',
       'web_back',
+      'song_search',
       'iheart_station',
     ],
   );

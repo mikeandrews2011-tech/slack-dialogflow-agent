@@ -16,6 +16,12 @@ import {
   STATION_EMPTY_QUERY_REPLY,
   STATION_SEARCH_FAILED_REPLY,
 } from './radio.js';
+import {
+  formatSongFallback,
+  formatSongResults,
+  isSongRequest,
+  searchSongs,
+} from './songs.js';
 import { createWebBrowser } from './web.js';
 
 export const CHICAGO_TIME_ZONE = 'America/Chicago';
@@ -635,9 +641,24 @@ const TOOL_DECLARATIONS = [
     parameters: { type: 'OBJECT', properties: {} },
   },
   {
+    name: 'song_search',
+    description:
+      'Find songs and return tappable Slack links to each song, with a free 30-second preview when one is available. Always use this first for any song request, for example "i need a link to a song" or "play song by Queen". Pass the song title or artist as the query; leave query empty for a general song.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        query: {
+          type: 'STRING',
+          description:
+            'Song title or artist, for example happy or Queen. Leave empty for a general song request.',
+        },
+      },
+    },
+  },
+  {
     name: 'iheart_station',
     description:
-      'Find iHeartRadio stations and return tappable Slack links with the station name, city, and frequency. Use for "play z100 chicago" or "iheart z100". Pass the station name, call sign, or city as the query.',
+      'Find iHeartRadio stations and return tappable Slack links with the station name, city, and frequency. Use for station requests such as "play z100 chicago", "play iheart edm", or "play 90s". Do not use for song requests; use song_search for those. Pass the station name, call sign, or city as the query.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -1062,6 +1083,7 @@ export function createToolbox({
   lookup,
   browser = createWebBrowser(),
   iheartSearch = lookupIheartStations,
+  songSearch = searchSongs,
   google,
   maps,
   translator,
@@ -1370,10 +1392,58 @@ export function createToolbox({
         return { result, direct: true };
       }
 
+      case 'song_search': {
+        const query = String(args?.query ?? '').trim();
+        let songs = [];
+        try {
+          songs = await songSearch(query, { maxMatches: 5 });
+        } catch (error) {
+          logger.warn?.('Song lookup failed: %s', error?.message ?? error);
+        }
+        return {
+          result: formatSongResults(songs) || formatSongFallback(query),
+          direct: true,
+        };
+      }
+
       case 'iheart_station': {
         const query = String(args?.query ?? '').trim();
         if (!query) {
           return { result: STATION_EMPTY_QUERY_REPLY, direct: true };
+        }
+        // A song request that lands on the station tool still returns song
+        // links first, with station matches after them.
+        if (isSongRequest(query)) {
+          const [songResult, stationResult] = await Promise.allSettled([
+            songSearch(query, { maxMatches: 5 }),
+            iheartSearch(query),
+          ]);
+          if (songResult.status === 'rejected') {
+            logger.warn?.(
+              'Song lookup failed: %s',
+              songResult.reason?.message ?? songResult.reason,
+            );
+          }
+          if (stationResult.status === 'rejected') {
+            logger.warn?.(
+              'iHeart station lookup failed: %s',
+              stationResult.reason?.message ?? stationResult.reason,
+            );
+          }
+          const songs =
+            songResult.status === 'fulfilled' && Array.isArray(songResult.value)
+              ? songResult.value
+              : [];
+          const stations =
+            stationResult.status === 'fulfilled' &&
+            Array.isArray(stationResult.value)
+              ? stationResult.value
+              : [];
+          const parts = [formatSongResults(songs) || formatSongFallback(query)];
+          if (stations.length > 0) {
+            parts.push(formatStationResults(stations));
+          }
+          return { result: parts.join('\n\n'), direct: true };
         }
         let stations;
         try {

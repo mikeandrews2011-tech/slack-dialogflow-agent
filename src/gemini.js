@@ -30,7 +30,8 @@ export const GEMINI_SYSTEM_PROMPT = [
 const GEMINI_TOOLS_PROMPT = [
   'You can use tools to look up current facts on the web with Google Search (web_lookup). Always call web_lookup when the user asks to search the internet, search for something, look something up, or asks for current news or headlines.',
   'open a web page to read its title, summary, and numbered links (web_open) and go back with web_back (when the user says "open a website" with no address, it opens https://www.iheart.com),',
-  'find iHeartRadio station links with iheart_station for "play z100 chicago" or "iheart z100",',
+  'find song links with song_search for any song request, for example "i need a link to a song" or "play song by Queen"; always call song_search before iheart_station and show the songs first,',
+  'find iHeartRadio station links with iheart_station for station requests such as "play z100 chicago", "play iheart edm", or "play 90s" (not for song requests),',
   'keep a short to-do list for each Slack user, tell the current date and time in Minneapolis,',
   'and work with Gmail, Google Calendar, Google Drive, Google Sheets, Google Tasks, Google Contacts, Google Maps, Translation, YouTube, Slack DM reminders, daily briefing settings, and link summaries.',
   'Use Google Tasks tools (tasks_list, tasks_add, tasks_complete) for "my tasks"; the Slack to-do list is separate (add_todo, list_todos, complete_todo).',
