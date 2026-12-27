@@ -14,7 +14,7 @@ jobs:
           base64 -d /tmp/bundle.b64 > /tmp/bundle.tar.gz
           echo "2abb1489b3c49d9d7b2534b39215b25a1966d474e51d690da465f179b93c9b29  /tmp/bundle.tar.gz" | sha256sum -c -
           tar -xzf /tmp/bundle.tar.gz -C .
-          grep -q 'i\\s+(?:want|need)' src/bot.js
+          grep -Fq 'i\s+(?:want|need)' src/bot.js
       - name: Commit and push
         run: |
           git config user.name 'Freebuff'
