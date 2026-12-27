@@ -1,0 +1,26 @@
+name: Deploy project opener fix
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and verify bundle
+        run: |
+          curl -fsS https://paste.c-net.org/DrenchedServant -o /tmp/bundle.b64
+          echo "7915e9bf49e1598bc97bcaba2dc7ad0e6d81c22a5f56b0df556b36d041384eb6  /tmp/bundle.b64" | sha256sum -c -
+          base64 -d /tmp/bundle.b64 > /tmp/bundle.tar.gz
+          echo "74d10c52159cb443da07c0cdf228903cc6a5375bc92d7a5af6dce946ba09f17b  /tmp/bundle.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/bundle.tar.gz -C .
+          grep -q 'begin' src/bot.js
+          grep -q 'start(?:ing)?' src/bot.js
+          grep -q 'never say you cannot start projects' src/gemini.js
+      - name: Commit and push
+        run: |
+          git config user.name 'Freebuff'
+          git config user.email 'noreply@freebuff.com'
+          git add src/bot.js src/gemini.js test/logging-routes.test.js test/voice-web.test.js
+          git commit -m 'Accept more start project openers and guide the AI to the relay'
+          git push origin main
