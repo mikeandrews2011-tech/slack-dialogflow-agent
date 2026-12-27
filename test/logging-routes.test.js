@@ -497,6 +497,8 @@ test('project request matcher keeps normal questions and chat asks out', () => {
     'song lyrics for happy birthday please?',
     'app store',
     'game of thrones',
+    'what is a project',
+    'how do I start a project?',
     '',
   ]) {
     assert.equal(parseProjectRequest(text), null, text);
@@ -504,6 +506,18 @@ test('project request matcher keeps normal questions and chat asks out', () => {
   for (const [text, details] of [
     ['start a project', ''],
     ['start a project make a song', 'make a song'],
+    ['start project', ''],
+    ['start projects', ''],
+    ['starting a project', ''],
+    ['can you start a project', ''],
+    ['can you start a project?', ''],
+    ["I'd like to start a project", ''],
+    ['please start a project build a page', 'build a page'],
+    ["let's start a project make a song", 'make a song'],
+    ['i want to start a project a red flower in a vase', 'a red flower in a vase'],
+    ['start project i want a picrure of a red flower ina vase', 'i want a picrure of a red flower ina vase'],
+    ['starting a project with free balls.', 'with free balls.'],
+    ['could you begin a project test', 'test'],
     ['make me a picture of a green house', 'make me a picture of a green house'],
     ['can you make me a song', 'can you make me a song'],
     ['build a weather page', 'build a weather page'],

@@ -230,6 +230,49 @@ test('/voice/answer sends project requests through the Slack DM relay', async (t
   });
 });
 
+test('/voice/answer accepts project request openers like "starting a project"', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: 'Okay, I will start over from the beginning.',
+      isFallback: false,
+      intentName: 'Chat Yes No - Start Again',
+      confidence: 0.99,
+    }),
+    ai: async () => 'AI answer should not be used.',
+    backupAi: async () => 'Groq answer should not be used.',
+    talkLive: { baseUrl: 'https://example.com', ownerSlackUserId: 'UCPJ17CKW' },
+  });
+  t.after(ctx.close);
+
+  const sent = {
+    reply:
+      'Sent. Your project request is in Slack. I will tell you when it is under way.',
+  };
+  const first = await postAnswer(ctx.baseUrl, {
+    sessionId: 'proj-open-1',
+    text: 'starting a project with free balls.',
+  });
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), sent);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    "PROJECT REQUEST: with free balls.\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
+  );
+
+  const second = await postAnswer(ctx.baseUrl, {
+    sessionId: 'proj-open-1',
+    text: 'can you start a project?',
+  });
+  assert.equal(second.status, 200);
+  assert.deepEqual(await second.json(), sent);
+  assert.equal(
+    ctx.calls.postMessage[1].text,
+    "PROJECT REQUEST: (no details yet)\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
+  );
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.backupAi.length, 0);
+});
+
 test('/voice/answer mirrors each voice turn to the DM and guards rapid repeats', async (t) => {
   let now = 1000;
   const ctx = await startTestServer({

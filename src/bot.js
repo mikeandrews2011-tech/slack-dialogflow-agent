@@ -44,10 +44,12 @@ const MAX_SEEN_EVENTS = 1000;
 const DEFAULT_MEMORY_TTL_MS = 30 * 60 * 1000;
 
 // Project requests are relay commands for the Freebuff agent. They go to the
-// relay, not the AI or Dialogflow. "start a project ..." always counts.
-// Natural asks like "make me a song" or "picture of a green house" count too,
-// but questions and small chat asks stay with the AI.
-const START_PROJECT_RE = /^start\s+a\s+project(?:\s+|$)/i;
+// relay, not the AI or Dialogflow. Openers like "start project" or
+// "can you start a project ..." always count. Natural asks like
+// "make me a song" or "picture of a green house" count too, but questions
+// and small chat asks stay with the AI.
+const START_PROJECT_RE =
+  /^(?:(?:please|(?:can|could|would|will)\s+you|i(?:['\u2019]d|\s+would)\s+like\s+to|i\s+want\s+to|let['\u2019]s)\s+)*(?:start(?:ing)?|begin(?:ning)?)\s+(?:(?:a|an|the|my|some|new)\s+)?projects?(?=\s|[?!.,]|$)/i;
 const PROJECT_QUESTION_RE =
   /^(?:what|why|how|who|when|where|which|is|are|was|were|do|does|did|should)\b/i;
 const PROJECT_ASK_VERB_RE =
@@ -72,7 +74,11 @@ export function parseProjectRequest(text) {
 
   const start = value.match(START_PROJECT_RE);
   if (start) {
-    return { details: value.slice(start[0].length).trim(), explicit: true };
+    const details = value
+      .slice(start[0].length)
+      .replace(/^[\s,;:?!.-]+/, '')
+      .trim();
+    return { details, explicit: true };
   }
 
   if (PROJECT_QUESTION_RE.test(value)) {
