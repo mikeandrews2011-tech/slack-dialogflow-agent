@@ -416,6 +416,8 @@ test('Slack natural project asks skip the AI and post the two-line DM reply', as
     ['song in edm style', 'song in edm style'],
     ['create a budget app', 'create a budget app'],
     ['draw a logo for my shop', 'draw a logo for my shop'],
+    ['i want you to make me a picture of a cat', 'i want you to make me a picture of a cat'],
+    ['i need you to build me an app', 'i need you to build me an app'],
   ];
   let index = 0;
   for (const [text, details] of cases) {
@@ -499,6 +501,10 @@ test('project request matcher keeps normal questions and chat asks out', () => {
     'game of thrones',
     'what is a project',
     'how do I start a project?',
+    'i want you to make a list of three colors',
+    'i need you to make a joke',
+    'i want you to make sense of this',
+    "i'd like you to make a sentence with happy",
     '',
   ]) {
     assert.equal(parseProjectRequest(text), null, text);
@@ -518,6 +524,12 @@ test('project request matcher keeps normal questions and chat asks out', () => {
     ['start project i want a picrure of a red flower ina vase', 'i want a picrure of a red flower ina vase'],
     ['starting a project with free balls.', 'with free balls.'],
     ['could you begin a project test', 'test'],
+    ['i want you to make me a picture of a cat', 'i want you to make me a picture of a cat'],
+    ['i need you to build me an app', 'i need you to build me an app'],
+    ['i need you to make me a picture of a squeeze toy but interactable', 'i need you to make me a picture of a squeeze toy but interactable'],
+    ['please i would like you to draw me a red fox', 'please i would like you to draw me a red fox'],
+    ["i'd like you to create a game", "i'd like you to create a game"],
+    ['i want to build a weather page', 'i want to build a weather page'],
     ['make me a picture of a green house', 'make me a picture of a green house'],
     ['can you make me a song', 'can you make me a song'],
     ['build a weather page', 'build a weather page'],

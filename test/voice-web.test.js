@@ -269,6 +269,28 @@ test('/voice/answer accepts project request openers like "starting a project"', 
     ctx.calls.postMessage[1].text,
     "PROJECT REQUEST: (no details yet)\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
   );
+
+  const third = await postAnswer(ctx.baseUrl, {
+    sessionId: 'proj-open-1',
+    text: 'i need you to make me a picture of a squeeze toy but interactable',
+  });
+  assert.equal(third.status, 200);
+  assert.deepEqual(await third.json(), sent);
+  assert.equal(
+    ctx.calls.postMessage[2].text,
+    "PROJECT REQUEST: i need you to make me a picture of a squeeze toy but interactable\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
+  );
+
+  const fourth = await postAnswer(ctx.baseUrl, {
+    sessionId: 'proj-open-1',
+    text: 'i want you to make me a picture of a cat',
+  });
+  assert.equal(fourth.status, 200);
+  assert.deepEqual(await fourth.json(), sent);
+  assert.equal(
+    ctx.calls.postMessage[3].text,
+    "PROJECT REQUEST: i want you to make me a picture of a cat\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
+  );
   assert.equal(ctx.calls.ai.length, 0);
   assert.equal(ctx.calls.backupAi.length, 0);
 });

@@ -53,7 +53,7 @@ const START_PROJECT_RE =
 const PROJECT_QUESTION_RE =
   /^(?:what|why|how|who|when|where|which|is|are|was|were|do|does|did|should)\b/i;
 const PROJECT_ASK_VERB_RE =
-  /^(?:(?:please|can\s+you|could\s+you|would\s+you|will\s+you)\s+(?:please\s+)?)?(make|create|build|draw|design|generate)\b/i;
+  /^(?:(?:please|(?:can|could|would|will)\s+you|i\s+(?:want|need)\s+(?:you\s+)?to|i(?:['\u2019]d|\s+would)\s+like\s+(?:you\s+)?to)\s+)*(make|create|build|draw|design|generate)\b/i;
 const MAKE_NOT_PROJECT_RE =
   /\b(?:list|sentence|summary|note|decision|choice|guess|joke|laugh|suggestion|recommend\w*|comparison|calculation|plan|schedule|point|difference|correction|excuse|prediction|estimate|mistake|sense|sure|it|this|that)\b|^the\b/i;
 const PROJECT_NOUN_RE =
