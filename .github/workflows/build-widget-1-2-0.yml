@@ -1,0 +1,108 @@
+name: Build CASE11 Voice Widget v1.2.0
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run server tests
+        run: |
+          npm ci
+          npm test
+
+      - name: Run widget tests and build exe
+        working-directory: case11-voice-widget
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Patch PE subsystem to Windows GUI and verify the exe
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import struct
+          p = 'case11-voice-widget/dist/CASE11-Voice-Widget-v1.2.0.exe'
+          b = bytearray(open(p, 'rb').read())
+          assert b[:2] == b'MZ'
+          pe = struct.unpack_from('<I', b, 60)[0]
+          assert b[pe:pe + 4] == b'PE\0\0'
+          machine = struct.unpack_from('<H', b, pe + 4)[0]
+          assert machine == 0x8664, hex(machine)
+          off = pe + 24 + 68
+          sub = struct.unpack_from('<H', b, off)[0]
+          if sub == 3:
+              struct.pack_into('<H', b, off, 2)
+              open(p, 'wb').write(b)
+          assert struct.unpack_from('<H', b, off)[0] == 2
+          data = bytes(b)
+          assert len(data) > 50 * 1024 * 1024, len(data)
+          for needle in [
+              b'snapshot\\case11-voice-widget\\src\\main.js',
+              b'widget.html',
+              b'open.html',
+              b'--diagnose',
+          ]:
+              assert needle in data, needle
+          print('size', len(data), 'sha256', hashlib.sha256(data).hexdigest())
+          PY
+
+      - name: Wine smoke test
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq wine64
+          WINE="$(command -v wine64 || command -v wine)"
+          export WINEPREFIX="$RUNNER_TEMP/wineprefix"
+          export WINEDEBUG=-all
+          export WINEDLLOVERRIDES="mscoree,mshtml="
+          export CASE11_WIDGET_NO_WINDOW=1
+          export CASE11_WIDGET_PORT=47956
+          export CASE11_WIDGET_LOG="$RUNNER_TEMP/widget.log"
+          exe="$PWD/case11-voice-widget/dist/CASE11-Voice-Widget-v1.2.0.exe"
+          "$WINE" "$exe" > "$RUNNER_TEMP/out.log" 2>&1 &
+          ok=0
+          for i in $(seq 1 80); do
+            if curl -s -m 1 http://127.0.0.1:47956/api/status > "$RUNNER_TEMP/status.json"; then
+              ok=1
+              break
+            fi
+            sleep 0.5
+          done
+          cat "$RUNNER_TEMP/status.json" 2>/dev/null || true
+          cat "$RUNNER_TEMP/out.log" 2>/dev/null | head -20 || true
+          test "$ok" = "1"
+          grep -q '"version":"1.2.0"' "$RUNNER_TEMP/status.json"
+          grep -q 'listening on http://127.0.0.1:47956' "$RUNNER_TEMP/widget.log"
+          pkill -f 'CASE11-Voice-Widget-v1.2.0.exe' || true
+          "$WINE" "$exe" --diagnose > "$RUNNER_TEMP/diag.txt" 2>&1 || true
+          cat "$RUNNER_TEMP/diag.txt"
+          grep -q 'Version: 1.2.0' "$RUNNER_TEMP/diag.txt"
+          grep -q 'Result: OK' "$RUNNER_TEMP/diag.txt"
+
+      - name: Update the widget lockfile version
+        working-directory: case11-voice-widget
+        run: npm install --package-lock-only --ignore-scripts
+
+      - name: Commit the new exe and remove the old one
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cp case11-voice-widget/dist/CASE11-Voice-Widget-v1.2.0.exe downloads/CASE11-Voice-Widget-v1.2.0.exe
+          git rm -f downloads/CASE11-Voice-Widget-v1.1.0.exe
+          git add downloads/CASE11-Voice-Widget-v1.2.0.exe case11-voice-widget/package-lock.json
+          git status --short
+          git commit -m "Publish CASE11 Voice Widget v1.2.0 Windows exe"
+          git push origin HEAD:main

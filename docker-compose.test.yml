@@ -1,0 +1,8 @@
+services:
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    # Tests use no outside network. The image build still installs packages.
+    network_mode: none
+    command: ["sh", "-c", "npm test && cd case11-voice-widget && npm test"]

@@ -1,0 +1,18 @@
+FROM node:24-alpine
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci
+
+COPY src ./src
+COPY test ./test
+COPY scripts ./scripts
+COPY tools ./tools
+COPY downloads ./downloads
+COPY case11-voice-widget ./case11-voice-widget
+
+ENV NODE_ENV=test
+
+# Server suite first, then the voice widget tests. Run with the network off.
+CMD ["sh", "-c", "npm test && cd case11-voice-widget && npm test"]
