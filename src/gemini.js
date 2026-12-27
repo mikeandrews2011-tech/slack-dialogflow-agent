@@ -6,6 +6,14 @@ const MAX_TOOL_ROUNDS = 4;
 const MAX_SEARCH_SOURCES = 3;
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+// Free-tier quota is per model. When one model returns HTTP 429, try the next.
+// 3.5 Flash-Lite has a much larger daily allowance than 3.8 Flash.
+export const DEFAULT_GEMINI_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-3.1-flash-lite',
+];
 
 export const GEMINI_SYSTEM_PROMPT = [
   'You are a helpful assistant in the CASE11 Slack workspace.',
@@ -230,6 +238,13 @@ export function createGeminiService({
   logger = console,
 }) {
   const { key, modelName } = readKeyAndModel(apiKey, model);
+  const modelCandidates = [
+    modelName,
+    ...DEFAULT_GEMINI_MODELS.filter((name) => name !== modelName),
+  ];
+  // Start with the last model that worked so a 429 does not add a delay to
+  // every later call while the exhausted model waits for its quota reset.
+  let preferredIndex = 0;
 
   return {
     model: modelName,
@@ -315,74 +330,100 @@ export function createGeminiService({
         },
       };
 
-      for (let round = 0; round <= toolRounds; round += 1) {
-        const response = await fetchImpl(modelUrl(modelName), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': key,
-          },
-          body: JSON.stringify({ ...baseBody, contents }),
-          signal: AbortSignal.timeout(requestTimeoutMs),
-        });
+      const order = modelCandidates.map(
+        (_, offset) => (preferredIndex + offset) % modelCandidates.length,
+      );
+      const attempts = [];
+      let lastStatus = null;
 
-        if (!response.ok) {
-          throw new Error(`Gemini API returned HTTP ${response.status}.`);
-        }
+      for (const index of order) {
+        const candidateModel = modelCandidates[index];
+        let retryNextModel = false;
 
-        const data = await response.json().catch(() => null);
-        const parts = data?.candidates?.[0]?.content?.parts ?? [];
-        const calls = parts.filter((part) => part?.functionCall?.name);
+        for (let round = 0; round <= toolRounds; round += 1) {
+          const response = await fetchImpl(modelUrl(candidateModel), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': key,
+            },
+            body: JSON.stringify({ ...baseBody, contents }),
+            signal: AbortSignal.timeout(requestTimeoutMs),
+          });
 
-        if (calls.length > 0 && toolbox) {
-          contents.push({ role: 'model', parts });
-
-          const responseParts = [];
-          let directReply = null;
-          for (const part of calls) {
-            const { name, args, id } = part.functionCall;
-            const outcome = await runTool(
-              toolbox,
-              name,
-              args,
-              toolContext,
-              notices,
-              logger,
-            );
-            if (outcome.direct) {
-              if (directReply === null) {
-                directReply = outcome.text;
-              }
-              continue;
+          if (!response.ok) {
+            const status = response.status;
+            if (status === 429 || status === 404 || status === 503) {
+              attempts.push(`${candidateModel}: ${status}`);
+              lastStatus = status;
+              retryNextModel = true;
+              break;
             }
-            responseParts.push({
-              functionResponse: {
+            throw new Error(`Gemini API returned HTTP ${status}.`);
+          }
+
+          const data = await response.json().catch(() => null);
+          const parts = data?.candidates?.[0]?.content?.parts ?? [];
+          const calls = parts.filter((part) => part?.functionCall?.name);
+
+          if (calls.length > 0 && toolbox) {
+            contents.push({ role: 'model', parts });
+
+            const responseParts = [];
+            let directReply = null;
+            for (const part of calls) {
+              const { name, args, id } = part.functionCall;
+              const outcome = await runTool(
+                toolbox,
                 name,
-                ...(id ? { id } : {}),
-                response: { result: outcome.text },
-              },
-            });
+                args,
+                toolContext,
+                notices,
+                logger,
+              );
+              if (outcome.direct) {
+                if (directReply === null) {
+                  directReply = outcome.text;
+                }
+                continue;
+              }
+              responseParts.push({
+                functionResponse: {
+                  name,
+                  ...(id ? { id } : {}),
+                  response: { result: outcome.text },
+                },
+              });
+            }
+
+            // Exact drafts, setup lines, and Google errors go to Slack as-is.
+            if (directReply !== null) {
+              preferredIndex = index;
+              return truncateReply(directReply);
+            }
+
+            contents.push({ role: 'user', parts: responseParts });
+            continue;
           }
 
-          // Exact drafts, setup lines, and Google errors go to Slack as-is.
-          if (directReply !== null) {
-            return truncateReply(directReply);
+          const reply = getReplyText(data);
+          if (!reply) {
+            throw new Error('Gemini API returned no text.');
           }
 
-          contents.push({ role: 'user', parts: responseParts });
-          continue;
+          preferredIndex = index;
+          const noticeText = [...notices].join('\n');
+          return truncateReply(noticeText ? `${reply}\n${noticeText}` : reply);
         }
 
-        const reply = getReplyText(data);
-        if (!reply) {
-          throw new Error('Gemini API returned no text.');
+        if (!retryNextModel) {
+          throw new Error('Gemini API kept calling tools without a final answer.');
         }
-
-        const noticeText = [...notices].join('\n');
-        return truncateReply(noticeText ? `${reply}\n${noticeText}` : reply);
       }
 
-      throw new Error('Gemini API kept calling tools without a final answer.');
+      throw new Error(
+        `Gemini API returned HTTP ${lastStatus} (models: ${attempts.join(', ')}).`,
+      );
     },
   };
 }

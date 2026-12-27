@@ -2,6 +2,13 @@ import { GEMINI_SYSTEM_PROMPT } from './gemini.js';
 
 export const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
 export const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b';
+// Groq free-tier quota is per model. When one model returns HTTP 429, try the
+// next model so a daily limit on one model does not stop plain answers.
+export const DEFAULT_GROQ_MODELS = [
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+  'qwen/qwen3.8-27b',
+];
 
 const MAX_REPLY_CHARS = 3500;
 const MAX_TOKENS = 300;
@@ -76,6 +83,13 @@ export function createGroqService({
   }
   const modelName =
     (typeof model === 'string' ? model.trim() : '') || DEFAULT_GROQ_MODEL;
+  const modelCandidates = [
+    modelName,
+    ...DEFAULT_GROQ_MODELS.filter((name) => name !== modelName),
+  ];
+  // Start with the last model that worked so an exhausted model does not add a
+  // failed request to every later call.
+  let preferredIndex = 0;
 
   return {
     model: modelName,
@@ -113,34 +127,54 @@ export function createGroqService({
       }
       messages.push({ role: 'user', content: message });
 
-      const response = await fetchImpl(GROQ_API_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${key}`,
-        },
-        body: JSON.stringify({
-          model: modelName,
-          messages,
-          max_tokens: MAX_TOKENS,
-          temperature: 0.4,
-        }),
-        signal: AbortSignal.timeout(requestTimeoutMs),
-      });
+      const order = modelCandidates.map(
+        (_, offset) => (preferredIndex + offset) % modelCandidates.length,
+      );
+      const attempts = [];
+      let lastStatus = null;
 
-      if (!response.ok) {
-        throw new Error(`Groq API returned HTTP ${response.status}.`);
+      for (const index of order) {
+        const candidateModel = modelCandidates[index];
+        const response = await fetchImpl(GROQ_API_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${key}`,
+          },
+          body: JSON.stringify({
+            model: candidateModel,
+            messages,
+            max_tokens: MAX_TOKENS,
+            temperature: 0.4,
+          }),
+          signal: AbortSignal.timeout(requestTimeoutMs),
+        });
+
+        if (!response.ok) {
+          const status = response.status;
+          if (status === 429 || status === 404 || status === 503) {
+            attempts.push(`${candidateModel}: ${status}`);
+            lastStatus = status;
+            continue;
+          }
+          throw new Error(`Groq API returned HTTP ${status}.`);
+        }
+
+        const data = await response.json().catch(() => null);
+        const content = data?.choices?.[0]?.message?.content;
+        const reply = cleanGroqText(typeof content === 'string' ? content : '');
+        if (!reply) {
+          throw new Error('Groq API returned no text.');
+        }
+        preferredIndex = index;
+        return reply.length > MAX_REPLY_CHARS
+          ? `${reply.slice(0, MAX_REPLY_CHARS - 1)}…`
+          : reply;
       }
 
-      const data = await response.json().catch(() => null);
-      const content = data?.choices?.[0]?.message?.content;
-      const reply = cleanGroqText(typeof content === 'string' ? content : '');
-      if (!reply) {
-        throw new Error('Groq API returned no text.');
-      }
-      return reply.length > MAX_REPLY_CHARS
-        ? `${reply.slice(0, MAX_REPLY_CHARS - 1)}…`
-        : reply;
+      throw new Error(
+        `Groq API returned HTTP ${lastStatus} (models: ${attempts.join(', ')}).`,
+      );
     },
   };
 }

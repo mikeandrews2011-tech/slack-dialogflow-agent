@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   createGroqService,
   DEFAULT_GROQ_MODEL,
+  DEFAULT_GROQ_MODELS,
   GROQ_API_URL,
   GROQ_SYSTEM_PROMPT,
   needsTools,
@@ -96,6 +97,46 @@ test('generateReply rejects an empty reply and a missing key', async () => {
     service.generateReply({ text: 'hello' }),
     /Groq API returned no text/,
   );
+});
+
+test('generateReply switches models when Groq returns HTTP 429', async () => {
+  const models = [];
+  const service = createGroqService({
+    apiKey: 'test-groq-key',
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      models.push(body.model);
+      if (body.model === DEFAULT_GROQ_MODEL) {
+        return new Response('limit', { status: 429 });
+      }
+      return jsonResponse({ choices: [{ message: { content: 'From fallback.' } }] });
+    },
+  });
+
+  assert.equal(await service.generateReply({ text: '2 plus 2' }), 'From fallback.');
+  assert.deepEqual(models, [DEFAULT_GROQ_MODEL, DEFAULT_GROQ_MODELS[1]]);
+  assert.equal(service.model, DEFAULT_GROQ_MODEL);
+
+  // The next call starts with the model that worked.
+  await service.generateReply({ text: '3 plus 3' });
+  assert.deepEqual(models.slice(2), [DEFAULT_GROQ_MODELS[1]]);
+});
+
+test('generateReply reports every Groq model when all return HTTP 429', async () => {
+  const models = [];
+  const service = createGroqService({
+    apiKey: 'test-groq-key',
+    fetchImpl: async (_url, init) => {
+      models.push(JSON.parse(init.body).model);
+      return new Response('limit', { status: 429 });
+    },
+  });
+
+  await assert.rejects(
+    service.generateReply({ text: 'hello' }),
+    /Groq API returned HTTP 429 \(models: openai\/gpt-oss-120b: 429, openai\/gpt-oss-20b: 429, qwen\/qwen3\.8-27b: 429\)/,
+  );
+  assert.deepEqual(models, DEFAULT_GROQ_MODELS);
 });
 
 test('needsTools keeps tool questions on the Gemini path', () => {
