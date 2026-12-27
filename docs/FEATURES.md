@@ -44,6 +44,9 @@ States used below:
   next game, last game, music stations.
 - **Working**: Signed webhook tests return HTTP 200 for all of these. A real
   call to +1 816-281-7974 needs Mike's phone to confirm audio quality.
+- **Partly working**: Tool questions on the phone share the 4.5 second deadline.
+  A slow Gmail summary can reach the deadline and get the short timeout line.
+  The same question works in Slack without that limit.
 - **Needs**: Dialogflow ES agent, Google Cloud billing as Dialogflow needs it,
   phone gateway number, `DIALOGFLOW_WEBHOOK_TOKEN` in the server environment.
 
@@ -107,6 +110,8 @@ States used below:
 - **Working** (with a valid token): unread list, search, read one message,
   confirmed send, confirmed move to Trash, summarize unread mail, confirmed
   reply, mute a sender.
+- **Working** (checked live 12/27): unread mail summary returned 201 unread
+  messages in Slack.
 - **Partly working**: Google OAuth is in testing mode, so the refresh token
   expires every 7 days. A new token from `/oauth2/start` is needed each week.
 - **Needs**: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
@@ -114,14 +119,14 @@ States used below:
 
 ### Calendar
 
-- **Working** (with a valid token): today's events, upcoming events, confirmed
-  event add.
+- **Working** (with a valid token, checked live 12/27): today's events,
+  upcoming events, confirmed event add.
 - **Partly working**: Same 7-day testing-mode token expiry.
 - **Needs**: same Google OAuth setup, Calendar API enabled.
 
 ### Drive
 
-- **Working** (with a valid token): file search.
+- **Working** (with a valid token, checked live 12/27): file search.
 - **Partly working**: Save a note to Drive and add to the spending sheet need
   the `drive.file` scope. The current live token does not have it yet, so these
   return a scope error until Mike re-consents at `/oauth2/start`.
@@ -136,30 +141,32 @@ States used below:
 
 ### Tasks
 
-- **Broken**: List, add, and complete Google Tasks return HTTP 403 "the Google
-  sign-in token is missing the needed scope." The code is ready; the live
-  refresh token needs the `tasks` scope.
+- **Broken** (checked live 12/27): List, add, and complete Google Tasks return
+  HTTP 403 "the Google sign-in token is missing the needed scope." The code is
+  ready; the live refresh token needs the `tasks` scope.
 - **Needs**: Re-consent at `/oauth2/start`, Tasks API enabled, and a fresh
   `GOOGLE_REFRESH_TOKEN` in Render.
 - **Not built**: Google Keep has no tool in this bot.
 
 ### Contacts
 
-- **Broken**: Contact lookup returns HTTP 403 "missing the needed scope." The
-  code is ready; the live refresh token needs `contacts.readonly`.
+- **Broken** (checked live 12/27): Contact lookup returns HTTP 403 "missing
+  the needed scope." The code is ready; the live refresh token needs
+  `contacts.readonly`.
 - **Needs**: Re-consent and a fresh `GOOGLE_REFRESH_TOKEN`.
 
 ### YouTube
 
-- **Broken**: Latest video and summarize a YouTube link return HTTP 403
-  "missing the needed scope." The code is ready; the live refresh token needs
-  `youtube.readonly`.
+- **Broken** (checked live 12/27): Latest video and summarize a YouTube link
+  return HTTP 403 "missing the needed scope." The code is ready; the live
+  refresh token needs `youtube.readonly`.
 - **Needs**: Re-consent and a fresh `GOOGLE_REFRESH_TOKEN`.
 
 ### Maps
 
-- **Broken today**: Directions and travel time need a Google Maps Routes API
-  key with a billing account. Without billing the reply is a short setup line.
+- **Broken today** (checked live 12/27): Directions and travel time need a
+  Google Maps Routes API key with a billing account. No key is set on Render
+  now, so the reply is the short setup line.
 - **Needs**: `GOOGLE_MAPS_API_KEY` with billing enabled.
 
 ### Sports
