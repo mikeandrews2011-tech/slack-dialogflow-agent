@@ -4,7 +4,6 @@ import test from 'node:test';
 
 import { createApp } from '../src/app.js';
 import { createPreloadCache } from '../src/cache.js';
-import { SPORTS_STALE_REPLY } from '../src/sports.js';
 
 const SIGNING_SECRET = 'test-signing-secret';
 const TOKEN = 'test-webhook-token';
@@ -216,7 +215,7 @@ test('service startup prewarms the weather cache for phone calls', async (t) => 
   assert.equal(weatherCalls, 1, 'the phone call uses the startup-warmed copy');
 });
 
-test('phone sports answers come from the warm cache and go stale after 2 hours', async (t) => {
+test('phone sports answers use the warm cache and refetch from ESPN when empty or stale', async (t) => {
   let current = 60_000_000;
   let sportsCalls = 0;
   const cache = createPreloadCache({
@@ -235,10 +234,10 @@ test('phone sports answers come from the warm cache and go stale after 2 hours',
   const ctx = await startTestServer({ cache });
   t.after(ctx.close);
 
-  // Before any warm, the phone path says the score is not fresh and makes no live call.
+  // An empty cache uses ESPN as the fallback instead of the stale line.
   const cold = await postPhone(ctx.baseUrl, 'minnesota sports');
-  assert.equal(cold.fulfillmentText, SPORTS_STALE_REPLY);
-  assert.equal(sportsCalls, 0);
+  assert.match(cold.fulfillmentText, /The Vikings last played/);
+  assert.equal(sportsCalls, 1);
 
   // A Chicago sports phrase is no longer a fast path and falls through.
   const chicago = await postPhone(ctx.baseUrl, 'chicago sports');
@@ -250,7 +249,7 @@ test('phone sports answers come from the warm cache and go stale after 2 hours',
     headers: { 'x-webhook-token': TOKEN },
   });
   assert.equal(warm.status, 200);
-  assert.equal(sportsCalls, 1);
+  assert.equal(sportsCalls, 2);
 
   const vikings = await postPhone(ctx.baseUrl, 'how are the vikings doing');
   assert.equal(
@@ -267,11 +266,12 @@ test('phone sports answers come from the warm cache and go stale after 2 hours',
 
   const score = await postPhone(ctx.baseUrl, 'vikings score');
   assert.match(score.fulfillmentText, /won 24 to 17/);
-  assert.equal(sportsCalls, 1, 'phone sports answers never make a live call');
+  assert.equal(sportsCalls, 2, 'fresh cached scores do not call ESPN again');
 
   current += 2 * 60 * 60 * 1000 + 1;
   const stale = await postPhone(ctx.baseUrl, 'vikings score');
-  assert.equal(stale.fulfillmentText, SPORTS_STALE_REPLY);
+  assert.match(stale.fulfillmentText, /won 24 to 17/);
+  assert.equal(sportsCalls, 3, 'a stale cache refetches from ESPN');
 });
 
 test('phone weather and news questions reuse fresh cached copies', async (t) => {

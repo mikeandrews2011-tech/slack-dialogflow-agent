@@ -414,6 +414,39 @@ test('/voice/answer uses the phone fast paths for weather, time, news, music, an
   assert.equal(ctx.calls.ai.length, 0);
 });
 
+test('/voice/answer uses ESPN for next-game and recent words for team', async (t) => {
+  const NEXT_VIKINGS =
+    'The Vikings next play the New York Jets on Sunday, January 3 at 12:00 PM.';
+  const nextCalls = [];
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
+    backupAi: async () => 'AI should not answer.',
+    webhookOptions: {
+      nextGameLookup: async (team) => {
+        nextCalls.push(team);
+        return NEXT_VIKINGS;
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  const first = await postAnswer(ctx.baseUrl, {
+    sessionId: 'sports-1',
+    text: 'can you tell me next time the vikings play',
+  });
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), { reply: NEXT_VIKINGS });
+
+  const second = await postAnswer(ctx.baseUrl, {
+    sessionId: 'sports-1',
+    text: 'when is there next game',
+  });
+  assert.equal(second.status, 200);
+  assert.deepEqual(await second.json(), { reply: NEXT_VIKINGS });
+  assert.deepEqual(nextCalls, ['vikings']);
+  assert.equal(ctx.calls.backupAi.length, 0);
+});
+
 test('/voice/answer still sends normal questions to the shared brain after fast paths miss', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),

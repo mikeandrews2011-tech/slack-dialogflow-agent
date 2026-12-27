@@ -27,9 +27,11 @@ import {
   GOOGLE_OAUTH_START_URL,
 } from './google.js';
 import {
+  parseSportsQuestion,
   PHONE_GEMINI_TIMEOUT_MS,
   PHONE_GEMINI_TOOL_ROUNDS,
   runPhoneFastPath,
+  teamFromText,
 } from './phone.js';
 import { lookupIheartStations } from './radio.js';
 import { searchNewsItems } from './search.js';
@@ -232,12 +234,49 @@ export function createApp({
       ...(typeof webhookOptions.nextGameLookup === 'function'
         ? { nextGameLookup: webhookOptions.nextGameLookup }
         : {}),
+      ...(typeof webhookOptions.lastGameLookup === 'function'
+        ? { lastGameLookup: webhookOptions.lastGameLookup }
+        : {}),
       ...(typeof webhookOptions.cacheNow === 'function'
         ? { now: webhookOptions.cacheNow }
         : {}),
       logger,
     });
   app.locals.preloadCache = preloadCache;
+
+  // One fast-path setup for Slack, phone, and voice. ESPN is the fallback when
+  // the sports cache is empty or stale.
+  const runFastPath = (text, extra = {}) =>
+    runPhoneFastPath({
+      text,
+      now: webhookNow,
+      radioLookup: webhookRadioLookup,
+      newsSearch: preloadCache.getNews,
+      weatherLookup: preloadCache.getWeather,
+      readSports: () => preloadCache.readSports(),
+      sportsFetch: (opts) => preloadCache.getSports(opts),
+      nextGameLookup: (team, opts) => preloadCache.getNextGame(team, opts),
+      lastGameLookup: (team, opts) => preloadCache.getLastGame(team, opts),
+      logger,
+      ...extra,
+    });
+
+  // Team for a short follow-up like "when is there next game" or "who do
+  // they play next", from the most recent messages in this conversation.
+  const sportsExtra = (text, memory, key) => {
+    const question = parseSportsQuestion(text);
+    if (!question.matched || question.team || !question.followUp) {
+      return {};
+    }
+    const entries = memory?.get?.(key) ?? [];
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const team = teamFromText(entries[i]?.text);
+      if (team) {
+        return { sportsTeam: team };
+      }
+    }
+    return {};
+  };
   // A cold instance has no cached weather until the first warm finishes.
   // Start that warm at boot so a phone call does not depend on the cron job.
   if (webhookOptions.warmOnStart === true) {
@@ -535,15 +574,10 @@ export function createApp({
         const answerOutcome = await withDeadline(
           Promise.resolve().then(async () => {
             try {
-              const fastOutcome = await runPhoneFastPath({
+              const fastOutcome = await runFastPath(
                 text,
-                now: webhookNow,
-                radioLookup: webhookRadioLookup,
-                newsSearch: preloadCache.getNews,
-                weatherLookup: preloadCache.getWeather,
-                readSports: () => preloadCache.readSports(),
-                logger,
-              });
+                sportsExtra(text, voiceMemory, memoryKey),
+              );
               if (fastOutcome?.handled && fastOutcome.reply) {
                 return { fast: true, reply: fastOutcome.reply };
               }
@@ -821,16 +855,11 @@ export function createApp({
       if (isTelephony) {
         const fastOutcome = await withDeadline(
           Promise.resolve().then(() =>
-            runPhoneFastPath({
+            runFastPath(
               // Strip the "phone:" prefix so fast lanes match by words.
-              text: logQuestion,
-              now: webhookNow,
-              radioLookup: webhookRadioLookup,
-              newsSearch: preloadCache.getNews,
-              weatherLookup: preloadCache.getWeather,
-              readSports: () => preloadCache.readSports(),
-              logger,
-            }),
+              logQuestion,
+              sportsExtra(logQuestion, callMemory, request.session),
+            ),
           ),
           remainingMs(),
         );
@@ -848,6 +877,9 @@ export function createApp({
         }
         if (fastOutcome?.handled && fastOutcome.reply) {
           const fastReply = buildWebhookResponse({ reply: fastOutcome.reply, source });
+          // Keep the turn so "they" and "next game" follow-ups know the team.
+          callMemory?.add?.(request.session, 'user', logQuestion);
+          callMemory?.add?.(request.session, 'model', fastReply.fulfillmentText);
           logEvent({
             kind: logKind,
             source: logSource,
@@ -1179,21 +1211,7 @@ export function createApp({
         transcribe,
         downloadFile,
         ...(talkLiveUrl ? { talkLiveUrl, talkLiveUserId } : {}),
-        // Slack fast path can fetch sports on demand and look up a team's
-        // next game. Phone and the voice page keep cache-only sports reads.
-        fastPath: (text, options = {}) =>
-          runPhoneFastPath({
-            text,
-            ...options,
-            now: webhookNow,
-            radioLookup: webhookRadioLookup,
-            newsSearch: preloadCache.getNews,
-            weatherLookup: preloadCache.getWeather,
-            readSports: () => preloadCache.readSports(),
-            sportsFetch: (opts) => preloadCache.getSports(opts),
-            nextGameLookup: (team, opts) => preloadCache.getNextGame(team, opts),
-            logger,
-          }),
+        fastPath: (text, options = {}) => runFastPath(text, options),
         ...(slackHistory ? { history: slackHistory } : {}),
         ...(typeof systemCheck === 'function' ? { systemCheck } : {}),
         ...(linkSummaries ? { linkSummaries } : {}),

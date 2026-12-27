@@ -19,17 +19,10 @@ export function needsSmartAnswer(text) {
 }
 
 /**
- * One shared brain for Slack and the phone webhook. It handles pending
- * confirmations, the help list, the AI chain, Dialogflow intents, and the
- * short per-conversation history.
- *
- * Order:
- * - Slack normal messages (aiFirst): AI chain first (Groq, then Gemini).
- *   Dialogflow set answers are the fallback when the AI fails, times out,
- *   or returns nothing.
- * - Phone and other callers: Dialogflow first, then the AI on a fallback
- *   intent.
- * - skipDialogflow (tool requests, voice page): AI only.
+ * Shared brain for Slack, the phone webhook, and the voice apps.
+ * - Slack (aiFirst): AI first, Dialogflow as the fallback.
+ * - Phone and voice: Dialogflow first, then the AI on a fallback intent.
+ * - skipDialogflow (tool requests): AI only.
  */
 export async function answerMessage({
   text,
@@ -190,11 +183,10 @@ export async function answerMessage({
     }
   }
 
-  // Tool requests and the voice site skip Dialogflow set answers and go
-  // straight to Groq or Gemini with tools.
+  // Tool requests skip Dialogflow set answers and go straight to the AI.
   if (skipDialogflow) {
     const aiOutcome = await runAiChain();
-    const reply = aiOutcome.answered ? aiOutcome.answered ? aiOutcome.reply : SMART_FALLBACK_REPLY : SMART_FALLBACK_REPLY;
+    const reply = aiOutcome.answered ? aiOutcome.reply : SMART_FALLBACK_REPLY;
     remember(reply);
     return {
       reply,

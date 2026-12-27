@@ -14,6 +14,7 @@ import {
 } from '../src/phone.js';
 import {
   formatNextGame,
+  lookupLastGame,
   lookupNextGame,
   SPORTS_SERVICE_FAILED_REPLY,
   SPORTS_STALE_REPLY,
@@ -32,8 +33,13 @@ test('sports follow-up phrases parse and team names resolve', () => {
     matched: true,
     team: 'vikings',
     nextGame: true,
+    lastGame: false,
     followUp: false,
   });
+  assert.equal(parseSportsQuestion('when did the vikings last play').lastGame, true);
+  assert.equal(parseSportsQuestion('when did the vikings last play').nextGame, false);
+  assert.equal(parseSportsQuestion('when did they last play').followUp, true);
+  assert.equal(parseSportsQuestion('when did they last play').lastGame, true);
   assert.equal(parseSportsQuestion('who do the twins play next').nextGame, true);
   assert.equal(parseSportsQuestion('when is there next game').followUp, true);
   assert.equal(parseSportsQuestion('when is there next game').team, '');
@@ -100,6 +106,38 @@ test('lookupNextGame reads the ESPN schedule and returns the next game', async (
       fetchImpl: async () => new Response('nope', { status: 503 }),
     }),
     /ESPN API returned HTTP 503/,
+  );
+});
+
+test('lookupLastGame reads the ESPN schedule and returns the last game with time', async () => {
+  const fetchImpl = async () =>
+    new Response(
+      JSON.stringify({
+        events: [
+          {
+            date: '2026-12-20T18:00:00Z',
+            competitions: [
+              {
+                status: { type: { state: 'post', completed: true } },
+                competitors: [
+                  { homeAway: 'home', score: '24', team: { abbreviation: 'MIN', displayName: 'Minnesota Vikings' } },
+                  { homeAway: 'away', score: '17', team: { abbreviation: 'CHI', displayName: 'Chicago Bears' } },
+                ],
+              },
+            ],
+          },
+          scheduleEvent('2026-12-27T01:00:00Z', 'pre', { abbr: 'MIN', name: 'Minnesota Vikings' }, { abbr: 'WSH', name: 'Washington Commanders' }),
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  const summary = await lookupLastGame('vikings', {
+    fetchImpl,
+    now: () => Date.parse('2026-12-26T08:00:00Z'),
+  });
+  assert.equal(
+    summary,
+    'The Vikings last played the Chicago Bears on Sunday, December 20 at 12:00 PM and won 24 to 17.',
   );
 });
 
@@ -429,18 +467,36 @@ test('teamless follow-up falls back to the AI when the history lookup fails', as
   assert.equal(ctx.calls.postMessage[0].text, 'The Vikings play the Commanders next.');
 });
 
-test('phone keeps its order and cache-only sports reads', async (t) => {
-  let nextCalls = 0;
+test('phone answers "can you tell me next time the vikings play" from ESPN, not the stale line', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => 'AI should not answer.',
+    webhookOptions: {
+      nextGameLookup: async (team) => {
+        ctx.calls.nextGame.push(team);
+        return NEXT_VIKINGS;
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  const reply = await postPhone(ctx.baseUrl, 'can you tell me next time the vikings play');
+  assert.equal(reply.fulfillmentText, NEXT_VIKINGS);
+  assert.notEqual(reply.fulfillmentText, SPORTS_STALE_REPLY);
+  assert.deepEqual(ctx.calls.nextGame, ['vikings']);
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('phone answers "when is there next game" with the team from recent messages', async (t) => {
   let sportsCalls = 0;
   const ctx = await startTestServer({
-    ai: async () => 'AI answer.',
+    ai: async () => 'AI should not answer.',
     webhookOptions: {
       sportsFetch: async () => {
         sportsCalls += 1;
         return [{ key: 'vikings', team: 'Vikings', summary: 'The Vikings last played the Bears.' }];
       },
-      nextGameLookup: async () => {
-        nextCalls += 1;
+      nextGameLookup: async (team) => {
+        ctx.calls.nextGame.push(team);
         return NEXT_VIKINGS;
       },
     },
@@ -448,15 +504,51 @@ test('phone keeps its order and cache-only sports reads', async (t) => {
   t.after(ctx.close);
 
   const sports = await postPhone(ctx.baseUrl, 'how are the vikings doing');
-  assert.equal(sports.fulfillmentText, SPORTS_STALE_REPLY);
-  assert.equal(sportsCalls, 0);
-  assert.equal(nextCalls, 0);
+  assert.equal(sports.fulfillmentText, 'The Vikings last played the Bears.');
+  assert.equal(sportsCalls, 1);
 
-  // Phone order is unchanged: the fallback intent goes to the AI with no
-  // sports lookup, and the phone never calls ESPN on demand.
   const followUp = await postPhone(ctx.baseUrl, 'when is there next game');
+  assert.equal(followUp.fulfillmentText, NEXT_VIKINGS);
+  assert.deepEqual(ctx.calls.nextGame, ['vikings']);
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('phone last-game question gives the real team, time, and score from ESPN', async (t) => {
+  const lastCalls = [];
+  const LAST_VIKINGS =
+    'The Vikings last played the Chicago Bears on Sunday, December 20 at 12:00 PM and won 24 to 17.';
+  const ctx = await startTestServer({
+    ai: async () => 'AI should not answer.',
+    webhookOptions: {
+      lastGameLookup: async (team) => {
+        lastCalls.push(team);
+        return LAST_VIKINGS;
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  const reply = await postPhone(ctx.baseUrl, 'when did the vikings last play');
+  assert.equal(reply.fulfillmentText, LAST_VIKINGS);
+  assert.deepEqual(lastCalls, ['vikings']);
+  assert.equal(ctx.calls.ai.length, 0);
+
+  // The next follow-up uses the team from recent messages and the 10-minute cache.
+  const followUp = await postPhone(ctx.baseUrl, 'how did they do last game');
+  assert.equal(followUp.fulfillmentText, LAST_VIKINGS);
+  assert.deepEqual(lastCalls, ['vikings']);
+});
+
+test('phone keeps its Dialogflow-first order on a fallback intent', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => 'AI answer.',
+  });
+  t.after(ctx.close);
+
+  // The webhook still uses the Dialogflow queryResult first, then the fast
+  // lane, then the AI on a fallback intent.
+  const followUp = await postPhone(ctx.baseUrl, 'what is the capital of France?');
   assert.equal(followUp.fulfillmentText, 'AI answer.');
-  assert.equal(nextCalls, 0);
   assert.equal(ctx.calls.ai.length, 1);
 });
 

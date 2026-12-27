@@ -14,7 +14,7 @@ export const VOICE_REPLY_MAX_CHARS = 600;
 export const VOICE_FALLBACK_REPLY =
   'Sorry, I could not answer that right now. Please try again.';
 export const VOICE_TRANSCRIBE_NOT_CONFIGURED =
-  'Voice recording is not set up on the server. GROQ_API_KEY is missing.';
+  'Voice recording is not set up yet. Please try again later.';
 export const VOICE_TRANSCRIBE_FAILED =
   'I could not hear that recording. Please try again.';
 export const VOICE_TRANSCRIBE_TOO_BIG =

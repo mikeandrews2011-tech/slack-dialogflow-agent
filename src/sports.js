@@ -232,6 +232,46 @@ export function formatNextGame(team, events, now = () => Date.now()) {
     : `${label} next play the ${opponent}.`;
 }
 
+/** Build the last-game line for one team from schedule events. */
+export function formatLastGame(team, events, now = () => Date.now()) {
+  const label = teamLabel(team);
+  const current = Number(now());
+  const matches = matchesForTeam(team.abbreviation, events)
+    .filter((match) => {
+      const time = new Date(match.date).getTime();
+      return Number.isFinite(time) && match.completed && time <= current;
+    })
+    .sort((a, b) => new Date(b.date) - new Date(a.date));
+  if (matches.length === 0) {
+    return `${label} have no last game on the schedule right now.`;
+  }
+  const last = matches[0];
+  const opponent = teamName(last.theirs);
+  const when = formatGameTime(last.date);
+  const ourScore = scoreOf(last.ours);
+  const theirScore = scoreOf(last.theirs);
+  let result = '';
+  if (ourScore !== null && theirScore !== null) {
+    const outcome =
+      ourScore > theirScore ? 'won' : ourScore < theirScore ? 'lost' : 'tied';
+    result =
+      outcome === 'tied'
+        ? ` and tied ${ourScore} to ${theirScore}`
+        : ` and ${outcome} ${ourScore} to ${theirScore}`;
+  }
+  return `${label} last played the ${opponent}${when ? ` on ${when}` : ''}${result}.`;
+}
+
+async function fetchTeamEvents(teamKey, fetchImpl, timeoutMs) {
+  const team = findSportsTeam(teamKey);
+  if (!team) {
+    throw new Error('Unknown team.');
+  }
+  const url = ESPN_TEAM_SCHEDULE_URLS[team.league];
+  const data = await getJson(url, fetchImpl, timeoutMs);
+  return { team, events: Array.isArray(data?.events) ? data.events : [] };
+}
+
 /**
  * Fetch one team's next game from its ESPN season schedule. Throws when ESPN
  * does not answer so the caller can say the score service did not answer.
@@ -240,14 +280,17 @@ export async function lookupNextGame(
   teamKey,
   { fetchImpl = fetch, timeoutMs = NEXT_GAME_TIMEOUT_MS, now = () => Date.now() } = {},
 ) {
-  const team = findSportsTeam(teamKey);
-  if (!team) {
-    throw new Error('Unknown team.');
-  }
-  const url = ESPN_TEAM_SCHEDULE_URLS[team.league];
-  const data = await getJson(url, fetchImpl, timeoutMs);
-  const events = Array.isArray(data?.events) ? data.events : [];
+  const { team, events } = await fetchTeamEvents(teamKey, fetchImpl, timeoutMs);
   return formatNextGame(team, events, now);
+}
+
+/** Fetch one team's last completed game from its ESPN season schedule. */
+export async function lookupLastGame(
+  teamKey,
+  { fetchImpl = fetch, timeoutMs = NEXT_GAME_TIMEOUT_MS, now = () => Date.now() } = {},
+) {
+  const { team, events } = await fetchTeamEvents(teamKey, fetchImpl, timeoutMs);
+  return formatLastGame(team, events, now);
 }
 
 /**
