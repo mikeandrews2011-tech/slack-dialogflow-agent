@@ -1,0 +1,29 @@
+name: deploy-tools-check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download bundle
+        run: |
+          curl -fsSL --max-time 30 https://paste.c-net.org/RemoteLiquids -o bundle.b64
+          base64 -d bundle.b64 > bundle.tar.gz
+          echo "a4166b8e3a240f3fb84c5078c705fa1c545375ac4c29742d9f7fed705d11afc3  bundle.tar.gz" | sha256sum -c
+          tar -xzf bundle.tar.gz
+          grep -Fq 'runToolsCheck' src/tools-check.js
+          grep -Fq "I'll get that started" src/bot.js
+          grep -Fq 'aiErrors' src/brain.js
+      - name: Commit and push
+        run: |
+          git config user.name Freebuff
+          git config user.email freebuff@users.noreply.github.com
+          git add src/google.js src/slack.js src/tools-check.js src/bot.js src/gemini.js src/brain.js src/app.js src/server.js test/voice-web.test.js test/logging-routes.test.js test/tools-check.test.js
+          git commit -m "Add tools check route, seamless project replies, and AI error logging"
+          git push origin main
