@@ -312,6 +312,20 @@ function main() {
       refreshToken: config.googleRefreshToken,
       redirectUri: config.googleRedirectUri,
     },
+    toolsCheckDeps: {
+      google,
+      slackToken: config.slackBotToken,
+      countEvents: () =>
+        runBigQueryQuery({
+          query: [
+            'SELECT COUNT(*) AS n FROM',
+            `\`${config.bigQueryProjectId || DEFAULT_BQ_PROJECT}.${config.bigQueryDataset || DEFAULT_BQ_DATASET}.${DEFAULT_BQ_TABLE}\``,
+            'WHERE ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 24 HOUR)',
+          ].join(' '),
+          projectId: config.bigQueryProjectId || DEFAULT_BQ_PROJECT,
+          credentials: config.credentials,
+        }),
+    },
     postMessage: (message) =>
       postSlackMessage({
         token: config.slackBotToken,

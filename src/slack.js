@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 
 const MAX_CLOCK_SKEW_SECONDS = 60 * 5;
 const SLACK_POST_MESSAGE_URL = 'https://slack.com/api/chat.postMessage';
+const SLACK_AUTH_TEST_URL = 'https://slack.com/api/auth.test';
 const SLACK_GET_UPLOAD_URL =
   'https://slack.com/api/files.getUploadURLExternal';
 const SLACK_COMPLETE_UPLOAD_URL =
@@ -155,6 +156,24 @@ async function readSlackResult(response, method) {
     );
   }
   return result;
+}
+
+/** Cheap read-only Slack check for the tools check route. */
+export async function slackAuthTest({
+  token,
+  fetchImpl = fetch,
+  timeoutMs = 4000,
+} = {}) {
+  const value = typeof token === 'string' ? token.trim() : '';
+  if (!value) {
+    throw new Error('A Slack bot token is required.');
+  }
+  const response = await fetchImpl(SLACK_AUTH_TEST_URL, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${value}` },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  return readSlackResult(response, 'auth.test');
 }
 
 /**

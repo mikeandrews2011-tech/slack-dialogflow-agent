@@ -35,10 +35,11 @@ export { DIALOGFLOW_ERROR_REPLY };
 
 export const PROJECT_REQUEST_SENT_LINE =
   "Got it. I sent this to Freebuff. I'll tell you when it is under way.";
-export const VOICE_PROJECT_REQUEST_SENT_REPLY =
-  'Sent. Your project request is in Slack. I will tell you when it is under way.';
+// What the user sees when the bot accepts a project request.
+export const PROJECT_REQUEST_REPLY = "I'll get that started";
+export const VOICE_PROJECT_REQUEST_SENT_REPLY = PROJECT_REQUEST_REPLY;
 export const VOICE_PROJECT_REQUEST_FAILED_REPLY =
-  'Sorry, I could not send the project request to Slack. Please try again.';
+  'Sorry, I could not start that right now. Please try again.';
 
 const MAX_SEEN_EVENTS = 1000;
 const DEFAULT_MEMORY_TTL_MS = 30 * 60 * 1000;
@@ -133,7 +134,9 @@ export async function postProjectRequest({
   threadTs,
   blocks,
 }) {
-  const text = buildProjectRequestReply(details);
+  // The relay payload (details) stays in the project_request log row and the
+  // internal call path. The user only sees the short seamless reply.
+  const text = PROJECT_REQUEST_REPLY;
   await postMessage({
     channel,
     text,
@@ -480,9 +483,9 @@ export async function processSlackEvent(
     return true;
   }
 
-  // Project requests are relay commands for the Freebuff agent. They do not
-  // go to the AI or Dialogflow. Only Slack DMs use them. The reply is a normal
-  // bot DM message so the relay watcher can read it.
+  // Project requests are relay commands. They do not go to the AI or
+  // Dialogflow. Only Slack DMs use them. The relay log keeps the same
+  // PROJECT REQUEST row; the user only sees the short confirmation.
   const projectRequest = message.isDm
     ? parseProjectRequest(messageText)
     : null;
@@ -506,7 +509,7 @@ export async function processSlackEvent(
         ...(details ? {} : { noDetails: true }),
       },
     });
-    const projectBlocks = talkLiveTextBlocks(projectReply);
+    const projectBlocks = talkLiveTextBlocks(PROJECT_REQUEST_REPLY);
     try {
       await postProjectRequest({
         postMessage,
@@ -750,6 +753,9 @@ export async function processSlackEvent(
       ...(outcome?.handled ? { handled: true } : {}),
       ...(typeof outcome?.memoryRows === 'number'
         ? { memoryUsed: outcome.memoryUsed === true, memoryRows: outcome.memoryRows }
+        : {}),
+      ...(Array.isArray(outcome?.aiErrors) && outcome.aiErrors.length > 0
+        ? { aiErrors: outcome.aiErrors.slice(0, 4) }
         : {}),
     },
   });

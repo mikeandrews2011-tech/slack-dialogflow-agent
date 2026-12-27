@@ -221,6 +221,34 @@ test('Slack does not use a weak Dialogflow set answer and asks the AI again', as
   assert.equal(ctx.calls.ai.length, 2);
 });
 
+test('Slack chat logs AI error details when the AI fails', async (t) => {
+  const ctx = await startTestServer({
+    dialogflowExtra: {
+      async detectIntentDetailed() {
+        return {
+          reply: 'Okay, I will use yesterday for the plan.',
+          isFallback: false,
+          intentName: 'Chat Time Yesterday - How About',
+          confidence: 0.8179779,
+        };
+      },
+    },
+    ai: async () => {
+      throw new Error('Gemini API returned HTTP 429.');
+    },
+  });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'How about tech', 'Ev-ai-error-1');
+  await ctx.app.locals.waitForIdle();
+
+  const row = ctx.events[0];
+  assert.equal(row.answer, SMART_FALLBACK_REPLY);
+  assert.equal(row.meta.path, 'fallback');
+  assert.ok(Array.isArray(row.meta.aiErrors));
+  assert.match(row.meta.aiErrors[0], /Gemini: Gemini API returned HTTP 429/);
+});
+
 test('Slack never posts a weak set answer or fallback text when the AI cannot answer', async (t) => {
   const cases = [
     {
@@ -493,28 +521,27 @@ test('Slack start a project relays the text and logs a project_request row', asy
   await ctx.app.locals.waitForIdle();
 
   assert.equal(ctx.calls.ai.length, 0);
-  const expectedReply =
+  const relayLog =
     'PROJECT REQUEST: build a weather page\nGot it. I sent this to Freebuff. I\'ll tell you when it is under way.';
   assert.deepEqual(ctx.calls.postMessage, [
-    { channel: 'D1', text: expectedReply, threadTs: undefined },
+    { channel: 'D1', text: "I'll get that started", threadTs: undefined },
   ]);
-  // First line still starts with the relay trigger; a confirmation line follows.
-  assert.ok(expectedReply.split('\n')[0].startsWith('PROJECT REQUEST:'));
-  assert.match(expectedReply.split('\n')[1], /Got it\. I sent this to Freebuff\./);
   assert.equal(ctx.events.length, 1);
   const row = ctx.events[0];
   assert.equal(row.kind, 'project_request');
   assert.equal(row.source, 'slack');
   assert.equal(row.userId, 'U1');
   assert.equal(row.question, 'Start A Project   build a weather page');
-  assert.equal(row.answer, expectedReply);
+  // The internal relay/log row keeps the old PROJECT REQUEST payload.
+  assert.equal(row.answer, relayLog);
   assert.equal(row.ok, true);
   assert.equal(row.meta.path, 'project_request');
 
   await sendSlack(ctx.baseUrl, 'start a project', 'Ev-project-2');
   await ctx.app.locals.waitForIdle();
+  assert.equal(ctx.calls.postMessage[1].text, "I'll get that started");
   assert.equal(
-    ctx.calls.postMessage[1].text,
+    ctx.events[1].answer,
     'PROJECT REQUEST: (no details yet)\nGot it. I sent this to Freebuff. I\'ll tell you when it is under way.',
   );
   assert.equal(ctx.events[1].kind, 'project_request');
@@ -543,15 +570,14 @@ test('Slack natural project asks skip the AI and post the two-line DM reply', as
     index += 1;
     await sendSlack(ctx.baseUrl, text, `Ev-natural-project-${index}`);
     await ctx.app.locals.waitForIdle();
-    const expectedReply = `PROJECT REQUEST: ${details}\nGot it. I sent this to Freebuff. I'll tell you when it is under way.`;
+    const expectedLog = `PROJECT REQUEST: ${details}\nGot it. I sent this to Freebuff. I'll tell you when it is under way.`;
     const posted = ctx.calls.postMessage.at(-1);
     assert.equal(posted.channel, 'D1', text);
     assert.equal(posted.threadTs, undefined, text);
-    assert.equal(posted.text, expectedReply, text);
-    assert.equal(posted.text.split('\n')[0].startsWith('PROJECT REQUEST:'), true);
+    assert.equal(posted.text, "I'll get that started", text);
     const row = ctx.events.at(-1);
     assert.equal(row.kind, 'project_request', text);
-    assert.equal(row.answer, expectedReply, text);
+    assert.equal(row.answer, expectedLog, text);
     assert.equal(row.meta.path, 'project_request', text);
   }
   assert.equal(ctx.calls.ai.length, 0);
@@ -667,8 +693,7 @@ test('a project reply uses the real Slack DM chat.postMessage shape', async () =
     requests.push({ url, options });
     return { ok: true, async json() { return { ok: true, channel: 'D1', ts: '1700000000.000200' }; } };
   };
-  const replyText =
-    "PROJECT REQUEST: make me a picture of a green house\nGot it. I sent this to Freebuff. I'll tell you when it is under way.";
+  const replyText = "I'll get that started";
   await postSlackMessage({
     token: 'xoxb-test-token',
     channel: 'D1',

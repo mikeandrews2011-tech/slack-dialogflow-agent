@@ -450,14 +450,14 @@ export function createGoogleClient({
       });
     },
 
-    async listCalendarEvents({ timeMin, timeMax }) {
+    async listCalendarEvents({ timeMin, timeMax, maxResults = 25 }) {
       return apiFetch(CALENDAR_API, {
         query: {
           timeMin: new Date(timeMin).toISOString(),
           timeMax: new Date(timeMax).toISOString(),
           singleEvents: 'true',
           orderBy: 'startTime',
-          maxResults: '25',
+          maxResults: String(maxResults),
         },
       });
     },
@@ -652,6 +652,15 @@ export function createGoogleClient({
       return apiFetch(`${TASKS_API}/${encodeURIComponent(taskId)}`, {
         method: 'PATCH',
         body: { status: 'completed' },
+      });
+    },
+
+    async listContacts({ pageSize = 1, personFields = 'names' } = {}) {
+      return apiFetch(PEOPLE_API, {
+        query: {
+          personFields,
+          pageSize: String(pageSize),
+        },
       });
     },
 

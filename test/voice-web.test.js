@@ -201,14 +201,12 @@ test('/voice/answer sends project requests through the Slack DM relay', async (t
   });
   assert.equal(ok.status, 200);
   assert.deepEqual(await ok.json(), {
-    reply:
-      'Sent. Your project request is in Slack. I will tell you when it is under way.',
+    reply: "I'll get that started",
   });
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'UCPJ17CKW',
-      text:
-        "PROJECT REQUEST: build a weather page\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
+      text: "I'll get that started",
       threadTs: undefined,
     },
   ]);
@@ -244,20 +242,14 @@ test('/voice/answer accepts project request openers like "starting a project"', 
   });
   t.after(ctx.close);
 
-  const sent = {
-    reply:
-      'Sent. Your project request is in Slack. I will tell you when it is under way.',
-  };
+  const sent = { reply: "I'll get that started" };
   const first = await postAnswer(ctx.baseUrl, {
     sessionId: 'proj-open-1',
     text: 'starting a project with free balls.',
   });
   assert.equal(first.status, 200);
   assert.deepEqual(await first.json(), sent);
-  assert.equal(
-    ctx.calls.postMessage[0].text,
-    "PROJECT REQUEST: with free balls.\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
-  );
+  assert.equal(ctx.calls.postMessage[0].text, "I'll get that started");
 
   const second = await postAnswer(ctx.baseUrl, {
     sessionId: 'proj-open-1',
@@ -265,10 +257,7 @@ test('/voice/answer accepts project request openers like "starting a project"', 
   });
   assert.equal(second.status, 200);
   assert.deepEqual(await second.json(), sent);
-  assert.equal(
-    ctx.calls.postMessage[1].text,
-    "PROJECT REQUEST: (no details yet)\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
-  );
+  assert.equal(ctx.calls.postMessage[1].text, "I'll get that started");
 
   const third = await postAnswer(ctx.baseUrl, {
     sessionId: 'proj-open-1',
@@ -276,10 +265,7 @@ test('/voice/answer accepts project request openers like "starting a project"', 
   });
   assert.equal(third.status, 200);
   assert.deepEqual(await third.json(), sent);
-  assert.equal(
-    ctx.calls.postMessage[2].text,
-    "PROJECT REQUEST: i need you to make me a picture of a squeeze toy but interactable\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
-  );
+  assert.equal(ctx.calls.postMessage[2].text, "I'll get that started");
 
   const fourth = await postAnswer(ctx.baseUrl, {
     sessionId: 'proj-open-1',
@@ -287,10 +273,7 @@ test('/voice/answer accepts project request openers like "starting a project"', 
   });
   assert.equal(fourth.status, 200);
   assert.deepEqual(await fourth.json(), sent);
-  assert.equal(
-    ctx.calls.postMessage[3].text,
-    "PROJECT REQUEST: i want you to make me a picture of a cat\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
-  );
+  assert.equal(ctx.calls.postMessage[3].text, "I'll get that started");
   assert.equal(ctx.calls.ai.length, 0);
   assert.equal(ctx.calls.backupAi.length, 0);
 });
@@ -361,11 +344,35 @@ test('/voice/answer says plainly when the Slack project relay fails', async (t) 
   const response = await postAnswer(ctx.baseUrl, { sessionId: 'proj-2', text: 'start a project' });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
-    reply: 'Sorry, I could not send the project request to Slack. Please try again.',
+    reply: 'Sorry, I could not start that right now. Please try again.',
   });
   assert.equal(ctx.calls.postMessage.length, 1);
-  assert.equal(ctx.calls.postMessage[0].text.startsWith('PROJECT REQUEST: (no details yet)'), true);
+  assert.equal(ctx.calls.postMessage[0].text, "I'll get that started");
   assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('/voice/answer never returns a weak Dialogflow set answer when the AI fails', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: 'Okay, I will use yesterday for the plan.',
+      isFallback: false,
+      intentName: 'Chat Time Yesterday - How About',
+      confidence: 0.8179779,
+    }),
+    backupAi: async () => {
+      throw new Error('mock Groq outage');
+    },
+  });
+  t.after(ctx.close);
+
+  const response = await postAnswer(ctx.baseUrl, {
+    sessionId: 'weak-voice-1',
+    text: 'how about tech',
+  });
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.reply, 'Sorry, I could not answer that right now. Please try again.');
+  assert.notEqual(data.reply, 'Okay, I will use yesterday for the plan.');
 });
 
 test('/voice/answer uses Groq first like Slack plain messages and keeps memory', async (t) => {

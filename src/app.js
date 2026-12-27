@@ -43,6 +43,7 @@ import {
   DEFAULT_OWNER_SLACK_USER_ID,
   DEFAULT_PUBLIC_BASE_URL,
 } from './talk-live.js';
+import { runToolsCheck } from './tools-check.js';
 import { MAX_AUDIO_BYTES } from './transcribe.js';
 import { lookupPhoneWeather } from './weather.js';
 import {
@@ -152,6 +153,7 @@ export function createApp({
   webhookMemory,
   webhookOptions = {},
   googleAuth = {},
+  toolsCheckDeps = {},
   slackHistory,
   systemCheck,
   linkSummaries,
@@ -571,7 +573,7 @@ export function createApp({
               dfOutcome.confidence >= DIALOGFLOW_SET_ANSWER_MIN_CONFIDENCE;
             dialogflowResult = strongMatch
               ? dfOutcome
-              : { ...dfOutcome, isFallback: true };
+              : { ...dfOutcome, reply: '', isFallback: true };
           }
         }
 
@@ -625,6 +627,7 @@ export function createApp({
         let intentName;
         let path;
         let fastPath = false;
+        let outcome = null;
         if (answerOutcome === DEADLINE_REACHED) {
           reply = WEBHOOK_TIMEOUT_REPLY;
           path = 'timeout';
@@ -640,7 +643,7 @@ export function createApp({
             voiceMemory.add(memoryKey, 'model', reply);
           }
         } else {
-          const outcome = answerOutcome?.outcome;
+          outcome = answerOutcome?.outcome;
           reply = sanitizeVoiceReply(outcome?.reply) || VOICE_FALLBACK_REPLY;
           intentName = outcome?.intentName || undefined;
           path = outcome?.path || 'ai';
@@ -660,7 +663,15 @@ export function createApp({
           intent: intentName,
           durationMs: Date.now() - startedAt,
           ok: true,
-          meta: { fastPath, path, hasAudio: Boolean(audio), dmLog },
+          meta: {
+            fastPath,
+            path,
+            hasAudio: Boolean(audio),
+            dmLog,
+            ...(Array.isArray(outcome?.aiErrors) && outcome.aiErrors.length > 0
+              ? { aiErrors: outcome.aiErrors.slice(0, 4) }
+              : {}),
+          },
         });
         refreshHistoryAfterVoiceTurn();
         res.status(200).json({ reply, ...(audio ?? {}) });
@@ -777,6 +788,36 @@ export function createApp({
       return;
     }
     res.status(200).json(preloadCache.status());
+  });
+
+  // Cheap read-only check for every external tool. Same token header as the
+  // phone webhook. Weather, news, and sports read the warmed cache only.
+  app.get('/tools-check', async (req, res) => {
+    if (
+      !tokenMatches(dialogflowWebhookToken, req.get(WEBHOOK_TOKEN_HEADER))
+    ) {
+      res.status(401).json({ error: 'Unauthorized.' });
+      return;
+    }
+    try {
+      const report = await runToolsCheck({
+        google: toolsCheckDeps.google,
+        slackToken: toolsCheckDeps.slackToken,
+        countEvents: toolsCheckDeps.countEvents,
+        cache: preloadCache,
+        ...(typeof toolsCheckDeps.slackAuth === 'function'
+          ? { slackAuth: toolsCheckDeps.slackAuth }
+          : {}),
+        ...(typeof toolsCheckDeps.now === 'function'
+          ? { now: toolsCheckDeps.now }
+          : {}),
+        logger,
+      });
+      res.status(200).json(report);
+    } catch (error) {
+      logger.error('Tools check failed: %s', error?.message ?? error);
+      res.status(500).json({ error: 'Tools check failed.' });
+    }
   });
 
   // Dialogflow ES webhook for phone gateways and other voice integrations.
@@ -947,7 +988,13 @@ export function createApp({
         durationMs: Date.now() - startedAt,
         ok: !callError,
         error: callError || undefined,
-        meta: { providerSource: source, path: outcome?.path || 'error' },
+        meta: {
+          providerSource: source,
+          path: outcome?.path || 'error',
+          ...(Array.isArray(outcome?.aiErrors) && outcome.aiErrors.length > 0
+            ? { aiErrors: outcome.aiErrors.slice(0, 4) }
+            : {}),
+        },
       });
       res.status(200).json(webhookReply);
     },

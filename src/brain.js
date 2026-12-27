@@ -113,6 +113,11 @@ export async function answerMessage({
     let answered = false;
     let attempted = false;
     let reply = '';
+    const errors = [];
+    const noteError = (provider, error) => {
+      const detail = String(error?.message ?? error ?? 'error').slice(0, 200);
+      errors.push(`${provider}: ${detail}`);
+    };
 
     if (backupAi && !needsTools(inputText)) {
       attempted = true;
@@ -130,8 +135,11 @@ export async function answerMessage({
         if (typeof value === 'string' && value.trim()) {
           reply = value;
           answered = true;
+        } else {
+          noteError('Groq', 'empty reply');
         }
       } catch (error) {
+        noteError('Groq', error);
         logger.error('Groq request failed: %s', error?.message ?? error);
       }
     }
@@ -150,13 +158,16 @@ export async function answerMessage({
         if (typeof value === 'string' && value.trim()) {
           reply = value;
           answered = true;
+        } else {
+          noteError('Gemini', 'empty reply');
         }
       } catch (error) {
+        noteError('Gemini', error);
         logger.error('Gemini request failed: %s', error?.message ?? error);
       }
     }
 
-    return { answered, attempted, reply };
+    return { answered, attempted, reply, errors };
   }
 
   async function askDialogflow() {
@@ -198,6 +209,7 @@ export async function answerMessage({
       path: aiOutcome.answered ? 'ai' : 'fallback',
       memoryUsed: false,
       memoryRows: 0,
+      aiErrors: aiOutcome.errors,
     };
   }
 
@@ -248,6 +260,7 @@ export async function answerMessage({
     }
 
     const dfOutcome = await askDialogflow();
+    const aiErrors = [...(aiOutcome.errors ?? [])];
     if (dfOutcome.failed) {
       return {
         reply: DIALOGFLOW_ERROR_REPLY,
@@ -258,6 +271,7 @@ export async function answerMessage({
         path: 'error',
         memoryUsed: false,
         memoryRows: historyRows,
+        aiErrors,
       };
     }
 
@@ -280,6 +294,7 @@ export async function answerMessage({
         path: 'dialogflow',
         memoryUsed: false,
         memoryRows: historyRows,
+        aiErrors,
       };
     }
 
@@ -288,6 +303,7 @@ export async function answerMessage({
     let modelFailed = aiOutcome.attempted;
     if (ai || backupAi) {
       const retry = await runAiChain(context);
+      aiErrors.push(...(retry.errors ?? []));
       if (retry.answered) {
         remember(retry.reply);
         return {
@@ -299,6 +315,7 @@ export async function answerMessage({
           path: 'ai',
           memoryUsed: historyRows > 0,
           memoryRows: historyRows,
+          aiErrors,
         };
       }
       modelFailed = modelFailed || retry.attempted;
@@ -312,6 +329,7 @@ export async function answerMessage({
       path: 'fallback',
       memoryUsed: false,
       memoryRows: historyRows,
+      aiErrors,
     };
   }
 
@@ -325,18 +343,24 @@ export async function answerMessage({
     : dfOutcome.failed
       ? DIALOGFLOW_ERROR_REPLY
       : SMART_FALLBACK_REPLY;
-  let path = dfOutcome.failed ? 'error' : 'dialogflow';
+  let path = dfOutcome.failed
+    ? 'error'
+    : result?.isFallback && !dfReply
+      ? 'fallback'
+      : 'dialogflow';
   let modelFailed = false;
+  const aiErrors = [];
 
   if (!dfOutcome.failed && result?.isFallback && (ai || backupAi)) {
     const aiOutcome = await runAiChain();
+    aiErrors.push(...(aiOutcome.errors ?? []));
     if (aiOutcome.answered) {
       reply = aiOutcome.reply;
       path = 'ai';
     } else {
       modelFailed = aiOutcome.attempted;
       reply = dfReply ? result.reply : SMART_FALLBACK_REPLY;
-      path = 'dialogflow';
+      path = dfReply ? 'dialogflow' : 'fallback';
     }
   }
 
@@ -351,5 +375,6 @@ export async function answerMessage({
     modelFailed,
     intentName: result?.intentName ?? '',
     path,
+    aiErrors,
   };
 }
