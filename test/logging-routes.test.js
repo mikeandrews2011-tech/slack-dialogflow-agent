@@ -215,7 +215,14 @@ test('phone webhook logs a call row and the speak echo logs a webhook row', asyn
 });
 
 test('voice page answer logs a voice_web row', async (t) => {
-  const ctx = await startTestServer({ ai: async () => 'Voice answer.' });
+  const ctx = await startTestServer({
+    ai: async () => 'Voice answer.',
+    dialogflowExtra: {
+      async detectIntentDetailed() {
+        return { reply: 'Fallback.', isFallback: true, intentName: 'Default Fallback Intent' };
+      },
+    },
+  });
   t.after(ctx.close);
 
   const response = await fetch(`${ctx.baseUrl}/voice/answer`, {
@@ -224,7 +231,7 @@ test('voice page answer logs a voice_web row', async (t) => {
       'content-type': 'application/json',
       'x-voice-token': VOICE_TOKEN,
     },
-    body: JSON.stringify({ sessionId: 'log-session-1', text: 'what can you do' }),
+    body: JSON.stringify({ sessionId: 'log-session-1', text: 'hello there' }),
   });
   assert.equal(response.status, 200);
   assert.equal(ctx.events.length, 1);
@@ -233,14 +240,15 @@ test('voice page answer logs a voice_web row', async (t) => {
   assert.equal(row.source, 'web');
   assert.equal(row.sessionId, 'log-session-1');
   assert.equal(row.userId, 'UCPJ17CKW');
-  assert.equal(row.question, 'what can you do');
+  assert.equal(row.question, 'hello there');
   assert.equal(row.answer, 'Voice answer.');
   assert.equal(row.ok, true);
   assert.equal(typeof row.durationMs, 'number');
   assert.equal(row.meta.path, 'ai');
+  assert.equal(row.meta.fastPath, false);
   assert.equal(row.meta.dmLog, 'posted');
   assert.equal(ctx.calls.postMessage[0].channel, 'UCPJ17CKW');
-  assert.equal(ctx.calls.postMessage[0].text, 'Voice: what can you do\nBot: Voice answer.');
+  assert.equal(ctx.calls.postMessage[0].text, 'Voice: hello there\nBot: Voice answer.');
 
   const fast = await fetch(`${ctx.baseUrl}/voice/answer`, {
     method: 'POST',

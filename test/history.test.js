@@ -229,7 +229,13 @@ test('Groq and Gemini put the history context in the system prompt', async () =>
   assert.match(geminiSystem, /User: my favorite color is blue/);
 });
 
-async function startTestServer({ ai, backupAi, slackHistory, webhookOptions } = {}) {
+async function startTestServer({
+  ai,
+  backupAi,
+  slackHistory,
+  webhookOptions,
+  dialogflowResult,
+} = {}) {
   const events = [];
   const calls = { ai: [], backupAi: [], postMessage: [], history: [] };
   const dialogflow = {
@@ -237,7 +243,10 @@ async function startTestServer({ ai, backupAi, slackHistory, webhookOptions } = 
       return 'Agent reply.';
     },
     async detectIntentDetailed() {
-      return { reply: 'Agent reply.', isFallback: false, intentName: 'Greeting' };
+      return (
+        dialogflowResult ??
+        { reply: 'Agent reply.', isFallback: false, intentName: 'Greeting' }
+      );
     },
   };
   const app = createApp({
@@ -421,6 +430,11 @@ test('Fast paths, help, and tool requests skip the history query', async (t) => 
 test('Phone webhook and voice page never call Slack history', async (t) => {
   const ctx = await startTestServer({
     ai: async () => 'Voice answer.',
+    dialogflowResult: {
+      reply: 'Fallback.',
+      isFallback: true,
+      intentName: 'Default Fallback Intent',
+    },
     slackHistory: async () => {
       throw new Error('History should not be loaded.');
     },

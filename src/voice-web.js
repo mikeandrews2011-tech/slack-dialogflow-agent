@@ -3,6 +3,10 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { MAX_AUDIO_BYTES } from './transcribe.js';
 
 export const VOICE_TOKEN_HEADER = 'x-voice-token';
+// Voice answers ask Dialogflow first, like Slack and the phone. This step
+// limit leaves time inside the 4.5 s webhook deadline for the fast paths
+// and the AI fallback.
+export const VOICE_DIALOGFLOW_TIMEOUT_MS = 2500;
 export const MAX_VOICE_TEXT_CHARS = 1000;
 export const MAX_VOICE_SESSION_CHARS = 100;
 export const VOICE_REPLY_MAX_CHARS = 600;

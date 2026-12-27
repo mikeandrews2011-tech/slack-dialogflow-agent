@@ -11,7 +11,8 @@ import {
   VOICE_PROJECT_REQUEST_FAILED_REPLY,
   VOICE_PROJECT_REQUEST_SENT_REPLY,
 } from './bot.js';
-import { answerMessage } from './brain.js';
+import { answerMessage, needsSmartAnswer } from './brain.js';
+import { isHelpRequest } from './help.js';
 import { DOWNLOAD_FILES, renderDownloadsPage } from './downloads.js';
 import {
   SPEAK_INTENT_NAME,
@@ -50,6 +51,7 @@ import {
   MAX_VOICE_TEXT_CHARS,
   renderTalkHandoff,
   sanitizeVoiceReply,
+  VOICE_DIALOGFLOW_TIMEOUT_MS,
   VOICE_FALLBACK_REPLY,
   VOICE_TOKEN_HEADER,
   VOICE_TRANSCRIBE_BODY_LIMIT,
@@ -493,64 +495,116 @@ export function createApp({
         res.status(200).json({ reply });
         return;
       }
-      // Quick spoken answers (time, weather, news, music, scores) skip the
-      // Dialogflow canned intents and use the same fast paths as the phone.
       try {
-        const fastOutcome = await runPhoneFastPath({
-          text,
-          now: webhookNow,
-          radioLookup: webhookRadioLookup,
-          newsSearch: preloadCache.getNews,
-          weatherLookup: preloadCache.getWeather,
-          readSports: () => preloadCache.readSports(),
-          logger,
-        });
-        if (fastOutcome?.handled && fastOutcome.reply) {
-          const reply = sanitizeVoiceReply(fastOutcome.reply) || VOICE_FALLBACK_REPLY;
+        // The whole voice answer stays inside the webhook deadline, so a slow
+        // Dialogflow, fast path, or AI step never hangs the widget.
+        const remainingMs = () =>
+          Math.max(1, webhookDeadlineMs - (Date.now() - startedAt));
+        const dfSessionId = `voice-web-${sessionId}`;
+        // Tool requests (email, calendar, search) and help skip Dialogflow,
+        // like Slack. Everything else asks Dialogflow first for the spoken
+        // text.
+        const smartRequest = needsSmartAnswer(text);
+        let dialogflowResult = null;
+        if (!smartRequest && !isHelpRequest(text)) {
+          const dfOutcome = await withDeadline(
+            Promise.resolve().then(() =>
+              typeof dialogflow.detectIntentDetailed === 'function'
+                ? dialogflow.detectIntentDetailed({ sessionId: dfSessionId, text })
+                : dialogflow
+                    .detectIntent({ sessionId: dfSessionId, text })
+                    .then((reply) => ({ reply, isFallback: false, intentName: '' })),
+            ),
+            Math.max(1, Math.min(remainingMs(), VOICE_DIALOGFLOW_TIMEOUT_MS)),
+          );
+          if (dfOutcome === DEADLINE_REACHED) {
+            logger.warn?.('Voice Dialogflow timed out; using the fallback chain.');
+          } else if (dfOutcome?.error) {
+            logger.error(
+              'Voice Dialogflow failed: %s',
+              dfOutcome.error?.message ?? dfOutcome.error,
+            );
+          } else if (dfOutcome) {
+            dialogflowResult = dfOutcome;
+          }
+        }
+
+        // Same fallback chain as the phone: quick spoken answers (time,
+        // weather, news, music, scores) win over a stale Dialogflow line,
+        // then the shared brain uses Dialogflow or the AI on a fallback.
+        const answerOutcome = await withDeadline(
+          Promise.resolve().then(async () => {
+            try {
+              const fastOutcome = await runPhoneFastPath({
+                text,
+                now: webhookNow,
+                radioLookup: webhookRadioLookup,
+                newsSearch: preloadCache.getNews,
+                weatherLookup: preloadCache.getWeather,
+                readSports: () => preloadCache.readSports(),
+                logger,
+              });
+              if (fastOutcome?.handled && fastOutcome.reply) {
+                return { fast: true, reply: fastOutcome.reply };
+              }
+            } catch (error) {
+              logger.error('Voice fast path failed: %s', error?.message ?? error);
+            }
+            // A Dialogflow timeout or error counts as a fallback, so the AI
+            // chain can still answer.
+            const dfForBrain =
+              dialogflowResult ?? { reply: '', isFallback: true, intentName: '' };
+            const outcome = await answerMessage({
+              text,
+              userId: memoryKey,
+              conversationKey: memoryKey,
+              sessionId: dfSessionId,
+              dialogflow: {
+                async detectIntentDetailed() {
+                  return dfForBrain;
+                },
+                async detectIntent() {
+                  return dfForBrain.reply ?? '';
+                },
+              },
+              ai,
+              backupAi,
+              memory: voiceMemory,
+              limits: webhookGeminiLimits,
+              skipDialogflow: smartRequest,
+              ...(linkSummaries ? { linkSummaries } : {}),
+              logger,
+            });
+            return { fast: false, outcome };
+          }),
+          remainingMs(),
+        );
+
+        let reply;
+        let intentName;
+        let path;
+        let fastPath = false;
+        if (answerOutcome === DEADLINE_REACHED) {
+          reply = WEBHOOK_TIMEOUT_REPLY;
+          path = 'timeout';
+        } else if (answerOutcome?.error) {
+          throw answerOutcome.error;
+        } else if (answerOutcome?.fast) {
+          fastPath = true;
+          reply = sanitizeVoiceReply(answerOutcome.reply) || VOICE_FALLBACK_REPLY;
+          intentName = 'fast_path';
+          path = 'fast_path';
           if (voiceMemory) {
             voiceMemory.add(memoryKey, 'user', text);
             voiceMemory.add(memoryKey, 'model', reply);
           }
-          const [audio, dmLog] = await Promise.all([
-            readReplyWithAgentVoice(reply),
-            mirrorVoiceTurn(sessionId, text, reply),
-          ]);
-          logEvent({
-            kind: 'voice_web',
-            source: 'web',
-            sessionId,
-            userId: talkLiveUserId,
-            question: text,
-            answer: reply,
-            intent: 'fast_path',
-            durationMs: Date.now() - startedAt,
-            ok: true,
-            meta: { fastPath: true, path: 'fast_path', hasAudio: Boolean(audio), dmLog },
-          });
-          refreshHistoryAfterVoiceTurn();
-          res.status(200).json({ reply, ...(audio ?? {}) });
-          return;
+        } else {
+          const outcome = answerOutcome?.outcome;
+          reply = sanitizeVoiceReply(outcome?.reply) || VOICE_FALLBACK_REPLY;
+          intentName = outcome?.intentName || undefined;
+          path = outcome?.path || 'ai';
         }
-      } catch (error) {
-        logger.error('Voice fast path failed: %s', error?.message ?? error);
-      }
-      try {
-        // The voice site never uses Dialogflow set answers. It goes straight
-        // to Groq or Gemini with tools, plus the pending-action check.
-        const outcome = await answerMessage({
-          text,
-          userId: memoryKey,
-          conversationKey: memoryKey,
-          sessionId: `voice-web-${sessionId}`,
-          ai,
-          backupAi,
-          memory: voiceMemory,
-          skipDialogflow: true,
-          skipHelp: true,
-          ...(linkSummaries ? { linkSummaries } : {}),
-          logger,
-        });
-        const reply = sanitizeVoiceReply(outcome?.reply) || VOICE_FALLBACK_REPLY;
+
         const [audio, dmLog] = await Promise.all([
           readReplyWithAgentVoice(reply),
           mirrorVoiceTurn(sessionId, text, reply),
@@ -562,10 +616,10 @@ export function createApp({
           userId: talkLiveUserId,
           question: text,
           answer: reply,
-          intent: outcome?.intentName || undefined,
+          intent: intentName,
           durationMs: Date.now() - startedAt,
           ok: true,
-          meta: { fastPath: false, path: outcome?.path || 'ai', hasAudio: Boolean(audio), dmLog },
+          meta: { fastPath, path, hasAudio: Boolean(audio), dmLog },
         });
         refreshHistoryAfterVoiceTurn();
         res.status(200).json({ reply, ...(audio ?? {}) });

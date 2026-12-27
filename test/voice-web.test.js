@@ -3,7 +3,9 @@ import { once } from 'node:events';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
+import { HELP_REPLY } from '../src/help.js';
 import { MAX_AUDIO_BYTES } from '../src/transcribe.js';
+import { WEBHOOK_TIMEOUT_REPLY } from '../src/webhook.js';
 import {
   sanitizeVoiceReply,
   VOICE_TRANSCRIBE_FAILED,
@@ -151,9 +153,12 @@ test('/voice page is gone and the widget config still works', async (t) => {
 
 test('/voice/answer needs the token and returns a short clean reply', async (t) => {
   const ctx = await startTestServer({
-    detectIntentDetailed: async () => ({ reply: 'That is forgotten.', isFallback: false }),
-    ai: async () =>
-      'The capital of France is **Paris**. See [details](https://example.com/paris).\n- First point\n- Second point',
+    detectIntentDetailed: async () => ({
+      reply:
+        'The capital of France is **Paris**. See [details](https://example.com/paris).\n- First point\n- Second point',
+      isFallback: false,
+    }),
+    ai: async () => 'AI answer should not be used.',
   });
   t.after(ctx.close);
 
@@ -165,6 +170,7 @@ test('/voice/answer needs the token and returns a short clean reply', async (t) 
 
   const bad = await postAnswer(ctx.baseUrl, { sessionId: '', text: 'hello' });
   assert.equal(bad.status, 400);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
 
   const ok = await postAnswer(ctx.baseUrl, { sessionId: 's1', text: 'hello' });
   assert.equal(ok.status, 200);
@@ -173,13 +179,15 @@ test('/voice/answer needs the token and returns a short clean reply', async (t) 
     data.reply,
     'The capital of France is Paris. See details. First point Second point',
   );
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
-  assert.equal(ctx.calls.ai[0].text, 'hello');
-  assert.equal(ctx.calls.ai[0].conversationKey, 'voice-web:s1');
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(ctx.calls.detectIntentDetailed[0].text, 'hello');
+  assert.equal(ctx.calls.detectIntentDetailed[0].sessionId, 'voice-web-s1');
+  assert.equal(ctx.calls.ai.length, 0);
 });
 
 test('/voice/answer sends project requests through the Slack DM relay', async (t) => {
   const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
     ai: async () => 'AI answer should not be used.',
     backupAi: async () => 'Groq answer should not be used.',
     talkLive: { baseUrl: 'https://example.com', ownerSlackUserId: 'UCPJ17CKW' },
@@ -211,6 +219,8 @@ test('/voice/answer sends project requests through the Slack DM relay', async (t
   const plain = await postAnswer(ctx.baseUrl, { sessionId: 'proj-1', text: 'what is Docker?' });
   assert.equal(plain.status, 200);
   assert.equal((await plain.json()).reply, 'Groq answer should not be used.');
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(ctx.calls.detectIntentDetailed[0].text, 'what is Docker?');
   assert.equal(ctx.calls.backupAi.length, 1);
   assert.equal(ctx.calls.postMessage.length, 2);
   assert.deepEqual(ctx.calls.postMessage[1], {
@@ -222,6 +232,7 @@ test('/voice/answer sends project requests through the Slack DM relay', async (t
 test('/voice/answer mirrors each voice turn to the DM and guards rapid repeats', async (t) => {
   let now = 1000;
   const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
     ai: async () => 'AI answer should not be used.',
     backupAi: async ({ text }) => `Answer to ${text}`,
     talkLive: { baseUrl: 'https://example.com', ownerSlackUserId: 'UCPJ17CKW' },
@@ -231,6 +242,7 @@ test('/voice/answer mirrors each voice turn to the DM and guards rapid repeats',
 
   const first = await postAnswer(ctx.baseUrl, { sessionId: 'log-1', text: 'what is Docker?' });
   assert.equal(first.status, 200);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.deepEqual(ctx.calls.postMessage, [
     { channel: 'UCPJ17CKW', text: 'Voice: what is Docker?\nBot: Answer to what is Docker?' },
   ]);
@@ -259,6 +271,7 @@ test('/voice/answer mirrors each voice turn to the DM and guards rapid repeats',
 
 test('/voice/answer keeps the spoken reply when the Slack DM log fails', async (t) => {
   const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
     ai: async () => 'AI answer should not be used.',
     backupAi: async () => 'Still spoken.',
     postMessage: async () => { throw new Error('Slack down'); },
@@ -268,6 +281,7 @@ test('/voice/answer keeps the spoken reply when the Slack DM log fails', async (
   const response = await postAnswer(ctx.baseUrl, { sessionId: 'log-fail', text: 'what is Docker?' });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { reply: 'Still spoken.' });
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.equal(ctx.calls.postMessage.length, 1);
 });
 
@@ -298,6 +312,8 @@ test('/voice/answer uses Groq first like Slack plain messages and keeps memory',
 
   const first = await postAnswer(ctx.baseUrl, { sessionId: 'mem-1', text: 'what is Docker?' });
   assert.deepEqual(await first.json(), { reply: 'Groq answer to: what is Docker?' });
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(ctx.calls.detectIntentDetailed[0].text, 'what is Docker?');
   assert.equal(ctx.calls.backupAi.length, 1);
   assert.equal(ctx.calls.backupAi[0].conversationKey, 'voice-web:mem-1');
   assert.equal(ctx.calls.ai.length, 0);
@@ -314,15 +330,18 @@ test('/voice/answer uses Groq first like Slack plain messages and keeps memory',
   const other = await postAnswer(ctx.baseUrl, { sessionId: 'mem-2', text: 'hello' });
   assert.equal(other.status, 200);
   assert.deepEqual(ctx.calls.backupAi[2].history, []);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 3);
 });
 
 test('/voice/answer uses the phone fast paths for weather, time, news, music, and scores', async (t) => {
+  const order = [];
   const fetchedWeather = [];
   const fetchedNews = [];
   const radioCalls = [];
   const canned = 'I cannot see a weather feed in this set answer.';
   const cache = {
     async getWeather(city) {
+      order.push('fast');
       fetchedWeather.push(city);
       return { temperature: 20, phrase: 'light snow', place: 'Minneapolis' };
     },
@@ -345,7 +364,10 @@ test('/voice/answer uses the phone fast paths for weather, time, news, music, an
     },
   };
   const ctx = await startTestServer({
-    detectIntentDetailed: async () => ({ reply: canned, isFallback: false }),
+    detectIntentDetailed: async ({ text }) => {
+      order.push(`dialogflow:${text}`);
+      return { reply: canned, isFallback: false };
+    },
     webhookOptions: {
       cache,
       now: () => new Date('2026-12-26T20:05:00Z'),
@@ -363,6 +385,8 @@ test('/voice/answer uses the phone fast paths for weather, time, news, music, an
     reply: 'It is 20 degrees and light snow in Minneapolis right now.',
   });
   assert.deepEqual(fetchedWeather, ['Minneapolis']);
+  // Dialogflow is asked first, then the fast path wins over its stale line.
+  assert.deepEqual(order, ['dialogflow:what is the weather?', 'fast']);
 
   const time = await postAnswer(ctx.baseUrl, { sessionId: 'fast-1', text: 'time check' });
   assert.deepEqual(await time.json(), { reply: 'It is 2:05 PM CST in Minneapolis.' });
@@ -385,14 +409,14 @@ test('/voice/answer uses the phone fast paths for weather, time, news, music, an
   });
   assert.equal(radioCalls[0], 'top hits');
 
-  // None of these reached the Dialogflow canned line.
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  // Dialogflow was asked first for each turn, but none returned its canned line.
+  assert.equal(ctx.calls.detectIntentDetailed.length, 6);
   assert.equal(ctx.calls.ai.length, 0);
 });
 
 test('/voice/answer still sends normal questions to the shared brain after fast paths miss', async (t) => {
   const ctx = await startTestServer({
-    detectIntentDetailed: async () => ({ reply: 'Canned Dialogflow line.', isFallback: false }),
+    detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
     ai: async () => 'The capital is Paris.',
     webhookOptions: {
       now: () => new Date('2026-12-26T20:05:00Z'),
@@ -417,9 +441,46 @@ test('/voice/answer still sends normal questions to the shared brain after fast 
   });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { reply: 'The capital is Paris.' });
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(ctx.calls.detectIntentDetailed[0].text, 'what is the capital of France?');
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].text, 'what is the capital of France?');
+});
+
+test('/voice/answer asks Dialogflow first and uses its answer', async (t) => {
+  const order = [];
+  const ctx = await startTestServer({
+    detectIntentDetailed: async ({ text, sessionId }) => {
+      order.push(`dialogflow:${text}:${sessionId}`);
+      return {
+        reply: 'Hello from Dialogflow.',
+        isFallback: false,
+        intentName: 'Greeting',
+      };
+    },
+    backupAi: async () => {
+      order.push('groq');
+      return 'Groq answer.';
+    },
+    ai: async () => {
+      order.push('gemini');
+      return 'Gemini answer.';
+    },
+    webhookOptions: { now: () => new Date('2026-12-26T20:05:00Z') },
+  });
+  t.after(ctx.close);
+
+  const response = await postAnswer(ctx.baseUrl, { sessionId: 'df-first-1', text: 'hello' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { reply: 'Hello from Dialogflow.' });
+  assert.deepEqual(order, ['dialogflow:hello:voice-web-df-first-1']);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(ctx.calls.backupAi.length, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    'Voice: hello\nBot: Hello from Dialogflow.',
+  );
 });
 
 test('/voice/answer never returns a Dialogflow set answer for email requests or help', async (t) => {
@@ -446,21 +507,41 @@ test('/voice/answer never returns a Dialogflow set answer for email requests or 
     text: 'what can you do',
   });
   assert.equal(help.status, 200);
-  assert.deepEqual(await help.json(), {
-    reply: 'I can answer questions, check email, weather, news, and scores.',
-  });
+  const helpReply = (await help.json()).reply;
+  assert.equal(helpReply, sanitizeVoiceReply(HELP_REPLY));
+  assert.match(helpReply, /^Here is what I can do\./);
+  assert.notEqual(helpReply, "That's forgotten.");
 
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
   assert.equal(ctx.calls.backupAi.length, 0);
   assert.deepEqual(
     ctx.calls.ai.map((call) => call.text),
-    ['delete all emails from cash app', 'what can you do'],
+    ['delete all emails from cash app'],
   );
+});
+
+test('/voice/answer keeps answers inside the webhook deadline', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: () => new Promise(() => {}),
+    ai: () => new Promise(() => {}),
+    webhookOptions: { deadlineMs: 80 },
+  });
+  t.after(ctx.close);
+
+  const startedAt = Date.now();
+  const response = await postAnswer(ctx.baseUrl, { sessionId: 'slow-1', text: 'hello' });
+  const elapsedMs = Date.now() - startedAt;
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { reply: WEBHOOK_TIMEOUT_REPLY });
+  assert.ok(elapsedMs < 1500, `answer took ${elapsedMs} ms`);
+  assert.equal(ctx.calls.postMessage.length, 1);
+  assert.equal(ctx.calls.postMessage[0].text, `Voice: hello\nBot: ${WEBHOOK_TIMEOUT_REPLY}`);
 });
 
 test('/voice/answer includes agent-voice audio when synthesis works', async (t) => {
   const audio = Buffer.from('ID3fake-agent-voice');
   const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
     ai: async () => 'Hello from the agent voice test.',
     synthesizeVoice: async () => ({
       audio,
@@ -516,6 +597,7 @@ test('/voice/answer includes agent-voice audio for fast-path replies too', async
 
 test('/voice/answer omits audio when agent voice synthesis fails', async (t) => {
   const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
     ai: async () => 'No audio for this one.',
     synthesizeVoice: async () => {
       throw new Error('mock voice outage');
@@ -532,6 +614,7 @@ test('/voice/answer omits audio when agent voice synthesis fails', async (t) => 
   assert.equal(ctx.calls.synthesizeVoice.length, 1);
 
   const nullSynth = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
     ai: async () => 'Null audio.',
     synthesizeVoice: async () => null,
   });
