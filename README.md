@@ -357,6 +357,45 @@ The web page tool uses plain HTTP fetch only. Headless Chromium (Playwright) is 
 npm test
 ```
 
+### Run the tests in a test container
+
+`Dockerfile.test` builds the app from a clean `node:24-alpine` image, installs the
+packages, and runs the server tests and the Windows widget tests with no
+secrets and no outside network.
+
+With Docker:
+
+```bash
+docker build -f Dockerfile.test -t case11-test .
+docker run --rm --network none case11-test
+```
+
+With Docker Compose:
+
+```bash
+docker compose -f docker-compose.test.yml run --rm test
+```
+
+With rootless Podman (the setup used in the sandbox without Docker):
+
+```bash
+podman build --isolation=chroot -t case11-test -f Dockerfile.test .
+podman run --rm --network none --cgroups=disabled --user 0 --group-add keep-groups case11-test
+```
+
+The container result on the v1.2.0 widget fix was: 256 server tests pass,
+0 fail; 5 widget tests pass, 0 fail.
+
+> [!WARNING]
+> **⚠️ Needs testing on your PC — these checks cannot run in the test container:**
+> - Start `CASE11-Voice-Widget-v1.2.0.exe` on real Windows with a double-click and with **Run as administrator**. The container only runs the Wine smoke test, not a real Windows desktop.
+> - SmartScreen, Windows Defender, or an "unblock" prompt on the downloaded exe (a real Windows security check).
+> - The `case11voice://talk` link from the Slack **Talk live** button opens the widget directly in Edge or Chrome with no "Get an app" prompt. The container only checks the registry command written by the app.
+> - The widget window appears, the handoff browser tab closes by itself, and the microphone starts listening on real Windows audio devices.
+> - Spoken audio playback, speaker and microphone permission prompts, and the on-screen version `v1.2.0` on the real widget window.
+> - Live Slack DM voice logging and BigQuery rows on Render with real credentials (the container uses mocks and no network).
+> - Live `/voice/answer`, Dialogflow, phone webhook, and Slack replies on Render.
+
 The tests start the real Express app on a local port and use a mocked Dialogflow response, a mocked AI model, and a mocked Slack post. They check:
 
 - A signed `url_verification` request returns the challenge as plain text.

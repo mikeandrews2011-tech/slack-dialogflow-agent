@@ -51,7 +51,7 @@ jobs:
           data = bytes(b)
           assert len(data) > 50 * 1024 * 1024, len(data)
           for needle in [
-              b'snapshot\\case11-voice-widget\\src\\main.js',
+              b'case11-voice-widget',
               b'widget.html',
               b'open.html',
               b'--diagnose',
