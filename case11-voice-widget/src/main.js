@@ -7,11 +7,16 @@ const os = require('node:os');
 const { spawn, spawnSync } = require('node:child_process');
 
 const HOST = '127.0.0.1';
-const PORT = Number(process.env.CASE11_WIDGET_PORT || 47832);
+const BASE_PORT = (() => {
+  const value = Number(process.env.CASE11_WIDGET_PORT || 47832);
+  return Number.isInteger(value) && value > 0 && value < 65536 ? value : 47832;
+})();
+const MAX_PORT_TRIES = 10;
 const BOT_BASE = String(
   process.env.CASE11_BOT_URL || 'https://slack-bot-luu5.onrender.com',
 ).replace(/\/+$/, '');
 
+let activePort = BASE_PORT;
 let listenCounter = 1;
 let lastHeartbeat = 0;
 let cachedToken = '';
@@ -31,23 +36,107 @@ const WIDGET_VERSION = (() => {
   }
 })();
 
+// Startup failures used to be invisible: a Windows GUI-subsystem exe has no
+// console. Write every start, error, and exit to a log file Mike can find.
+const LOG_PATH = (() => {
+  const candidates = [];
+  const override = String(process.env.CASE11_WIDGET_LOG || '').trim();
+  if (override) candidates.push(path.resolve(override));
+  if (process.env.LOCALAPPDATA) {
+    candidates.push(path.join(process.env.LOCALAPPDATA, 'CASE11VoiceWidget', 'widget.log'));
+  }
+  if (process.env.APPDATA) {
+    candidates.push(path.join(process.env.APPDATA, 'CASE11VoiceWidget', 'widget.log'));
+  }
+  candidates.push(
+    path.join(path.dirname(process.execPath), 'CASE11VoiceWidget', 'widget.log'),
+  );
+  candidates.push(path.join(os.tmpdir(), 'CASE11VoiceWidget', 'widget.log'));
+  for (const candidate of candidates) {
+    try {
+      fs.mkdirSync(path.dirname(candidate), { recursive: true });
+      try {
+        const stat = fs.statSync(candidate);
+        if (stat.size > 1024 * 1024) {
+          fs.renameSync(candidate, `${candidate}.1`);
+        }
+      } catch {
+        // The file does not exist yet.
+      }
+      fs.appendFileSync(candidate, '');
+      return candidate;
+    } catch {
+      // Try the next place.
+    }
+  }
+  return '';
+})();
+
+function log(message) {
+  const line = `${new Date().toISOString()} [widget ${WIDGET_VERSION || 'unknown'}] ${String(
+    message,
+  ).replace(/\s+$/, '')}\n`;
+  if (LOG_PATH) {
+    try {
+      fs.appendFileSync(LOG_PATH, line);
+    } catch {
+      // Never let logging stop the widget.
+    }
+  }
+  if (process.env.CASE11_WIDGET_CONSOLE === '1') {
+    try {
+      process.stdout.write(line);
+    } catch {
+      // No console is normal for the packaged exe.
+    }
+  }
+}
+
+process.on('uncaughtException', (error) => {
+  log(`uncaught exception: ${error?.stack || error}`);
+  process.exit(1);
+});
+process.on('unhandledRejection', (reason) => {
+  log(`unhandled rejection: ${reason?.stack || reason}`);
+});
+process.on('exit', (code) => {
+  log(`exit code=${code}`);
+});
+
 // Register case11voice://talk for the current Windows user. No admin is needed.
 function registerProtocol() {
   if (process.platform !== 'win32') return false;
   const exe = process.execPath;
   const key = `HKCU\\Software\\Classes\\${SCHEME}`;
-  const baseArgs = ['add', key];
-  const run = (args) => {
+  const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows';
+  const fullReg = path.join(systemRoot, 'System32', 'reg.exe');
+  const regExe = fs.existsSync(fullReg) ? fullReg : 'reg.exe';
+  const run = (label, args) => {
     try {
-      const result = spawnSync('reg.exe', args, { windowsHide: true });
-      return result.status === 0;
-    } catch {
+      const result = spawnSync(regExe, args, {
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: 15000,
+      });
+      if (result.error) {
+        log(`protocol ${label} failed: ${result.error.message}`);
+        return false;
+      }
+      if (result.status !== 0) {
+        const detail = String(result.stderr || result.stdout || '').trim();
+        log(`protocol ${label} failed: exit ${result.status}${detail ? ` ${detail}` : ''}`);
+        return false;
+      }
+      log(`protocol ${label} ok`);
+      return true;
+    } catch (error) {
+      log(`protocol ${label} threw: ${error?.message || error}`);
       return false;
     }
   };
-  const ok1 = run([...baseArgs, '/ve', '/d', 'URL:CASE11 Voice Protocol', '/f']);
-  const ok2 = run([...baseArgs, '/v', 'URL Protocol', '/d', '', '/f']);
-  const ok3 = run([
+  const ok1 = run('url', ['add', key, '/ve', '/d', 'URL:CASE11 Voice Protocol', '/f']);
+  const ok2 = run('protocol', ['add', key, '/v', 'URL Protocol', '/d', '', '/f']);
+  const ok3 = run('command', [
     'add',
     `${key}\\shell\\open\\command`,
     '/ve',
@@ -55,15 +144,19 @@ function registerProtocol() {
     `"${exe}" "%1"`,
     '/f',
   ]);
+  log(`protocol ${SCHEME}:// registered=${ok1 && ok2 && ok3} exe=${exe}`);
   return ok1 && ok2 && ok3;
 }
 
-schemeRegistered = registerProtocol();
+let widgetHtml = '';
+let openHtml = '';
 
-const widgetHtml = fs
-  .readFileSync(path.join(__dirname, 'widget.html'), 'utf8')
-  .replace(/__WIDGET_VERSION__/g, WIDGET_VERSION || 'unknown');
-const openHtml = fs.readFileSync(path.join(__dirname, 'open.html'), 'utf8');
+function loadAssets() {
+  widgetHtml = fs
+    .readFileSync(path.join(__dirname, 'widget.html'), 'utf8')
+    .replace(/__WIDGET_VERSION__/g, WIDGET_VERSION || 'unknown');
+  openHtml = fs.readFileSync(path.join(__dirname, 'open.html'), 'utf8');
+}
 
 function widgetIsOpen() {
   return Date.now() - lastHeartbeat < 5000;
@@ -115,9 +208,10 @@ function openWidgetWindow() {
   if (widgetIsOpen() || (browserProcess && browserProcess.exitCode === null)) {
     return;
   }
-  const url = `http://${HOST}:${PORT}/widget?listen=${listenCounter}`;
+  const url = `http://${HOST}:${activePort}/widget?listen=${listenCounter}`;
   const browser = findBrowser();
   if (!browser) {
+    log('no Edge or Chrome found; opening the widget URL with the default browser');
     try {
       const child = spawn('cmd.exe', ['/c', 'start', '', url], {
         detached: true,
@@ -125,8 +219,8 @@ function openWidgetWindow() {
         windowsHide: true,
       });
       child.unref();
-    } catch {
-      // Nothing else to try.
+    } catch (error) {
+      log(`default browser open failed: ${error?.message || error}`);
     }
     return;
   }
@@ -149,12 +243,14 @@ function openWidgetWindow() {
       windowsHide: false,
     });
     browserProcess.unref();
+    log(`opened widget window with ${browser}`);
     browserProcess.on('exit', () => {
       browserProcess = null;
     });
     makeWindowTopmost();
-  } catch {
+  } catch (error) {
     browserProcess = null;
+    log(`widget window failed to open: ${error?.message || error}`);
   }
 }
 
@@ -232,7 +328,7 @@ async function proxy(req, res, pathName) {
 }
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url || '/', `http://${HOST}:${PORT}`);
+  const url = new URL(req.url || '/', `http://${HOST}:${activePort}`);
   const route = url.pathname;
 
   if (req.method === 'GET' && route === '/ping') {
@@ -272,7 +368,13 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === 'GET' && route === '/api/status') {
-    sendJson(res, 200, { ready: true, scheme: SCHEME, schemeRegistered, version: WIDGET_VERSION });
+    sendJson(res, 200, {
+      ready: true,
+      scheme: SCHEME,
+      schemeRegistered,
+      version: WIDGET_VERSION,
+      port: activePort,
+    });
     return;
   }
 
@@ -301,20 +403,158 @@ const server = http.createServer((req, res) => {
   res.end('Not found.');
 });
 
-server.on('error', (error) => {
-  if (error && error.code === 'EADDRINUSE') {
-    // A second launch (for example from case11voice://talk) tells the running
-    // widget to open and listen, then exits. No new window is created here.
-    fetch(`http://${HOST}:${PORT}/open`)
-      .catch(() => {})
-      .finally(() => process.exit(0));
+function probeWidget(port, timeoutMs = 1500) {
+  return fetch(`http://${HOST}:${port}/api/status`, {
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+    .then(async (response) => {
+      if (!response.ok) return { state: 'other' };
+      const data = await response.json().catch(() => null);
+      if (data && data.ready === true && data.scheme === SCHEME) {
+        return { state: 'widget', data };
+      }
+      return { state: 'other' };
+    })
+    .catch(() => ({ state: 'free' }));
+}
+
+function listenOn(port) {
+  return new Promise((resolve, reject) => {
+    const onError = (error) => {
+      server.off('listening', onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, HOST);
+  });
+}
+
+async function askRunningWidget(port) {
+  try {
+    await fetch(`http://${HOST}:${port}/open`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function runDiagnose() {
+  const lines = [];
+  lines.push('CASE11 Voice Widget diagnostics');
+  lines.push(`Version: ${WIDGET_VERSION || 'unknown'}`);
+  lines.push(`Platform: ${process.platform} ${process.arch}`);
+  lines.push(`Program: ${process.execPath}`);
+  lines.push(`Node: ${process.version}`);
+  lines.push(`Log file: ${LOG_PATH || 'unavailable'}`);
+  schemeRegistered = registerProtocol();
+  const protocolLine =
+    process.platform === 'win32'
+      ? schemeRegistered
+        ? `registered for ${SCHEME}://`
+        : `not registered for ${SCHEME}://`
+      : `not needed (not Windows; ${SCHEME}:// is skipped)`;
+  lines.push(`Talk live link: ${protocolLine}`);
+  const probe = await probeWidget(BASE_PORT, 2500);
+  if (probe.state === 'widget') {
+    lines.push(
+      `Port ${BASE_PORT}: this widget is already running (v${probe.data.version || 'unknown'})`,
+    );
+  } else if (probe.state === 'other') {
+    lines.push(
+      `Port ${BASE_PORT}: in use by another program (the widget will use the next free port)`,
+    );
+  } else {
+    lines.push(`Port ${BASE_PORT}: free`);
+  }
+  let botLine = 'not checked';
+  try {
+    const response = await fetch(`${BOT_BASE}/voice/config`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    botLine = response.ok
+      ? `reachable (HTTP ${response.status})`
+      : `answered HTTP ${response.status}`;
+  } catch (error) {
+    botLine = `not reachable (${error?.name === 'TimeoutError' ? 'timeout' : 'network error'})`;
+  }
+  lines.push(`Bot ${BOT_BASE}/voice/config: ${botLine}`);
+  const ok = process.platform !== 'win32' || schemeRegistered;
+  lines.push(`Result: ${ok ? 'OK' : 'PROBLEM FOUND'}`);
+  const report = lines.join('\n');
+  log(`diagnose:\n${report}`);
+  console.log(report);
+  process.exit(ok ? 0 : 1);
+}
+
+async function main() {
+  log(
+    `start version=${WIDGET_VERSION || 'unknown'} platform=${process.platform} arch=${process.arch} node=${process.version} exe=${process.execPath} log=${LOG_PATH || 'none'} bot=${BOT_BASE}`,
+  );
+
+  if (process.argv.includes('--version')) {
+    console.log(WIDGET_VERSION || 'unknown');
+    process.exit(0);
+  }
+  if (process.argv.includes('--diagnose') || process.argv.includes('--check')) {
+    await runDiagnose();
     return;
   }
-  process.exit(1);
-});
 
-server.listen(PORT, HOST, () => {
+  try {
+    loadAssets();
+  } catch (error) {
+    log(`could not load widget files: ${error?.message || error}`);
+    process.exit(1);
+  }
+
+  schemeRegistered = registerProtocol();
+
+  let port = BASE_PORT;
+  let listening = false;
+  for (let attempt = 0; attempt < MAX_PORT_TRIES; attempt += 1, port += 1) {
+    try {
+      await listenOn(port);
+      activePort = port;
+      listening = true;
+      if (port !== BASE_PORT) {
+        log(`port ${BASE_PORT} was busy; listening on ${port}`);
+      }
+      break;
+    } catch (error) {
+      if (error?.code !== 'EADDRINUSE') {
+        log(`could not listen on ${HOST}:${port}: ${error?.message || error}`);
+        process.exit(1);
+      }
+      const probe = await probeWidget(port);
+      if (probe.state === 'widget') {
+        // A second launch (for example from case11voice://talk) tells the
+        // running widget to open and listen, then exits.
+        log(`another widget is already running on port ${port}; asking it to open`);
+        await askRunningWidget(port);
+        process.exit(0);
+      }
+      log(`port ${port} is in use by another program`);
+    }
+  }
+  if (!listening) {
+    log(`no free port found from ${BASE_PORT} to ${port - 1}`);
+    process.exit(1);
+  }
+
+  log(`listening on http://${HOST}:${activePort}`);
   if (process.env.CASE11_WIDGET_NO_WINDOW !== '1') {
     openWidgetWindow();
   }
+}
+
+main().catch((error) => {
+  log(`startup failed: ${error?.stack || error}`);
+  process.exit(1);
 });

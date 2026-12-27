@@ -3,9 +3,11 @@
 // sets the widget version, and the Android manifest sets the APK version.
 export const APP_VERSIONS = {
   windows: {
-    version: '1.1.0',
-    filename: 'CASE11-Voice-Widget-v1.1.0.exe',
-    route: '/downloads/CASE11-Voice-Widget-v1.1.0.exe',
+    version: '1.2.0',
+    filename: 'CASE11-Voice-Widget-v1.2.0.exe',
+    route: '/downloads/CASE11-Voice-Widget-v1.2.0.exe',
+    checkFilename: 'CASE11-Voice-Widget-v1.2.0-Check.cmd',
+    checkRoute: '/downloads/CASE11-Voice-Widget-v1.2.0-Check.cmd',
     contentType: 'application/vnd.microsoft.portable-executable',
   },
   android: {
@@ -16,4 +18,12 @@ export const APP_VERSIONS = {
   },
 };
 
-export const DOWNLOAD_FILES = APP_VERSIONS;
+export const DOWNLOAD_FILES = {
+  ...APP_VERSIONS,
+  windowsCheck: {
+    version: APP_VERSIONS.windows.version,
+    filename: APP_VERSIONS.windows.checkFilename,
+    route: APP_VERSIONS.windows.checkRoute,
+    contentType: 'application/octet-stream',
+  },
+};
