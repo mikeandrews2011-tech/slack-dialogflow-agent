@@ -53,9 +53,9 @@ States used below:
   intent, all inside a 4.5 second deadline.
 - **Working**: Quick answers: time, date, morning, weather, news, sports scores,
   next game, last game, music stations.
-- **Working**: The BigQuery log row stores both sides (`You said: <heard>` then
-  the answer) as text. The phone speaks only the answer, never the echo. Empty
-  or silent turns get no echo.
+- **Working**: The BigQuery log row stores both sides (`question` has the
+  caller words, `answer` has the plain reply). The phone speaks only the answer,
+  with no `You said:` prefix. Empty or silent turns get no echo.
 - **Working**: Signed webhook tests return HTTP 200 for all of these. A real
   call to +1 816-281-7974 needs Mike's phone to confirm audio quality.
 - **Partly working**: Tool questions on the phone share the 4.5 second deadline.
@@ -301,9 +301,8 @@ States used below:
   briefing event is written to
   `slack-bot-518722.slack_bot_logs.bot_events`. Slack DM history also reads
   recent rows from the same table for follow-up context. Slack rows keep the
-  question and the plain answer. Phone rows keep the question and an answer
-  that starts with `You said: <heard>` so both sides are stored. Phone speech
-  does not include the echo.
+  question and the plain answer. Phone rows keep the caller words in `question`
+  and only the reply in `answer`, so both sides are stored with no echo prefix.
 - **Needs**: service account with Dialogflow API Client plus BigQuery read/write
   (or the same key given BigQuery permissions), dataset and table in Google
   Cloud. If the write fails, replies still go out.

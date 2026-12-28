@@ -506,6 +506,13 @@ function extractGmailBody(payload) {
     .trim();
 }
 
+function normalizeCalendarTitle(value) {
+  return String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 export function formatCalendarEvent(event) {
   const title = String(event?.summary ?? '').trim() || '(no title)';
   const startRaw = event?.start?.dateTime ?? event?.start?.date;
@@ -1115,6 +1122,7 @@ export function createToolbox({
   logger = console,
 } = {}) {
   const lastMailIds = new Map();
+  const calDrafts = new Map();
   const spreadsheets = new Map();
   const store = stateStore && typeof stateStore.get === 'function' ? stateStore : createStateStore();
 
@@ -1277,6 +1285,7 @@ export function createToolbox({
           };
         }
         if (pending.kind === 'cal_add') {
+          calDrafts.delete(key);
           await ensureGoogle().createCalendarEvent(pending.args);
           return {
             handled: true,
@@ -1410,6 +1419,9 @@ export function createToolbox({
 
     if (NO_REPLIES.has(reply)) {
       pendingActions.clear(key);
+      if (pending.kind === 'cal_add') {
+        calDrafts.delete(key);
+      }
       return {
         handled: true,
         reply:
@@ -2045,13 +2057,81 @@ export function createToolbox({
         const startText = formatChicagoTime(start);
         const endText = formatChicagoTime(end);
         const summary = `${title}, ${formatChicagoCompact(start)}`;
+        const currentPending = key ? pendingActions.get(key) : null;
+        const savedDraft = key ? calDrafts.get(key) : null;
+
+        // Check the calendar first so an event that is already there never
+        // gets another draft or another confirmation question.
+        let existing = null;
+        try {
+          const data = await google.listCalendarEvents({
+            timeMin: new Date(start.getTime() - 60000),
+            timeMax: new Date(Math.max(end.getTime(), start.getTime()) + 60000),
+            maxResults: 25,
+          });
+          const items = Array.isArray(data?.items) ? data.items : [];
+          existing = items.find((event) => {
+            if (!event || event.status === 'cancelled') {
+              return false;
+            }
+            if (!event.start?.dateTime) {
+              return false;
+            }
+            const eventStart = new Date(event.start.dateTime).getTime();
+            return (
+              Number.isFinite(eventStart) &&
+              Math.abs(eventStart - start.getTime()) < 60000 &&
+              normalizeCalendarTitle(event.summary) === normalizeCalendarTitle(title)
+            );
+          });
+        } catch (error) {
+          logger.warn?.(
+            'Calendar check before draft failed: %s',
+            error?.message ?? error,
+          );
+          return {
+            result:
+              'I could not check your calendar right now, so I did not draft the event. Please try again.',
+            direct: true,
+          };
+        }
+
+        if (existing) {
+          if (key && currentPending?.kind === 'cal_add') {
+            pendingActions.clear(key);
+          }
+          if (key) {
+            calDrafts.delete(key);
+          }
+          return {
+            result: `That event is already on your calendar: ${formatCalendarEvent(existing)}.`,
+            direct: true,
+          };
+        }
+
+        const sameDraft = (draft) =>
+          draft?.kind === 'cal_add' &&
+          normalizeCalendarTitle(draft.args?.title) === normalizeCalendarTitle(title) &&
+          new Date(draft.args?.start).getTime() === start.getTime();
+        if (sameDraft(savedDraft) || sameDraft(currentPending)) {
+          const draft = sameDraft(savedDraft) ? savedDraft : currentPending;
+          if (key && !currentPending) {
+            pendingActions.set(key, draft);
+          }
+          return {
+            result: `You already have a draft for ${draft.summary}. Say yes to add it or no to cancel.`,
+            direct: true,
+          };
+        }
 
         if (key) {
-          pendingActions.set(key, {
+          const draft = {
             kind: 'cal_add',
             args: { title, start, end, description },
             summary,
-          });
+          };
+          pendingActions.set(key, draft);
+          rememberInMap(calDrafts, key, draft, 200);
         }
 
         return {

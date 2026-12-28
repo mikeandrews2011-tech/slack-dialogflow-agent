@@ -708,6 +708,80 @@ test('cal_add asks for a clear yes, then creates the event in Minneapolis time',
   );
 });
 
+test('cal_add reports an existing event and does not repeat the same draft confirmation', async () => {
+  let items = [
+    {
+      status: 'confirmed',
+      summary: 'Dinner',
+      start: { dateTime: '2026-12-29T00:00:00Z' },
+      end: { dateTime: '2026-12-29T01:00:00Z' },
+    },
+  ];
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (
+        req.parsed.pathname === '/calendar/v3/calendars/primary/events' &&
+        req.method === 'GET'
+      ) {
+        return jsonResponse({ items });
+      }
+      return jsonResponse({ id: 'event-x' });
+    },
+  });
+  const context = { userId: 'U1', conversationKey: 'D1' };
+  const calendarPosts = () =>
+    requests.filter(
+      (req) => req.method === 'POST' && req.url.includes('/calendar/v3/'),
+    ).length;
+
+  const existing = await toolbox.run(
+    'cal_add',
+    { title: 'dinner', start: '2026-12-28T18:00' },
+    context,
+  );
+  assert.equal(existing.direct, true);
+  assert.match(existing.result, /already on your calendar/);
+  assert.match(existing.result, /Dinner/);
+  assert.equal(calendarPosts(), 0);
+  assert.equal(
+    await toolbox.handleConfirmation({ conversationKey: 'D1', userId: 'U1', text: 'yes' }),
+    null,
+  );
+
+  // With no match on the calendar, the first draft is offered once.
+  items = [];
+  const first = await toolbox.run(
+    'cal_add',
+    { title: 'Call', start: '2026-12-29T09:00' },
+    context,
+  );
+  assert.match(first.result, /^Draft event:/);
+  const other = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'what time is it',
+  });
+  assert.deepEqual(other, { handled: false });
+  const second = await toolbox.run(
+    'cal_add',
+    { title: 'call', start: '2026-12-29T09:00' },
+    context,
+  );
+  assert.equal(second.direct, true);
+  assert.match(second.result, /already have a draft/);
+  assert.equal(calendarPosts(), 0);
+  const confirmed = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'yes',
+  });
+  assert.deepEqual(confirmed, {
+    handled: true,
+    reply: 'Added to calendar: Call, Dec 29, 9:00 AM.',
+  });
+  assert.equal(calendarPosts(), 1);
+});
+
 test('cal_today and cal_upcoming list events with Minneapolis times', async () => {
   const { toolbox, requests } = createGoogleToolbox({
     handler: (req) => {

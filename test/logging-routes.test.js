@@ -4,11 +4,12 @@ import { once } from 'node:events';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
-import { SMART_FALLBACK_REPLY } from '../src/brain.js';
+import { ERROR_LOG_REQUEST_REPLY, SMART_FALLBACK_REPLY } from '../src/brain.js';
 import { summarizeQueryResult } from '../src/dialogflow.js';
 import {
   createConversationMemory,
   createProjectRequestClassifier,
+  isMediaLookupRequest,
   isToolJobRequest,
   parseProjectRequest,
   processSlackEvent,
@@ -388,10 +389,8 @@ test('phone webhook logs a call row and the speak echo logs a webhook row', asyn
   assert.equal(row.source, 'phone');
   assert.equal(row.sessionId, session);
   assert.equal(row.question, 'what is the capital of France?');
-  assert.equal(
-    row.answer,
-    'You said: what is the capital of France?\nFallback.',
-  );
+  assert.equal(row.answer, 'Fallback.');
+  assert.doesNotMatch(row.answer, /You said:/);
   assert.equal(row.intent, 'Default Fallback Intent');
   assert.equal(row.ok, true);
   assert.equal(typeof row.durationMs, 'number');
@@ -810,9 +809,33 @@ test('project request matcher keeps normal questions and chat asks out', () => {
     'look up a dinner song',
     'search for a dinner song',
     'find me a song for dinner',
+    'i want a rap video from 21 savage',
+    'find me a video about trains',
+    'show me a video of cats',
+    'show me a clip',
+    'play a video',
+    'play a song by Queen',
     '',
   ]) {
     assert.equal(parseProjectRequest(text), null, text);
+  }
+  for (const text of [
+    'i want a rap video from 21 savage',
+    'find me a video about trains',
+    'show me a video of cats',
+    'show me a clip',
+    'play a video',
+    'play a song by Queen',
+  ]) {
+    assert.equal(isMediaLookupRequest(text), true, text);
+  }
+  for (const text of [
+    'make me a video of a train',
+    'I want a short video of a train',
+    'make me a song',
+    'write a script about a video game',
+  ]) {
+    assert.equal(isMediaLookupRequest(text), false, text);
   }
   for (const text of [
     'add a calander event for 6:00 today label it dinner , i alao want you to attach a dinner song that will play',
@@ -1009,6 +1032,8 @@ test('calendar, email, task, contact, and lookup jobs stay on the AI tool path',
     ['look up a dinner song', 'look up a dinner song'],
     ['search for the population of Texas', 'search for the population of Texas'],
     ['find me a good book about cats', 'find me a good book about cats'],
+    ['i want a rap video from 21 savage', 'i want a rap video from 21 savage'],
+    ['show me a video of cats', 'show me a video of cats'],
   ];
   let index = 0;
   for (const [text, aiText] of cases) {
@@ -1093,6 +1118,24 @@ test('phone mixed calendar and song request skips the song fast path and reaches
   );
   assert.equal(ctx.events.at(-1).kind, 'call');
   assert.equal(ctx.events.at(-1).meta.path, 'ai');
+});
+
+test('Slack error log request says what it can do and never says nothing is logged', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => 'Nothing is logged. What else can I help with?',
+  });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'that error needs to be logged', 'Ev-error-log-1');
+  await ctx.app.locals.waitForIdle();
+
+  const posted = ctx.calls.postMessage.at(-1);
+  assert.equal(posted.text, ERROR_LOG_REQUEST_REPLY);
+  assert.equal(/nothing is logged/i.test(posted.text), false);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.events.at(-1).kind, 'chat');
+  assert.equal(ctx.events.at(-1).meta.path, 'log_request');
+  assert.equal(ctx.events.at(-1).question, 'that error needs to be logged');
 });
 
 test('Slack cartoon build request goes to the project relay and logs the event, not the AI', async (t) => {
@@ -1426,10 +1469,8 @@ test('phone path is truthful: fast_path, dialogflow set answer, ai fallback, and
     ],
   });
   assert.equal(setCtx.calls.ai.length, 0);
-  assert.equal(
-    setCtx.events[0].answer,
-    'You said: what is the capital of France\nParis.',
-  );
+  assert.equal(setCtx.events[0].answer, 'Paris.');
+  assert.equal(setCtx.events[0].question, 'what is the capital of France');
   assert.equal(setCtx.events[0].meta.path, 'dialogflow');
 
   // Fallback intent: the AI answers and logs ai.
@@ -1449,10 +1490,8 @@ test('phone path is truthful: fast_path, dialogflow set answer, ai fallback, and
     ],
   });
   assert.equal(aiCtx.calls.ai.length, 1);
-  assert.equal(
-    aiCtx.events[0].answer,
-    'You said: what is the capital of France\nAI fallback answer.',
-  );
+  assert.equal(aiCtx.events[0].answer, 'AI fallback answer.');
+  assert.equal(aiCtx.events[0].question, 'what is the capital of France');
   assert.equal(aiCtx.events[0].meta.path, 'ai');
 
   // Fallback intent and the AI fails: the Dialogflow reply is used and logs dialogflow.
@@ -1474,10 +1513,8 @@ test('phone path is truthful: fast_path, dialogflow set answer, ai fallback, and
     ],
   });
   assert.equal(failCtx.calls.ai.length, 1);
-  assert.equal(
-    failCtx.events[0].answer,
-    'You said: what is the capital of France\nParis.',
-  );
+  assert.equal(failCtx.events[0].answer, 'Paris.');
+  assert.equal(failCtx.events[0].question, 'what is the capital of France');
   assert.equal(failCtx.events[0].meta.path, 'dialogflow');
 });
 

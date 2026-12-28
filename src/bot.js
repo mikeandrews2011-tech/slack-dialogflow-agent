@@ -231,6 +231,22 @@ export function isToolJobRequest(text) {
   );
 }
 
+const MEDIA_NOUN_RX =
+  'videos?|songs?|clips?|tracks?|music|movies?|films?|trailers?|albums?|lyrics?';
+const MEDIA_LOOKUP_RE = new RegExp(
+  `\\b(?:find|search|show|play|watch|listen\\s+to|put\\s+on|look\\s+up|look\\s+for|get|give\\s+me|send\\s+me)\\b[^.!?\\n]{0,50}\\b(?:${MEDIA_NOUN_RX})\\b|\\b(?:want|need|looking\\s+for|would\\s+like)\\b[^.!?\\n]{0,40}\\b(?:${MEDIA_NOUN_RX})\\b[^.!?\\n]{0,20}\\b(?:from|by|feat\\.?|featuring)\\b`,
+  'i',
+);
+
+/** True when a request asks to find, search, show, or play a video, song, or clip. */
+export function isMediaLookupRequest(text) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!value || startsWithBuildAsk(value)) {
+    return false;
+  }
+  return MEDIA_LOOKUP_RE.test(value);
+}
+
 const CREATIVE_EXTRA_RE =
   /\b(?:songs?|music|jingle|tunes?|melody|soundtrack)\b/i;
 const MIXED_CLAUSE_SPLIT_RE = /\s*(?:[,;]|\b(?:and|plus)\b)\s*/i;
@@ -276,9 +292,10 @@ export function parseProjectRequest(text) {
     return null;
   }
 
-  // Calendar, email, task, contact, and lookup jobs stay with the bot's own
-  // tools. This also keeps a mixed tool job plus a song out of the relay.
-  if (isToolJobRequest(value)) {
+  // Calendar, email, task, contact, lookup, and media play/search jobs stay
+  // with the bot's own tools. This also keeps a mixed tool job plus a song out
+  // of the relay.
+  if (isToolJobRequest(value) || isMediaLookupRequest(value)) {
     return null;
   }
 
@@ -359,7 +376,7 @@ const PROJECT_CLASSIFY_CUE_RE =
 /** True when the words are unclear enough to ask the short classifier. */
 export function shouldClassifyProjectRequest(text) {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim();
-  if (!value || isToolJobRequest(value)) {
+  if (!value || isToolJobRequest(value) || isMediaLookupRequest(value)) {
     return false;
   }
   return !PROJECT_CLASSIFY_SKIP_RE.test(value) && PROJECT_CLASSIFY_CUE_RE.test(value);
@@ -379,6 +396,7 @@ export async function resolveProjectRequest(text, { classifier } = {}) {
   if (
     !value ||
     isToolJobRequest(value) ||
+    isMediaLookupRequest(value) ||
     typeof classifier !== 'function' ||
     !shouldClassifyProjectRequest(value)
   ) {

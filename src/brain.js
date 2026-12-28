@@ -20,6 +20,17 @@ export const DIALOGFLOW_ERROR_REPLY =
 export const SMART_FALLBACK_REPLY =
   'Sorry, I could not answer that right now. Please try again.';
 
+export const ERROR_LOG_REQUEST_REPLY =
+  'I can note this mistake in the log for Mike or pass it on. I cannot change the logs myself.';
+
+const ERROR_LOG_REQUEST_RE =
+  /\b(?:error|mistake|bug|issue|problem)\b[^.!?\n]{0,30}\b(?:needs?|should|must|has|have|to)\b[^.!?\n]{0,20}\b(?:be\s+)?(?:logged?|recorded|reported|noted)\b|\b(?:log|record|report|note)\s+(?:this|that|the|my)?\s*(?:error|mistake|bug|issue|problem)\b/i;
+
+/** True when the user asks for a mistake or error to be logged or reported. */
+export function isErrorLogRequest(text) {
+  return ERROR_LOG_REQUEST_RE.test(String(text ?? '').replace(/\s+/g, ' ').trim());
+}
+
 // Requests that need the smart brain and its tools instead of a Dialogflow
 // set answer: email, calendar, Drive, Sheets, web, music, news, memory, lists.
 const SMART_REQUEST_RE =
@@ -110,6 +121,17 @@ export async function answerMessage({
   if (!skipHelp && isHelpRequest(inputText)) {
     remember(HELP_REPLY);
     return { reply: HELP_REPLY, handled: true, intentName: '', path: 'help' };
+  }
+
+  // An ask to log a mistake gets an honest line about what the bot can do.
+  if (isErrorLogRequest(inputText)) {
+    remember(ERROR_LOG_REQUEST_REPLY);
+    return {
+      reply: ERROR_LOG_REQUEST_REPLY,
+      handled: true,
+      intentName: '',
+      path: 'log_request',
+    };
   }
 
   // A pasted link gets a short summary right away. Later questions in the

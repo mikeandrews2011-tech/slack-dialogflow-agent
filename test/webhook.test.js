@@ -399,12 +399,10 @@ test('phone webhook logs the heard words as text but speaks only the answer', as
   );
   assert.equal(ctx.events.length, 1);
   assert.equal(ctx.events[0].question, 'what is the capital of France?');
-  assert.equal(
-    ctx.events[0].answer,
-    'You said: what is the capital of France?\nGroq phone answer.',
-  );
+  assert.equal(ctx.events[0].answer, 'Groq phone answer.');
+  assert.doesNotMatch(ctx.events[0].answer, /You said:/);
 
-  // Fast path: the phone speaks only the answer and the log has the echo.
+  // Fast path: the phone speaks only the answer and the answer log has no echo.
   const fast = await postWebhook(
     ctx.baseUrl,
     webhookBody({
@@ -421,7 +419,9 @@ test('phone webhook logs the heard words as text but speaks only the answer', as
     fastData.fulfillmentMessages[0].telephonySynthesizeSpeech.text,
     fastData.fulfillmentText,
   );
-  assert.match(ctx.events[1].answer, /^You said: time check\nIt is /);
+  assert.equal(ctx.events[1].question, 'time check');
+  assert.match(ctx.events[1].answer, /^It is .+ in Minneapolis\.$/);
+  assert.doesNotMatch(ctx.events[1].answer, /You said:/);
 
   // Empty speech (no input turn) has no echo and writes no log row.
   const empty = await postWebhook(

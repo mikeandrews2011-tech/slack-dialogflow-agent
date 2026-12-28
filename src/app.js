@@ -5,7 +5,6 @@ import express from 'express';
 import {
   createConversationMemory,
   createEventDeduplicator,
-  formatHeardEcho,
   isToolJobRequest,
   postProjectRequest,
   processSlackEvent,
@@ -965,9 +964,9 @@ export function createApp({
             source: logSource,
             sessionId: request.session,
             question: logQuestion,
-            // Text only: the log shows what was heard, the phone speaks only
-            // the answer.
-            answer: formatHeardEcho(logQuestion, fastReply.fulfillmentText),
+            // The log question keeps the caller words; the answer is only the
+            // reply the phone speaks.
+            answer: fastReply.fulfillmentText,
             intent: request.intentName || 'fast_path',
             durationMs: Date.now() - startedAt,
             ok: true,
@@ -1021,9 +1020,9 @@ export function createApp({
         source: logSource,
         sessionId: request.session,
         question: logQuestion,
-        // Text only: the log shows what was heard, the phone speaks only the
-        // answer.
-        answer: formatHeardEcho(logQuestion, webhookReply.fulfillmentText),
+        // The log question keeps the caller words; the answer is only the
+        // reply the phone speaks.
+        answer: webhookReply.fulfillmentText,
         intent: outcome?.intentName || request.intentName || undefined,
         durationMs: Date.now() - startedAt,
         ok: !callError,
