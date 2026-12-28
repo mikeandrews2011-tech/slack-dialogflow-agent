@@ -1,0 +1,25 @@
+name: Apply CASE11 update patch
+
+on:
+  push:
+    paths:
+      - patch/trigger.txt
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply src patch
+        run: |
+          cat patch/case11-src.part1.b64 patch/case11-src.part2.b64 patch/case11-src.part3.b64 | tr -d '\n' | base64 -d | xz -d > /tmp/src.diff
+          git apply --check /tmp/src.diff
+          git apply /tmp/src.diff
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add src
+          git commit -m 'CASE11 update src: Gemini first, link check, echo, project relay, fake-progress fixes'
+          git push origin main
