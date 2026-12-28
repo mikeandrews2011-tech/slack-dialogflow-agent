@@ -13,6 +13,7 @@ import {
   parseProjectRequest,
   processSlackEvent,
   resolveProjectRequest,
+  splitMixedToolJob,
 } from '../src/bot.js';
 import { formatProjectRecordReply } from '../src/project-record.js';
 import { postSlackMessage } from '../src/slack.js';
@@ -989,35 +990,51 @@ test('calendar, email, task, contact, and lookup jobs stay on the AI tool path',
   });
   t.after(ctx.close);
 
+  const mixedText =
+    'add a calander event for 6:00 today label it dinner , i alao want you to attach a dinner song that will play';
+  const mixedToolText =
+    'add a calander event for 6:00 today label it dinner';
   const cases = [
-    'add a calander event for 6:00 today label it dinner , i alao want you to attach a dinner song that will play',
-    'create a calendar event for dinner',
-    'move my 6pm event to 7',
-    'check my calendar',
-    'list my calendar events for today',
-    'send an email to bob',
-    'write an email to bob',
-    'search my email for an invoice',
-    'add a task to buy milk',
-    'list my tasks',
-    'add a contact for Sam',
-    'look up a dinner song',
-    'search for the population of Texas',
-    'find me a good book about cats',
+    [mixedText, mixedToolText],
+    ['create a calendar event for dinner', 'create a calendar event for dinner'],
+    ['move my 6pm event to 7', 'move my 6pm event to 7'],
+    ['check my calendar', 'check my calendar'],
+    ['list my calendar events for today', 'list my calendar events for today'],
+    ['send an email to bob', 'send an email to bob'],
+    ['write an email to bob', 'write an email to bob'],
+    ['search my email for an invoice', 'search my email for an invoice'],
+    ['add a task to buy milk', 'add a task to buy milk'],
+    ['list my tasks', 'list my tasks'],
+    ['add a contact for Sam', 'add a contact for Sam'],
+    ['look up a dinner song', 'look up a dinner song'],
+    ['search for the population of Texas', 'search for the population of Texas'],
+    ['find me a good book about cats', 'find me a good book about cats'],
   ];
   let index = 0;
-  for (const text of cases) {
+  for (const [text, aiText] of cases) {
     index += 1;
     await sendSlack(ctx.baseUrl, text, `Ev-tool-job-${index}`);
     await ctx.app.locals.waitForIdle();
     const posted = ctx.calls.postMessage.at(-1);
     const row = ctx.events.at(-1);
     assert.ok(ctx.calls.ai.length > 0, `AI not called for ${text}`);
-    assert.equal(ctx.calls.ai.at(-1).text, text, text);
+    assert.equal(ctx.calls.ai.at(-1).text, aiText, text);
     assert.equal(posted.text.startsWith('PROJECT REQUEST:'), false, text);
     assert.equal(row.kind, 'chat', text);
     assert.notEqual(row.meta.path, 'project_request', text);
+    if (text === mixedText) {
+      assert.match(
+        posted.text,
+        /For the song, I can send a link or make it here as a project request\./,
+      );
+    }
   }
+  assert.deepEqual(splitMixedToolJob(mixedText), {
+    toolText: mixedToolText,
+    creativeText: 'i alao want you to attach a dinner song that will play',
+  });
+  assert.equal(splitMixedToolJob('check my calendar'), null);
+  assert.equal(splitMixedToolJob('make me a song'), null);
   assert.equal(classified.length, 0, 'tool jobs must skip the classifier');
 });
 
@@ -1068,8 +1085,12 @@ test('phone mixed calendar and song request skips the song fast path and reaches
   assert.equal(response.status, 200);
   const body = await response.json();
   assert.match(body.fulfillmentText, /Added dinner to your calendar/);
+  assert.match(body.fulfillmentText, /For the song, I can send a link or make it here/);
   assert.equal(ctx.calls.ai.length, 1);
-  assert.equal(ctx.calls.ai[0].text, text);
+  assert.equal(
+    ctx.calls.ai[0].text,
+    'add a calander event for 6:00 today label it dinner',
+  );
   assert.equal(ctx.events.at(-1).kind, 'call');
   assert.equal(ctx.events.at(-1).meta.path, 'ai');
 });

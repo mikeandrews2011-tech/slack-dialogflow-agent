@@ -10,6 +10,7 @@ import {
   postProjectRequest,
   processSlackEvent,
   resolveProjectRequest,
+  splitMixedToolJob,
   VOICE_PROJECT_REQUEST_FAILED_REPLY,
   VOICE_PROJECT_REQUEST_SENT_REPLY,
 } from './bot.js';
@@ -565,6 +566,8 @@ export function createApp({
         // like Slack. Everything else asks Dialogflow first for the spoken
         // text.
         const toolJobRequest = isToolJobRequest(text);
+        const mixedToolJob = splitMixedToolJob(text);
+        const answerText = mixedToolJob ? mixedToolJob.toolText : text;
         const smartRequest = needsSmartAnswer(text) || toolJobRequest;
         let dialogflowResult = null;
         if (!smartRequest && !isHelpRequest(text)) {
@@ -619,7 +622,7 @@ export function createApp({
             const dfForBrain =
               dialogflowResult ?? { reply: '', isFallback: true, intentName: '' };
             const outcome = await answerMessage({
-              text,
+              text: answerText,
               userId: memoryKey,
               conversationKey: memoryKey,
               sessionId: dfSessionId,
@@ -666,6 +669,9 @@ export function createApp({
         } else {
           outcome = answerOutcome?.outcome;
           reply = sanitizeVoiceReply(outcome?.reply) || VOICE_FALLBACK_REPLY;
+          if (mixedToolJob && outcome?.path === 'ai') {
+            reply = `${reply} For the song, I can send a link or make it here as a project request.`;
+          }
           intentName = outcome?.intentName || undefined;
           path = outcome?.path || 'ai';
         }
@@ -895,7 +901,10 @@ export function createApp({
       const logSource = isTelephony ? 'phone' : source || 'webhook';
       const logKind = isTelephony ? 'call' : 'webhook';
       const logQuestion = request.text.replace(/^phone:\s*/i, '');
-      const toolJobRequest = isToolJobRequest(isTelephony ? logQuestion : request.text);
+      const rawRequestText = isTelephony ? logQuestion : request.text;
+      const toolJobRequest = isToolJobRequest(rawRequestText);
+      const mixedToolJob = splitMixedToolJob(rawRequestText);
+      const answerText = mixedToolJob ? mixedToolJob.toolText : rawRequestText;
 
       // Voice synthesis echo: Dialogflow sends "speak this text: ..." here
       // and reads back the rest of the text in the agent's Settings voice.
@@ -974,7 +983,7 @@ export function createApp({
       let reply = WEBHOOK_UNAVAILABLE_REPLY;
       const outcome = await withDeadline(
         answerMessage({
-          text: isTelephony ? logQuestion : request.text,
+          text: answerText,
           userId: request.session,
           conversationKey: request.session,
           sessionId: request.session,
@@ -1001,6 +1010,9 @@ export function createApp({
         );
       } else {
         reply = outcome.reply;
+        if (mixedToolJob && outcome?.path === 'ai' && reply) {
+          reply = `${reply} For the song, I can send a link or make it here as a project request.`;
+        }
       }
 
       const webhookReply = buildWebhookResponse({ reply, source });

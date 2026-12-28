@@ -231,6 +231,40 @@ export function isToolJobRequest(text) {
   );
 }
 
+const CREATIVE_EXTRA_RE =
+  /\b(?:songs?|music|jingle|tunes?|melody|soundtrack)\b/i;
+const MIXED_CLAUSE_SPLIT_RE = /\s*(?:[,;]|\b(?:and|plus)\b)\s*/i;
+
+/**
+ * Split a mixed message such as a calendar job plus a song ask. The tool job
+ * text goes to the AI tools first; the song extra stays a short note. Returns
+ * null when the message is not a mixed tool job.
+ */
+export function splitMixedToolJob(text) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!isToolJobRequest(value)) {
+    return null;
+  }
+  const clauses = value
+    .split(MIXED_CLAUSE_SPLIT_RE)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (clauses.length < 2) {
+    return null;
+  }
+  const toolClauses = clauses.filter((item) => isToolJobRequest(item));
+  const creativeClauses = clauses.filter(
+    (item) => !isToolJobRequest(item) && CREATIVE_EXTRA_RE.test(item),
+  );
+  if (toolClauses.length === 0 || creativeClauses.length === 0) {
+    return null;
+  }
+  return {
+    toolText: toolClauses.join(' '),
+    creativeText: creativeClauses.join(' '),
+  };
+}
+
 /**
  * Return the project request details for a Slack DM text, or null when the
  * text is not a clear project request. The text is collapsed to one line so
@@ -946,6 +980,9 @@ export async function processSlackEvent(
   // so the AI tool loop runs them. This also keeps a mixed job like "add a
   // calendar event and attach a song" from being answered as only a song.
   const toolJobRequest = isToolJobRequest(inputText);
+  const mixedToolJob = splitMixedToolJob(inputText);
+  const songExtraNote =
+    'For the song, I can send a link or make it here as a project request.';
 
   async function replyToSlack(replyText, comment) {
     if (voiceAnswer) {
@@ -1133,7 +1170,7 @@ export async function processSlackEvent(
         memory?.add?.(message.conversationKey, 'model', fastReply);
       } else {
         outcome = await answerMessage({
-          text: inputText,
+          text: mixedToolJob ? mixedToolJob.toolText : inputText,
           userId: message.userId,
           conversationKey: message.conversationKey,
           sessionId: message.sessionId,
@@ -1150,6 +1187,14 @@ export async function processSlackEvent(
           ...(linkSummaries ? { linkSummaries } : {}),
           logger,
         });
+        if (
+          mixedToolJob &&
+          outcome?.path === 'ai' &&
+          outcome.reply &&
+          !outcome.reply.includes(songExtraNote)
+        ) {
+          outcome = { ...outcome, reply: `${outcome.reply}\n${songExtraNote}` };
+        }
         fallbackReply = outcome.reply;
       }
     }
