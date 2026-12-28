@@ -11,6 +11,7 @@ import {
   WEATHER_CACHE_TTL_MS,
   WEATHER_STALE_MAX_AGE_MS,
 } from '../src/cache.js';
+import { searchNewsItems } from '../src/search.js';
 import {
   ESPN_SCOREBOARD_URLS,
   fetchSportsSummaries,
@@ -412,4 +413,137 @@ test('warm failures keep the last good cache and readSports goes stale after 2 h
   assert.deepEqual(stale.items, []);
   assert.equal(SPORTS_STALE_REPLY, 'I do not have a fresh score right now. Please try again in a few minutes.');
   assert.ok(SPORTS_CACHE_TTL_MS < SPORTS_MAX_AGE_MS);
+});
+
+const GOOGLE_NEWS_RSS = `<?xml version="1.0"?><rss><channel>
+<item><title>Google headline one</title><pubDate>Sat, 26 Dec 2026 14:00:00 GMT</pubDate></item>
+</channel></rss>`;
+const NPR_RSS = `<?xml version="1.0"?><rss><channel>
+<item><title>NPR headline one</title><pubDate>Sat, 26 Dec 2026 15:00:00 GMT</pubDate></item>
+<item><title>NPR headline two</title></item>
+</channel></rss>`;
+const BBC_RSS = `<?xml version="1.0"?><rss><channel>
+<item><title>BBC headline one</title><pubDate>Sat, 26 Dec 2026 16:00:00 GMT</pubDate></item>
+</channel></rss>`;
+
+function createNewsWarmCache(fetchImpl, { now = () => 40_000_000 } = {}) {
+  return createPreloadCache({
+    now,
+    weatherLookup: async () => ({ temperature: 34, phrase: 'cloudy', place: 'Minneapolis' }),
+    newsSearch: (query, options) =>
+      searchNewsItems(query, { ...options, fetchImpl }),
+    sportsFetcher: async () => [
+      { key: 'vikings', team: 'Vikings', summary: 'The Vikings won.' },
+    ],
+    sleep: async () => {},
+    logger: { error() {}, warn() {} },
+  });
+}
+
+test('warm news refresh uses NPR when Google News fails', async () => {
+  const hosts = [];
+  const cache = createNewsWarmCache(async (url) => {
+    const host = new URL(url).hostname;
+    hosts.push(host);
+    if (host === 'news.google.com') {
+      return new Response('Sorry...', { status: 429 });
+    }
+    if (host === 'feeds.npr.org') {
+      return new Response(NPR_RSS, { status: 200 });
+    }
+    return new Response('should not be called', { status: 500 });
+  });
+
+  const report = await cache.refreshAll();
+  assert.equal(report.news.ok, true);
+  assert.equal(report.news.items, 2);
+  assert.equal(report.news.keptLastGood, undefined);
+  assert.deepEqual(hosts, ['news.google.com', 'feeds.npr.org']);
+  assert.equal(cache.status().news.items, 2);
+});
+
+test('warm news refresh uses BBC when Google News and NPR fail', async () => {
+  const hosts = [];
+  const cache = createNewsWarmCache(async (url) => {
+    const host = new URL(url).hostname;
+    hosts.push(host);
+    if (host === 'news.google.com') {
+      return new Response('Sorry...', { status: 429 });
+    }
+    if (host === 'feeds.npr.org') {
+      return new Response('down', { status: 503 });
+    }
+    if (host === 'feeds.bbci.co.uk') {
+      return new Response(BBC_RSS, { status: 200 });
+    }
+    return new Response('not found', { status: 404 });
+  });
+
+  const report = await cache.refreshAll();
+  assert.equal(report.news.ok, true);
+  assert.equal(report.news.items, 1);
+  assert.deepEqual(hosts, [
+    'news.google.com',
+    'feeds.npr.org',
+    'feeds.bbci.co.uk',
+  ]);
+  assert.equal(cache.status().news.items, 1);
+});
+
+test('warm news refresh keeps last good items when all sources fail on every try', async () => {
+  let now = 45_000_000;
+  let failNews = false;
+  const hosts = [];
+  const cache = createPreloadCache({
+    now: () => now,
+    weatherLookup: async () => ({ temperature: 34, phrase: 'cloudy', place: 'Minneapolis' }),
+    newsSearch: (query, options) =>
+      searchNewsItems(query, {
+        ...options,
+        fetchImpl: async (url) => {
+          const host = new URL(url).hostname;
+          hosts.push(host);
+          if (failNews) {
+            return new Response('down', {
+              status: host === 'news.google.com' ? 429 : 503,
+            });
+          }
+          if (host === 'news.google.com') {
+            return new Response(GOOGLE_NEWS_RSS, { status: 200 });
+          }
+          return new Response('unexpected', { status: 500 });
+        },
+      }),
+    sportsFetcher: async () => [
+      { key: 'vikings', team: 'Vikings', summary: 'The Vikings won.' },
+    ],
+    sleep: async () => {},
+    logger: { error() {}, warn() {} },
+  });
+
+  const first = await cache.refreshAll();
+  assert.equal(first.news.ok, true);
+  assert.deepEqual(hosts, ['news.google.com']);
+  hosts.length = 0;
+  failNews = true;
+  now += 30 * 60 * 1000;
+
+  const report = await cache.refreshAll();
+  assert.equal(report.news.ok, false);
+  assert.equal(report.news.keptLastGood, true);
+  assert.match(report.news.error, /Google News: HTTP 429/);
+  assert.match(report.news.error, /NPR: HTTP 503/);
+  assert.match(report.news.error, /BBC: HTTP 503/);
+  assert.equal(
+    report.news.updatedAt,
+    new Date(45_000_000).toISOString(),
+  );
+  assert.equal(
+    hosts.length,
+    9,
+    'three tries, each with Google News, NPR, and BBC',
+  );
+  const status = cache.status();
+  assert.equal(status.news.items, 1, 'last good items stay cached');
+  assert.equal(status.news.lastUpdated, new Date(45_000_000).toISOString());
 });

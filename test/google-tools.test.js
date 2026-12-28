@@ -183,7 +183,7 @@ test('mail_unread lists the unread count and the latest 5 with request shape', a
   assert.equal(listRequest.parsed.hostname, 'gmail.googleapis.com');
   assert.equal(listRequest.parsed.searchParams.get('q'), 'is:unread');
   assert.equal(listRequest.parsed.searchParams.get('maxResults'), '5');
-  assert.equal(listRequest.parsed.searchParams.get('fields'), 'resultSizeEstimate,messages(id)');
+  assert.equal(listRequest.parsed.searchParams.get('fields'), 'nextPageToken,resultSizeEstimate,messages(id)');
   assert.equal(listRequest.headers.Authorization, 'Bearer test-access-token');
 
   const metadataRequest = requests.find(
@@ -246,14 +246,15 @@ test('mail_search then mail_read uses the list id and trims the body', async () 
 
   const context = { userId: 'U1', conversationKey: 'D1' };
   const search = await toolbox.run('mail_search', { query: 'from:alice invoice' }, context);
-  assert.match(search.result, /^Mail matches for "from:alice invoice":/);
+  assert.equal(search.direct, true);
+  assert.match(search.result, /^I found 2 emails for "from:alice invoice":/);
   assert.match(search.result, /1\. Alice Smith — "Invoice"/);
 
   const searchRequest = requests.find(
     (req) => req.parsed.pathname === '/gmail/v1/users/me/messages',
   );
-  assert.equal(searchRequest.parsed.searchParams.get('q'), 'from:alice invoice');
-  assert.equal(searchRequest.parsed.searchParams.get('maxResults'), '5');
+  assert.equal(searchRequest.parsed.searchParams.get('q'), 'from:alice invoice -in:trash');
+  assert.equal(searchRequest.parsed.searchParams.get('maxResults'), '100');
 
   const read = await toolbox.run('mail_read', { id: '2' }, context);
   assert.equal(
@@ -438,8 +439,8 @@ test('mail_delete drafts one match, waits for yes, then moves it to Trash', asyn
   const listRequest = requests.find(
     (req) => req.parsed.pathname === '/gmail/v1/users/me/messages',
   );
-  assert.equal(listRequest.parsed.searchParams.get('q'), 'from:alice invoice');
-  assert.equal(listRequest.parsed.searchParams.get('maxResults'), '5');
+  assert.equal(listRequest.parsed.searchParams.get('q'), 'from:alice invoice -in:trash');
+  assert.equal(listRequest.parsed.searchParams.get('maxResults'), '100');
 
   // Nothing is trashed before a clear yes in the same conversation.
   assert.ok(requests.every((req) => !req.url.includes('/trash')));
@@ -516,11 +517,11 @@ test('mail_delete asks which one when several match, and drops the draft on no',
   assert.equal(
     ambiguous.result,
     [
-      'I found 2 emails:',
+      'I found 2 emails for "from:alice":',
       '1. Alice Smith — "Invoice" — Dec 25, 2:00 PM — Invoice attached (id: m1)',
       '2. bob@example.com — "Hello" — Dec 25, 9:00 AM — Short note (id: m2)',
       '',
-      'Which one should I delete? Give me the number.',
+      'Which one should I delete? Give me the number, or say "delete all".',
     ].join('\n'),
   );
   assert.ok(requests.every((req) => !req.url.includes('/trash')));
@@ -566,7 +567,7 @@ test('mail_delete asks which one when several match, and drops the draft on no',
   const listRequest = requests
     .filter((req) => req.parsed.pathname === '/gmail/v1/users/me/messages')
     .at(-1);
-  assert.equal(listRequest.parsed.searchParams.get('q'), 'from:alice');
+  assert.equal(listRequest.parsed.searchParams.get('q'), 'from:alice -in:trash');
 
   const trashed = await toolbox.handleConfirmation({
     conversationKey: 'D1',
@@ -617,7 +618,7 @@ test('mail_delete with no id uses the last list, and asks when there is none', a
     userId: 'U1',
     conversationKey: 'D2',
   });
-  assert.match(list.result, /Mail matches for "invoice":/);
+  assert.match(list.result, /^I found 1 email for "invoice":/);
 
   const one = await toolbox.run('mail_delete', {}, {
     userId: 'U1',
@@ -1099,4 +1100,256 @@ test('Gemini returns the Google setup line as a direct reply', async () => {
     ],
   );
   assert.equal(GOOGLE_OAUTH_SCOPES.length, 9);
+});
+
+test('mail_search pages through all matches, skips Trash, and shows the real count', async () => {
+  const allIds = Array.from({ length: 23 }, (_, i) => `m${i + 1}`);
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages') {
+        const token = req.parsed.searchParams.get('pageToken');
+        const start = token === 'page-3' ? 20 : token === 'page-2' ? 10 : 0;
+        const end = token === 'page-3' ? 23 : token === 'page-2' ? 20 : 10;
+        return jsonResponse({
+          messages: allIds.slice(start, end).map((id) => ({ id })),
+          resultSizeEstimate: 23,
+          ...(end < 23
+            ? { nextPageToken: end === 10 ? 'page-2' : 'page-3' }
+            : {}),
+        });
+      }
+      const meta = req.parsed.pathname.match(/^\/gmail\/v1\/users\/me\/messages\/([^/]+)$/);
+      if (meta) {
+        return jsonResponse({
+          id: meta[1],
+          labelIds: ['INBOX'],
+          payload: { headers: mailHeaders('m2') },
+          snippet: 'Repayment reminder',
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+
+  const outcome = await toolbox.run(
+    'mail_search',
+    { query: 'from:cash@square.com' },
+    { userId: 'U1', conversationKey: 'D1' },
+  );
+
+  assert.equal(outcome.direct, true);
+  assert.match(outcome.result, /^I found 23 emails for "from:cash@square\.com":/);
+  const numbered = outcome.result
+    .split('\n')
+    .filter((line) => /^\d+\. /.test(line));
+  assert.equal(numbered.length, 10);
+  assert.match(outcome.result, /Showing the first 10 of 23\./);
+
+  const listRequests = requests.filter(
+    (req) => req.parsed.pathname === '/gmail/v1/users/me/messages',
+  );
+  assert.equal(listRequests.length, 3);
+  assert.equal(
+    listRequests[0].parsed.searchParams.get('q'),
+    'from:cash@square.com -in:trash',
+  );
+  assert.equal(listRequests[0].parsed.searchParams.get('maxResults'), '100');
+  assert.equal(listRequests[1].parsed.searchParams.get('pageToken'), 'page-2');
+  assert.equal(listRequests[2].parsed.searchParams.get('pageToken'), 'page-3');
+});
+
+test('mail_delete all pages all matches, waits for yes, and confirms each Trash move', async () => {
+  const ids = Array.from({ length: 28 }, (_, i) => `c${i + 1}`);
+  const trashed = new Set();
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages') {
+        const page = req.parsed.searchParams.get('pageToken');
+        const start = page === 'p2' ? 20 : 0;
+        const end = page === 'p2' ? 28 : 20;
+        return jsonResponse({
+          messages: ids.slice(start, end).map((id) => ({ id })),
+          ...(end < 28 ? { nextPageToken: 'p2' } : {}),
+        });
+      }
+      const trash = req.parsed.pathname.match(
+        /^\/gmail\/v1\/users\/me\/messages\/([^/]+)\/trash$/,
+      );
+      if (trash) {
+        trashed.add(trash[1]);
+        return jsonResponse({ id: trash[1], labelIds: ['TRASH'] });
+      }
+      const meta = req.parsed.pathname.match(/^\/gmail\/v1\/users\/me\/messages\/([^/]+)$/);
+      if (meta) {
+        return jsonResponse({
+          id: meta[1],
+          labelIds: ['INBOX'],
+          payload: { headers: mailHeaders('m2') },
+          snippet: 'Cash App reminder',
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+  const context = {
+    userId: 'U1',
+    conversationKey: 'D1',
+    text: 'delete all emails from cash app',
+  };
+
+  const draft = await toolbox.run(
+    'mail_delete',
+    { query: 'from:cash@square.com' },
+    context,
+  );
+  assert.equal(draft.direct, true);
+  assert.match(draft.result, /^I found 28 emails for "from:cash@square\.com":/);
+  assert.match(draft.result, /Say yes to move all 28 to Trash\./);
+  assert.equal(trashed.size, 0);
+
+  const listing = requests.filter(
+    (req) => req.parsed.pathname === '/gmail/v1/users/me/messages',
+  );
+  assert.equal(listing.length, 2);
+  assert.equal(
+    listing[0].parsed.searchParams.get('q'),
+    'from:cash@square.com -in:trash',
+  );
+  assert.equal(listing[1].parsed.searchParams.get('pageToken'), 'p2');
+
+  const done = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'yes',
+  });
+  assert.deepEqual(done, {
+    handled: true,
+    reply: 'Moved 28 of 28 emails to Trash. You can restore them from Trash.',
+  });
+  const trashRequests = requests.filter((req) =>
+    req.parsed.pathname.endsWith('/trash'),
+  );
+  assert.equal(trashRequests.length, 28);
+  assert.ok(trashRequests.every((req) => req.method === 'POST'));
+  assert.equal(trashed.size, 28);
+});
+
+test('mail_delete all reports only confirmed moves and counts the failures', async () => {
+  const trashAttempts = [];
+  const { toolbox } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages') {
+        return jsonResponse({
+          messages: [{ id: 'ok1' }, { id: 'bad1' }, { id: 'unclear1' }],
+        });
+      }
+      const trash = req.parsed.pathname.match(
+        /^\/gmail\/v1\/users\/me\/messages\/([^/]+)\/trash$/,
+      );
+      if (trash) {
+        trashAttempts.push(trash[1]);
+        if (trash[1] === 'ok1') {
+          return jsonResponse({ id: 'ok1', labelIds: ['TRASH'] });
+        }
+        if (trash[1] === 'bad1') {
+          return new Response('server error', { status: 500 });
+        }
+        return jsonResponse({ id: 'unclear1', labelIds: ['INBOX'] });
+      }
+      const meta = req.parsed.pathname.match(/^\/gmail\/v1\/users\/me\/messages\/([^/]+)$/);
+      if (meta) {
+        return jsonResponse({
+          id: meta[1],
+          labelIds: ['INBOX'],
+          payload: { headers: mailHeaders('m2') },
+          snippet: 'Cash App reminder',
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+  const context = {
+    userId: 'U1',
+    conversationKey: 'D1',
+    text: 'delete all emails from cash app',
+  };
+
+  const draft = await toolbox.run(
+    'mail_delete',
+    { query: 'from:cash@square.com', all: true },
+    context,
+  );
+  assert.match(draft.result, /^I found 3 emails for "from:cash@square\.com":/);
+  assert.equal(trashAttempts.length, 0);
+
+  const done = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'yes',
+  });
+  assert.deepEqual(done, {
+    handled: true,
+    reply:
+      'Moved 1 of 3 emails to Trash. 2 failed and are still in the mailbox.',
+  });
+  assert.deepEqual(trashAttempts.sort(), ['bad1', 'ok1', 'unclear1']);
+
+  // A no drops the draft and moves nothing.
+  await toolbox.run(
+    'mail_delete',
+    { query: 'from:cash@square.com', all: true },
+    context,
+  );
+  const attemptsBefore = trashAttempts.length;
+  const no = await toolbox.handleConfirmation({
+    conversationKey: 'D1',
+    userId: 'U1',
+    text: 'no',
+  });
+  assert.deepEqual(no, { handled: true, reply: 'Okay, I did not delete them.' });
+  assert.equal(trashAttempts.length, attemptsBefore);
+});
+
+test('mail_delete all says nothing changed when every move fails', async () => {
+  const { toolbox } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages') {
+        return jsonResponse({ messages: [{ id: 'f1' }, { id: 'f2' }] });
+      }
+      if (req.parsed.pathname.endsWith('/trash')) {
+        return new Response('server error', { status: 500 });
+      }
+      const meta = req.parsed.pathname.match(/^\/gmail\/v1\/users\/me\/messages\/([^/]+)$/);
+      if (meta) {
+        return jsonResponse({
+          id: meta[1],
+          labelIds: ['INBOX'],
+          payload: { headers: mailHeaders('m2') },
+          snippet: 'Cash App reminder',
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+  const context = {
+    userId: 'U1',
+    conversationKey: 'D3',
+    text: 'delete all emails from cash app',
+  };
+
+  await toolbox.run(
+    'mail_delete',
+    { query: 'from:cash@square.com', all: true },
+    context,
+  );
+  const done = await toolbox.handleConfirmation({
+    conversationKey: 'D3',
+    userId: 'U1',
+    text: 'yes',
+  });
+  assert.deepEqual(done, {
+    handled: true,
+    reply:
+      'I could not move any of the 2 emails to Trash. 2 failed. Nothing changed.',
+  });
 });

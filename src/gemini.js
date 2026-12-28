@@ -5,6 +5,15 @@ const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models
 const MAX_REPLY_CHARS = 3500;
 const MAX_TOOL_ROUNDS = 4;
 const MAX_SEARCH_SOURCES = 3;
+// Thinking tokens count against maxOutputTokens. A low budget of 300 let
+// thinking use the whole reply, so Gemini returned an empty answer. Keep a
+// larger budget and set the thinking level low where the model supports it.
+const MAX_OUTPUT_TOKENS = 1200;
+const SEARCH_MAX_OUTPUT_TOKENS = 1200;
+const THINKING_LEVEL = 'low';
+const EMPTY_REPLY_RETRIES = 1;
+const RETRY_SEARCH_RULE =
+  'When the user says "try harder", "try again", or "search again", run a new search for the earlier question. Do not reuse an earlier empty or failed answer.';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 // Quota is per model. When one model returns HTTP 429, try the next. The
@@ -40,6 +49,7 @@ export const GEMINI_SYSTEM_PROMPT = [
   'Never end with a sign-off such as Let me know if you need anything else, Is there anything else I can help with, or Hope this helps.',
   'Ask at most one question, and only when you truly need it. Never ask a question when the conversation already has the answer. Do not use lists or bullet points unless the user asks for steps.',
   'Never invent a team, a process, or progress that no tool result or project record shows. Never say you cannot reach Freebuff or cannot pass a request along. Project requests are relayed to Freebuff. When a request was sent, say the request was sent.',
+  RETRY_SEARCH_RULE,
 ].join(' ');
 
 const GEMINI_TOOLS_PROMPT = [
@@ -59,6 +69,7 @@ const GEMINI_TOOLS_PROMPT = [
   'When the user asks to delete all emails that match a search, call mail_delete with query and all true. Report the exact match count the tool returns. Never claim emails were deleted until the tool confirms it.',
   'Use a tool only when it helps answer the user.',
   'After a tool result, give a short plain answer.',
+  RETRY_SEARCH_RULE,
   'Never show tokens, secrets, or long IDs in Slack replies. Only include a link when it came from a tool result in this turn.',
   'If a tool fails, say plainly that you could not do that right now.',
 ].join(' ');
@@ -84,6 +95,24 @@ function truncateReply(text) {
   }
 
   return `${text.slice(0, MAX_REPLY_CHARS - 1)}…`;
+}
+
+/**
+ * Build generationConfig for one model. The Gemini 4 family (including
+ * gemini-4-hydrogen) accepts a thinking level; older models get the larger
+ * token budget only.
+ */
+function buildGenerationConfig(
+  modelName,
+  { temperature, maxOutputTokens = MAX_OUTPUT_TOKENS } = {},
+) {
+  return {
+    temperature,
+    maxOutputTokens,
+    ...(String(modelName).startsWith('gemini-4')
+      ? { thinkingConfig: { thinkingLevel: THINKING_LEVEL } }
+      : {}),
+  };
 }
 
 function getReplyText(data) {
@@ -151,43 +180,54 @@ export function createGroundedSearch({
   const { key, modelName } = readKeyAndModel(apiKey, model);
 
   async function groundedLookup(question) {
-    const response = await fetchImpl(modelUrl(modelName), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': key,
-      },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: SEARCH_PROMPT }],
+    const startedAt = Date.now();
+    let lastError = null;
+    for (let attempt = 0; attempt <= EMPTY_REPLY_RETRIES; attempt += 1) {
+      const remainingMs = timeoutMs - (Date.now() - startedAt);
+      if (remainingMs <= 0) {
+        throw lastError ?? new Error('Gemini search timed out.');
+      }
+      const response = await fetchImpl(modelUrl(modelName), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': key,
         },
-        contents: [{ role: 'user', parts: [{ text: question }] }],
-        tools: [{ google_search: {} }],
-        generationConfig: {
-          temperature: 0.2,
-          maxOutputTokens: 300,
-        },
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [{ text: SEARCH_PROMPT }],
+          },
+          contents: [{ role: 'user', parts: [{ text: question }] }],
+          tools: [{ google_search: {} }],
+          generationConfig: buildGenerationConfig(modelName, {
+            temperature: 0.2,
+            maxOutputTokens: SEARCH_MAX_OUTPUT_TOKENS,
+          }),
+        }),
+        signal: AbortSignal.timeout(remainingMs),
+      });
 
-    if (!response.ok) {
-      throw new Error(`Gemini search returned HTTP ${response.status}.`);
+      if (!response.ok) {
+        throw new Error(`Gemini search returned HTTP ${response.status}.`);
+      }
+
+      const data = await response.json().catch(() => null);
+      const reply = cleanSearchText(getReplyText(data));
+      if (!reply) {
+        // Retry once, then throw. Time left is shared by both attempts.
+        lastError = new Error('Gemini search returned no text.');
+        continue;
+      }
+
+      const sources = getSearchSources(data);
+      const withSources =
+        sources.length > 0
+          ? `${reply}\nSources: ${sources.join(', ')}.`
+          : reply;
+
+      return truncateReply(withSources);
     }
-
-    const data = await response.json().catch(() => null);
-    const reply = cleanSearchText(getReplyText(data));
-    if (!reply) {
-      throw new Error('Gemini search returned no text.');
-    }
-
-    const sources = getSearchSources(data);
-    const withSources =
-      sources.length > 0
-        ? `${reply}\nSources: ${sources.join(', ')}.`
-        : reply;
-
-    return truncateReply(withSources);
+    throw lastError ?? new Error('Gemini search returned no text.');
   }
 
   return async function lookup(query) {
@@ -352,12 +392,11 @@ export function createGeminiService({
         ...(toolbox
           ? { tools: [{ functionDeclarations: toolbox.declarations }] }
           : {}),
-        generationConfig: {
-          temperature: 0.4,
-          maxOutputTokens: 300,
-        },
       };
 
+      // One deadline covers every retry, tool round, and model fallback so a
+      // phone reply stays inside its 4.5 second limit.
+      const deadline = Date.now() + requestTimeoutMs;
       const order = modelCandidates.map(
         (_, offset) => (preferredIndex + offset) % modelCandidates.length,
       );
@@ -369,33 +408,64 @@ export function createGeminiService({
         let retryNextModel = false;
 
         for (let round = 0; round <= toolRounds; round += 1) {
-          const response = await fetchImpl(modelUrl(candidateModel), {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-goog-api-key': key,
-            },
-            body: JSON.stringify({ ...baseBody, contents }),
-            signal: AbortSignal.timeout(requestTimeoutMs),
-          });
+          let data = null;
+          let emptyReply = false;
+          for (let attempt = 0; attempt <= EMPTY_REPLY_RETRIES; attempt += 1) {
+            const remainingMs = deadline - Date.now();
+            if (remainingMs <= 0) {
+              throw new Error('Gemini API timed out.');
+            }
+            const response = await fetchImpl(modelUrl(candidateModel), {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-goog-api-key': key,
+              },
+              body: JSON.stringify({
+                ...baseBody,
+                contents,
+                generationConfig: buildGenerationConfig(candidateModel, {
+                  temperature: 0.4,
+                }),
+              }),
+              signal: AbortSignal.timeout(remainingMs),
+            });
 
-          if (!response.ok) {
-            const status = response.status;
-            if (status === 429 || status === 404 || status === 503) {
-              attempts.push(`${candidateModel}: ${status}`);
-              lastStatus = status;
-              retryNextModel = true;
+            if (!response.ok) {
+              const status = response.status;
+              if (status === 429 || status === 404 || status === 503) {
+                attempts.push(`${candidateModel}: ${status}`);
+                lastStatus = status;
+                retryNextModel = true;
+                break;
+              }
+              throw new Error(`Gemini API returned HTTP ${status}.`);
+            }
+
+            data = await response.json().catch(() => null);
+            const parts = data?.candidates?.[0]?.content?.parts ?? [];
+            const calls = parts.filter((part) => part?.functionCall?.name);
+            if ((calls.length > 0 && toolbox) || getReplyText(data)) {
+              emptyReply = false;
               break;
             }
-            throw new Error(`Gemini API returned HTTP ${status}.`);
+            // An empty reply usually means thinking used all the tokens.
+            // Retry once before throwing.
+            emptyReply = attempt === EMPTY_REPLY_RETRIES;
           }
 
-          const data = await response.json().catch(() => null);
-          const parts = data?.candidates?.[0]?.content?.parts ?? [];
-          const calls = parts.filter((part) => part?.functionCall?.name);
+          if (retryNextModel) {
+            break;
+          }
+          if (emptyReply) {
+            throw new Error('Gemini API returned no text.');
+          }
+
+          const newParts = data?.candidates?.[0]?.content?.parts ?? [];
+          const calls = newParts.filter((part) => part?.functionCall?.name);
 
           if (calls.length > 0 && toolbox) {
-            contents.push({ role: 'model', parts });
+            contents.push({ role: 'model', parts: newParts });
 
             const responseParts = [];
             let directReply = null;

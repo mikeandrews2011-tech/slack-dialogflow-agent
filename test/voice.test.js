@@ -393,7 +393,10 @@ test('processSlackEvent uses the Dialogflow agent voice for Slack voice replies'
   await processSlackEvent(dmEvent('say that out loud'), shared);
 
   assert.equal(posted.length, 1);
-  assert.equal(posted[0].text, 'It is 2:05 PM in Minneapolis.');
+  assert.equal(
+    posted[0].text,
+    'It is 2:05 PM in Minneapolis.',
+  );
   assert.deepEqual(synthCalls, ['It is 2:05 PM in Minneapolis.']);
   assert.equal(spoken.length, 0);
   assert.equal(uploads.length, 1);
@@ -442,7 +445,10 @@ test('processSlackEvent reads the last reply out loud as an audio file in the sa
 
   await processSlackEvent(dmEvent('what time is it?'), shared);
   assert.equal(posted.length, 1);
-  assert.equal(posted[0].text, 'It is 2:05 PM in Chicago.');
+  assert.equal(
+    posted[0].text,
+    'It is 2:05 PM in Chicago.',
+  );
 
   await processSlackEvent(dmEvent('say that out loud'), shared);
   assert.equal(posted.length, 1);
@@ -474,7 +480,10 @@ test('processSlackEvent reads the last reply out loud as an audio file in the sa
   assert.equal(uploads.length, 2);
   assert.equal(uploads[1].channel, 'C1');
   assert.equal(uploads[1].threadTs, '1700000001.000100');
-  assert.equal(uploads[1].initialComment, 'It is 2:05 PM in Chicago.');
+  assert.equal(
+    uploads[1].initialComment,
+    'It is 2:05 PM in Chicago.',
+  );
 });
 
 test('voice commands ask for a reply first and fall back to text when speech is off', async () => {

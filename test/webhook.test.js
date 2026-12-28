@@ -34,11 +34,12 @@ async function startTestServer({
   webhookToken = TOKEN,
   detectIntentDetailed,
   ai,
+  handleConfirmation,
   backupAi,
   logger,
   webhookOptions,
 } = {}) {
-  const calls = { detectIntentDetailed: [], ai: [], backupAi: [], postMessage: [] };
+  const calls = { detectIntentDetailed: [], ai: [], handleConfirmation: [], backupAi: [], postMessage: [] };
   const events = [];
   const dialogflow = {
     async detectIntent() {
@@ -60,6 +61,12 @@ async function startTestServer({
         return ai(input, calls.ai.length);
       },
     };
+    if (handleConfirmation) {
+      aiService.handleConfirmation = async (input) => {
+        calls.handleConfirmation.push(input);
+        return handleConfirmation(input);
+      };
+    }
   }
 
   let backupAiService;
@@ -367,6 +374,71 @@ test('empty queryText returns 200 instead of 400', async (t) => {
   assert.equal(ctx.calls.ai.length, 0);
 });
 
+test('phone webhook logs the heard words as text but speaks only the answer', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: 'Fallback.', isFallback: true }),
+    backupAi: async () => 'Groq phone answer.',
+  });
+  t.after(ctx.close);
+
+  const spoken = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      session: 'call-echo-1',
+      text: 'what is the capital of France?',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+  assert.equal(spoken.status, 200);
+  const data = await spoken.json();
+  assert.deepEqual(data, telephonyReply('Groq phone answer.'));
+  assert.doesNotMatch(data.fulfillmentText, /You said:/);
+  assert.doesNotMatch(
+    data.fulfillmentMessages[0].telephonySynthesizeSpeech.text,
+    /You said:/,
+  );
+  assert.equal(ctx.events.length, 1);
+  assert.equal(ctx.events[0].question, 'what is the capital of France?');
+  assert.equal(
+    ctx.events[0].answer,
+    'You said: what is the capital of France?\nGroq phone answer.',
+  );
+
+  // Fast path: the phone speaks only the answer and the log has the echo.
+  const fast = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      session: 'call-echo-2',
+      text: 'time check',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+  assert.equal(fast.status, 200);
+  const fastData = await fast.json();
+  assert.doesNotMatch(fastData.fulfillmentText, /You said:/);
+  assert.match(fastData.fulfillmentText, /^It is .+ in Minneapolis\.$/);
+  assert.equal(
+    fastData.fulfillmentMessages[0].telephonySynthesizeSpeech.text,
+    fastData.fulfillmentText,
+  );
+  assert.match(ctx.events[1].answer, /^You said: time check\nIt is /);
+
+  // Empty speech (no input turn) has no echo and writes no log row.
+  const empty = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      session: 'call-echo-3',
+      text: '',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+  assert.equal(empty.status, 200);
+  const emptyData = await empty.json();
+  assert.deepEqual(emptyData, telephonyReply(WEBHOOK_EMPTY_INPUT_REPLY));
+  assert.doesNotMatch(emptyData.fulfillmentText, /You said:/);
+  assert.equal(ctx.events.length, 2);
+});
+
 test('conversation memory drops sessions that go quiet', () => {
   let now = 1000;
   const memory = createConversationMemory({
@@ -393,12 +465,13 @@ test('conversation memory drops sessions that go quiet', () => {
   assert.deepEqual(memory.get('c'), []);
 });
 
-test('phone music requests use the radio fast path and speak up to 3 stations', async (t) => {
+test('phone music requests use the radio fast path and speak up to 3 Minneapolis stations', async (t) => {
   const radioCalls = [];
   const stations = [
-    { name: 'Z100', url: 'https://www.iheart.com/live/z100-1469/', detail: 'New York, NY · 100.3 FM' },
-    { name: '103.5 Kiss FM', url: 'https://www.iheart.com/live/kiss-849/', detail: 'Chicago, IL · 103.5 FM' },
-    { name: 'KIIS FM', url: 'https://www.iheart.com/live/kiis-123/', detail: 'Los Angeles, CA · 102.7 FM' },
+    { name: '106.7 Lite FM', url: 'https://www.iheart.com/live/lite-1/', detail: 'New York, NY · 106.7 FM' },
+    { name: 'KCMP 89.3 The Current', url: 'https://www.iheart.com/live/kcmp-1/', detail: 'Minneapolis, MN · 89.3 FM' },
+    { name: 'KQQL Kool 108', url: 'https://www.iheart.com/live/kool-1/', detail: 'Minneapolis, MN · 107.9 FM' },
+    { name: 'KDWB 101.3', url: 'https://www.iheart.com/live/kdwb-1/', detail: 'St. Paul, MN · 101.3 FM' },
     { name: 'Fourth Station', url: 'https://www.iheart.com/live/fourth-456/', detail: 'Miami, FL · 99.9 FM' },
   ];
   const ctx = await startTestServer({
@@ -422,22 +495,101 @@ test('phone music requests use the radio fast path and speak up to 3 stations', 
   assert.deepEqual(musicData.fulfillmentMessages, [
     { platform: 'TELEPHONY', telephonySynthesizeSpeech: { text: musicSpoken } },
   ]);
-  assert.match(musicSpoken, /Z100/);
-  assert.match(musicSpoken, /103\.5 Kiss FM/);
-  assert.match(musicSpoken, /KIIS FM/);
+  assert.match(musicSpoken, /KCMP 89\.3 The Current/);
+  assert.match(musicSpoken, /KQQL Kool 108/);
+  assert.match(musicSpoken, /KDWB 101\.3/);
+  assert.doesNotMatch(musicSpoken, /106\.7 Lite FM/);
   assert.doesNotMatch(musicSpoken, /Fourth Station/);
   assert.doesNotMatch(musicSpoken, /https?:\/\//);
   assert.doesNotMatch(musicSpoken, /iheart\.com/);
-  assert.equal(radioCalls[0].query, 'top hits');
+  assert.equal(radioCalls[0].query, 'minneapolis');
+
+  // "Play" with no station name also uses Minneapolis stations.
+  const bare = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'Play', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(bare.status, 200);
+  assert.match((await bare.json()).fulfillmentText, /KCMP 89\.3 The Current/);
+  assert.equal(radioCalls[1].query, 'minneapolis');
 
   const station = await postWebhook(
     ctx.baseUrl,
     webhookBody({ text: 'iheart z100', source: TELEPHONY_SOURCE }),
   );
   assert.equal(station.status, 200);
-  assert.equal(radioCalls[1].query, 'z100');
+  assert.equal(radioCalls[2].query, 'z100');
   assert.equal(ctx.calls.ai.length, 0);
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+});
+
+test('phone play one picks from the last station list in the same call', async (t) => {
+  const radioCalls = [];
+  const stations = [
+    { name: '106.7 Lite FM', url: 'https://www.iheart.com/live/lite-1/', detail: 'New York, NY · 106.7 FM' },
+    { name: 'Magic 106.7', url: 'https://www.iheart.com/live/magic-1/', detail: 'Boston, MA · 106.7 FM' },
+    { name: 'XL106.7', url: 'https://www.iheart.com/live/xl-1/', detail: 'Orlando, FL · 106.7 FM' },
+  ];
+  const ctx = await startTestServer({
+    webhookOptions: {
+      radioLookup: async (query) => {
+        radioCalls.push(query);
+        return stations;
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  const list = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'Play 106.7', source: TELEPHONY_SOURCE }),
+  );
+  const listSpoken = (await list.json()).fulfillmentText;
+  assert.match(listSpoken, /106\.7 Lite FM/);
+  assert.match(listSpoken, /Magic 106\.7/);
+  assert.match(listSpoken, /XL106\.7/);
+  assert.equal(radioCalls.length, 1);
+  assert.equal(radioCalls[0], '106.7');
+
+  const cases = [
+    ['Play one', /^Playing 106\.7 Lite FM,/],
+    ['Play 2', /^Playing Magic 106\.7,/],
+    ['play number 2', /^Playing Magic 106\.7,/],
+    ['the first one', /^Playing 106\.7 Lite FM,/],
+    ['play that one', /^Playing 106\.7 Lite FM,/],
+    ['open link 3', /^Playing XL106\.7,/],
+    ['play three', /^Playing XL106\.7,/],
+  ];
+  for (const [text, expected] of cases) {
+    const response = await postWebhook(
+      ctx.baseUrl,
+      webhookBody({ text, source: TELEPHONY_SOURCE }),
+    );
+    assert.equal(response.status, 200, text);
+    const spoken = (await response.json()).fulfillmentText;
+    assert.match(spoken, expected, text);
+    assert.doesNotMatch(spoken, /https?:\/\//, text);
+  }
+  // The pick never searched again.
+  assert.equal(radioCalls.length, 1);
+
+  // "play one" with no list does not search for random stations.
+  const noList = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'play one', session: 'other-call', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(noList.status, 200);
+  assert.match((await noList.json()).fulfillmentText, /do not have a station list/i);
+  assert.equal(radioCalls.length, 1);
+
+  // A new station name searches again and replaces the list.
+  const fresh = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'play z100', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(fresh.status, 200);
+  assert.equal(radioCalls.length, 2);
+  assert.equal(radioCalls[1], 'z100');
 });
 
 test('phone song requests speak songs first and keep station requests unchanged', async (t) => {
@@ -553,7 +705,7 @@ test('phone news requests use keyless Google News RSS and speak 2 to 3 headlines
   assert.equal(newsCalls.length, 1);
 });
 
-test('phone plain questions use Groq with the phone timeout, and fast paths skip it', async (t) => {
+test('phone plain questions use Gemini first with the phone timeout, and fast paths skip it', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({ reply: 'Fallback.', isFallback: true }),
     ai: async () => 'Gemini answer.',
@@ -580,10 +732,39 @@ test('phone plain questions use Groq with the phone timeout, and fast paths skip
   );
   assert.equal(plain.status, 200);
   const data = await plain.json();
-  assert.deepEqual(data, telephonyReply('Groq phone answer.'));
+  assert.deepEqual(data, telephonyReply('Gemini answer.'));
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai[0].timeoutMs, PHONE_GEMINI_TIMEOUT_MS);
+  assert.equal(ctx.calls.ai[0].maxToolRounds, PHONE_GEMINI_TOOL_ROUNDS);
+  assert.equal(ctx.calls.backupAi.length, 0);
+});
+
+test('phone uses Groq as the backup when Gemini fails on a fallback intent', async (t) => {
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: 'Fallback.', isFallback: true }),
+    ai: async () => {
+      throw new Error('mock Gemini outage');
+    },
+    backupAi: async ({ text }) => `Groq backup to: ${text}`,
+  });
+  t.after(ctx.close);
+
+  const startedAt = Date.now();
+  const plain = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'what is the capital of France?', source: TELEPHONY_SOURCE }),
+  );
+  const elapsed = Date.now() - startedAt;
+  assert.equal(plain.status, 200);
+  assert.deepEqual(
+    await plain.json(),
+    telephonyReply('Groq backup to: what is the capital of France?'),
+  );
+  assert.ok(elapsed < WEBHOOK_DEADLINE_MS + 1000, `phone reply took ${elapsed}ms`);
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai[0].timeoutMs, PHONE_GEMINI_TIMEOUT_MS);
   assert.equal(ctx.calls.backupAi.length, 1);
   assert.equal(ctx.calls.backupAi[0].timeoutMs, PHONE_GEMINI_TIMEOUT_MS);
-  assert.equal(ctx.calls.ai.length, 0);
 });
 
 test('phone weather questions use Open-Meteo with a city or default to Minneapolis', async (t) => {
@@ -636,6 +817,30 @@ test('phone weather questions use Open-Meteo with a city or default to Minneapol
     }),
   );
   assert.equal(snowing.status, 200);
+  assert.equal(weatherCalls.length, 3);
+
+  // A temperature ask with no city answers for Minneapolis right away.
+  const temp = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'yes i need to know the curretn temp',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+  assert.equal(temp.status, 200);
+  assert.deepEqual(
+    await temp.json(),
+    telephonyReply('It is 34 degrees and cloudy in Minneapolis right now.'),
+  );
+  // Both cities were warmed above, so the cache answers with no new fetch.
+  assert.equal(weatherCalls.length, 3);
+
+  const hot = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'how hot is it in Austin', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(hot.status, 200);
+  assert.match((await hot.json()).fulfillmentText, /in Austin right now/);
   assert.equal(weatherCalls.length, 3);
   assert.equal(ctx.calls.ai.length, 0);
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
@@ -867,6 +1072,67 @@ test('phone order is unchanged: Dialogflow first, then the AI on a fallback inte
   assert.deepEqual(await second.json(), telephonyReply('Set answer.'));
   assert.equal(setAnswer.calls.ai.length, 0);
   assert.equal(setAnswer.events.at(-1).meta.path, 'dialogflow');
+});
+
+test('phone webhook sends yes to the pending draft for the same call', async (t) => {
+  const pending = [];
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: 'Fallback.',
+      isFallback: true,
+      intentName: 'Default Fallback Intent',
+    }),
+    ai: async (input) => {
+      pending.push(input.conversationKey);
+      return 'I found 3 emails from Cash App. Say yes to move all 3 to Trash.';
+    },
+    handleConfirmation: async ({ conversationKey, text }) => {
+      const index = pending.indexOf(conversationKey);
+      if (index === -1 || !/^yes$/i.test(text)) {
+        return null;
+      }
+      pending.splice(index, 1);
+      return {
+        handled: true,
+        reply: 'Moved 3 of 3 emails to Trash. You can restore them from Trash.',
+      };
+    },
+  });
+  t.after(ctx.close);
+
+  const draft = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'phone: delete all emails from cash app',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+  assert.equal(draft.status, 200);
+  assert.deepEqual(
+    await draft.json(),
+    telephonyReply('I found 3 emails from Cash App. Say yes to move all 3 to Trash.'),
+  );
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.handleConfirmation.length, 1);
+  assert.equal(pending.length, 1);
+
+  // The same call says yes: the pending delete runs and the AI is not called.
+  const confirmed = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({ text: 'yes', source: TELEPHONY_SOURCE }),
+  );
+  assert.equal(confirmed.status, 200);
+  assert.deepEqual(
+    await confirmed.json(),
+    telephonyReply('Moved 3 of 3 emails to Trash. You can restore them from Trash.'),
+  );
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.handleConfirmation.length, 2);
+  assert.equal(
+    ctx.calls.handleConfirmation[1].conversationKey,
+    ctx.calls.handleConfirmation[0].conversationKey,
+  );
+  assert.equal(ctx.events.at(-1).meta.path, 'confirmation');
 });
 
 test('cleanSpokenText removes links and keeps short sentences', () => {

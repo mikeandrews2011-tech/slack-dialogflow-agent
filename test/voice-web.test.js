@@ -29,6 +29,7 @@ async function startTestServer({
   webhookOptions,
   postMessage,
   talkLive,
+  projectClassifier,
 } = {}) {
   const calls = { detectIntent: [], detectIntentDetailed: [], ai: [], backupAi: [], synthesizeVoice: [], transcribe: [], postMessage: [] };
 
@@ -96,6 +97,7 @@ async function startTestServer({
     voiceToken,
     webhookOptions,
     talkLive: talkLive ?? null,
+    ...(projectClassifier ? { projectClassifier } : {}),
     logger: silentLogger,
   });
 
@@ -189,7 +191,7 @@ test('/voice/answer needs the token and returns a short clean reply', async (t) 
 test('/voice/answer sends project requests through the Slack DM relay', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
-    ai: async () => 'AI answer should not be used.',
+    ai: async () => 'AI answer.',
     backupAi: async () => 'Groq answer should not be used.',
     talkLive: { baseUrl: 'https://example.com', ownerSlackUserId: 'UCPJ17CKW' },
   });
@@ -206,7 +208,7 @@ test('/voice/answer sends project requests through the Slack DM relay', async (t
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'UCPJ17CKW',
-      text: "I'll get that started",
+      text: "PROJECT REQUEST: build a weather page\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
       threadTs: undefined,
     },
   ]);
@@ -217,14 +219,15 @@ test('/voice/answer sends project requests through the Slack DM relay', async (t
   // A plain question still takes the normal voice answer path.
   const plain = await postAnswer(ctx.baseUrl, { sessionId: 'proj-1', text: 'what is Docker?' });
   assert.equal(plain.status, 200);
-  assert.equal((await plain.json()).reply, 'Groq answer should not be used.');
+  assert.equal((await plain.json()).reply, 'AI answer.');
   assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.equal(ctx.calls.detectIntentDetailed[0].text, 'what is Docker?');
-  assert.equal(ctx.calls.backupAi.length, 1);
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.backupAi.length, 0);
   assert.equal(ctx.calls.postMessage.length, 2);
   assert.deepEqual(ctx.calls.postMessage[1], {
     channel: 'UCPJ17CKW',
-    text: 'Voice: what is Docker?\nBot: Groq answer should not be used.',
+    text: 'Voice: what is Docker?\nBot: AI answer.',
   });
 });
 
@@ -248,8 +251,10 @@ test('/voice/answer accepts project request openers like "starting a project"', 
     text: 'starting a project with free balls.',
   });
   assert.equal(first.status, 200);
+  const relay = (details) =>
+    `PROJECT REQUEST: ${details || '(no details yet)'}\nGot it. I sent this to Freebuff. I'll tell you when it is under way.`;
   assert.deepEqual(await first.json(), sent);
-  assert.equal(ctx.calls.postMessage[0].text, "I'll get that started");
+  assert.equal(ctx.calls.postMessage[0].text, relay('with free balls.'));
 
   const second = await postAnswer(ctx.baseUrl, {
     sessionId: 'proj-open-1',
@@ -257,7 +262,7 @@ test('/voice/answer accepts project request openers like "starting a project"', 
   });
   assert.equal(second.status, 200);
   assert.deepEqual(await second.json(), sent);
-  assert.equal(ctx.calls.postMessage[1].text, "I'll get that started");
+  assert.equal(ctx.calls.postMessage[1].text, relay(''));
 
   const third = await postAnswer(ctx.baseUrl, {
     sessionId: 'proj-open-1',
@@ -265,7 +270,10 @@ test('/voice/answer accepts project request openers like "starting a project"', 
   });
   assert.equal(third.status, 200);
   assert.deepEqual(await third.json(), sent);
-  assert.equal(ctx.calls.postMessage[2].text, "I'll get that started");
+  assert.equal(
+    ctx.calls.postMessage[2].text,
+    relay('i need you to make me a picture of a squeeze toy but interactable'),
+  );
 
   const fourth = await postAnswer(ctx.baseUrl, {
     sessionId: 'proj-open-1',
@@ -273,17 +281,59 @@ test('/voice/answer accepts project request openers like "starting a project"', 
   });
   assert.equal(fourth.status, 200);
   assert.deepEqual(await fourth.json(), sent);
-  assert.equal(ctx.calls.postMessage[3].text, "I'll get that started");
+  assert.equal(
+    ctx.calls.postMessage[3].text,
+    relay('i want you to make me a picture of a cat'),
+  );
   assert.equal(ctx.calls.ai.length, 0);
   assert.equal(ctx.calls.backupAi.length, 0);
+});
+
+test('/voice/answer uses the short project classifier for unclear wording', async (t) => {
+  const classified = [];
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
+    backupAi: async () => 'AI answer should not be used for the relay.',
+    talkLive: { baseUrl: 'https://example.com', ownerSlackUserId: 'UCPJ17CKW' },
+    projectClassifier: async (text) => {
+      classified.push(text);
+      return text.includes('wall');
+    },
+  });
+  t.after(ctx.close);
+
+  const yes = await postAnswer(ctx.baseUrl, {
+    sessionId: 'proj-cls-1',
+    text: 'i need something for my wall',
+  });
+  assert.equal(yes.status, 200);
+  assert.deepEqual(await yes.json(), { reply: "I'll get that started" });
+  assert.match(
+    ctx.calls.postMessage[0].text,
+    /^PROJECT REQUEST: i need something for my wall\n/,
+  );
+  assert.deepEqual(classified, ['i need something for my wall']);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.backupAi.length, 0);
+
+  const no = await postAnswer(ctx.baseUrl, {
+    sessionId: 'proj-cls-1',
+    text: 'i need something for my desk',
+  });
+  assert.equal(no.status, 200);
+  assert.deepEqual(await no.json(), { reply: 'AI answer should not be used for the relay.' });
+  assert.deepEqual(classified, [
+    'i need something for my wall',
+    'i need something for my desk',
+  ]);
 });
 
 test('/voice/answer mirrors each voice turn to the DM and guards rapid repeats', async (t) => {
   let now = 1000;
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
-    ai: async () => 'AI answer should not be used.',
-    backupAi: async ({ text }) => `Answer to ${text}`,
+    ai: async ({ text }) => `Answer to ${text}`,
+    backupAi: async () => 'Groq answer should not be used.',
     talkLive: { baseUrl: 'https://example.com', ownerSlackUserId: 'UCPJ17CKW' },
     webhookOptions: { logNow: () => now },
   });
@@ -321,7 +371,9 @@ test('/voice/answer mirrors each voice turn to the DM and guards rapid repeats',
 test('/voice/answer keeps the spoken reply when the Slack DM log fails', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
-    ai: async () => 'AI answer should not be used.',
+    ai: async () => {
+      throw new Error('mock Gemini outage');
+    },
     backupAi: async () => 'Still spoken.',
     postMessage: async () => { throw new Error('Slack down'); },
   });
@@ -331,6 +383,8 @@ test('/voice/answer keeps the spoken reply when the Slack DM log fails', async (
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { reply: 'Still spoken.' });
   assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.backupAi.length, 1);
   assert.equal(ctx.calls.postMessage.length, 1);
 });
 
@@ -347,7 +401,10 @@ test('/voice/answer says plainly when the Slack project relay fails', async (t) 
     reply: 'Sorry, I could not start that right now. Please try again.',
   });
   assert.equal(ctx.calls.postMessage.length, 1);
-  assert.equal(ctx.calls.postMessage[0].text, "I'll get that started");
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    "PROJECT REQUEST: (no details yet)\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
+  );
   assert.equal(ctx.calls.ai.length, 0);
 });
 
@@ -375,34 +432,35 @@ test('/voice/answer never returns a weak Dialogflow set answer when the AI fails
   assert.notEqual(data.reply, 'Okay, I will use yesterday for the plan.');
 });
 
-test('/voice/answer uses Groq first like Slack plain messages and keeps memory', async (t) => {
+test('/voice/answer uses Gemini first like Slack plain messages and keeps memory', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({ reply: FALLBACK_REPLY, isFallback: true }),
-    ai: async () => 'Gemini answer.',
+    ai: async ({ text }) => `Gemini answer to: ${text}`,
     backupAi: async ({ text }) => `Groq answer to: ${text}`,
   });
   t.after(ctx.close);
 
   const first = await postAnswer(ctx.baseUrl, { sessionId: 'mem-1', text: 'what is Docker?' });
-  assert.deepEqual(await first.json(), { reply: 'Groq answer to: what is Docker?' });
+  assert.deepEqual(await first.json(), { reply: 'Gemini answer to: what is Docker?' });
   assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.equal(ctx.calls.detectIntentDetailed[0].text, 'what is Docker?');
-  assert.equal(ctx.calls.backupAi.length, 1);
-  assert.equal(ctx.calls.backupAi[0].conversationKey, 'voice-web:mem-1');
-  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai[0].conversationKey, 'voice-web:mem-1');
+  assert.equal(ctx.calls.backupAi.length, 0);
 
   const second = await postAnswer(ctx.baseUrl, { sessionId: 'mem-1', text: 'give an example' });
   assert.equal(second.status, 200);
-  assert.equal(ctx.calls.backupAi.length, 2);
-  assert.deepEqual(ctx.calls.backupAi[1].history, [
+  assert.equal(ctx.calls.ai.length, 2);
+  assert.deepEqual(ctx.calls.ai[1].history, [
     { role: 'user', text: 'what is Docker?' },
-    { role: 'model', text: 'Groq answer to: what is Docker?' },
+    { role: 'model', text: 'Gemini answer to: what is Docker?' },
   ]);
+  assert.equal(ctx.calls.backupAi.length, 0);
 
   // Another session starts with empty history.
   const other = await postAnswer(ctx.baseUrl, { sessionId: 'mem-2', text: 'hello' });
   assert.equal(other.status, 200);
-  assert.deepEqual(ctx.calls.backupAi[2].history, []);
+  assert.deepEqual(ctx.calls.ai[2].history, []);
   assert.equal(ctx.calls.detectIntentDetailed.length, 3);
 });
 
@@ -480,7 +538,7 @@ test('/voice/answer uses the phone fast paths for weather, time, news, music, an
   assert.deepEqual(await music.json(), {
     reply: 'I found this station: KCMP, Minneapolis, MN, 89.3 FM.',
   });
-  assert.equal(radioCalls[0], 'top hits');
+  assert.equal(radioCalls[0], 'minneapolis');
 
   // Dialogflow was asked first for each turn, but none returned its canned line.
   assert.equal(ctx.calls.detectIntentDetailed.length, 6);
@@ -598,7 +656,7 @@ test('/voice/answer ignores a weak Dialogflow match and lets the AI answer', asy
       intentName: 'Chat Goodnight',
       confidence: 0.79,
     }),
-    backupAi: async () => 'I can answer that.',
+    backupAi: async () => 'Groq answer.',
     ai: async () => 'Gemini answer.',
   });
   t.after(ctx.close);
@@ -609,10 +667,10 @@ test('/voice/answer ignores a weak Dialogflow match and lets the AI answer', asy
   });
   assert.equal(response.status, 200);
   const data = await response.json();
-  assert.equal(data.reply, 'I can answer that.');
+  assert.equal(data.reply, 'Gemini answer.');
   assert.equal(ctx.calls.detectIntentDetailed.length, 1);
-  assert.equal(ctx.calls.backupAi.length, 1);
-  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.backupAi.length, 0);
 });
 
 test('/voice/answer uses Dialogflow set answers at 0.9 confidence or higher', async (t) => {

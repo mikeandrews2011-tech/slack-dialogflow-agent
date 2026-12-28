@@ -347,7 +347,10 @@ test('Slack DM loads history, gives it to the AI, and logs memoryUsed with the r
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].context, context);
   assert.equal(ctx.calls.ai[0].text, 'what is my favorite color?');
-  assert.equal(ctx.calls.postMessage[0].text, 'Your favorite color is blue.');
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    'Your favorite color is blue.',
+  );
   const row = ctx.events[0];
   assert.equal(row.kind, 'chat');
   assert.equal(row.meta.path, 'ai');
@@ -355,7 +358,10 @@ test('Slack DM loads history, gives it to the AI, and logs memoryUsed with the r
   assert.equal(row.meta.memoryRows, 1);
   // The history text is not logged again; the row holds only this message.
   assert.equal(row.question, 'what is my favorite color?');
-  assert.equal(row.answer, 'Your favorite color is blue.');
+  assert.equal(
+    row.answer,
+    'Your favorite color is blue.',
+  );
   assert.equal(JSON.stringify(row).includes('User: my favorite color is blue'), false);
   assert.equal(JSON.stringify(row).includes('Noted.'), false);
 });
@@ -376,7 +382,10 @@ test('Slack recall question with no saved history gets an honest reply without t
 
   assert.equal(ctx.calls.history.length, 1);
   assert.equal(ctx.calls.ai.length, 0);
-  assert.equal(ctx.calls.postMessage[0].text, NO_HISTORY_REPLY);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    `${NO_HISTORY_REPLY}`,
+  );
   assert.equal(ctx.events[0].meta.path, 'memory');
   assert.equal(ctx.events[0].meta.memoryUsed, false);
   assert.equal(ctx.events[0].meta.memoryRows, 0);
@@ -394,7 +403,10 @@ test('Slack history failure still answers through the AI without memory', async 
 
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].context, undefined);
-  assert.equal(ctx.calls.postMessage[0].text, 'Plain answer.');
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    'Plain answer.',
+  );
   assert.equal(ctx.events[0].meta.path, 'ai');
   assert.equal(ctx.events[0].meta.memoryUsed, false);
   assert.equal(ctx.events[0].meta.memoryRows, 0);

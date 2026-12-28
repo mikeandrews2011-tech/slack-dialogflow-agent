@@ -84,6 +84,13 @@ test('parseWeatherQuestion matches phone phrases and extracts the city', () => {
     ['Can you tell me the weather?', DEFAULT_WEATHER_CITY],
     ['is it snowing', DEFAULT_WEATHER_CITY],
     ['weather in Chicago right now', 'chicago'],
+    ['yes i need to know the curretn temp', DEFAULT_WEATHER_CITY],
+    ['what is the temperature?', DEFAULT_WEATHER_CITY],
+    ['how hot is it', DEFAULT_WEATHER_CITY],
+    ['how cold is it right now', DEFAULT_WEATHER_CITY],
+    ['how hot is it in Austin', 'austin'],
+    ['what is the temperature in New York?', 'new york'],
+    ['how cold is it in Denver right now', 'denver'],
   ];
   for (const [text, city] of cases) {
     assert.deepEqual(parseWeatherQuestion(text), { matched: true, city }, text);

@@ -238,6 +238,7 @@ test('createGroundedSearch uses google_search and names sources without URLs', a
   assert.equal(requests[0].init.headers['x-goog-api-key'], 'test-gemini-key');
   assert.deepEqual(requests[0].body.tools, [{ google_search: {} }]);
   assert.equal(requests[0].body.tools[0].functionDeclarations, undefined);
+  assert.equal(requests[0].body.generationConfig.maxOutputTokens, 1200);
   assert.deepEqual(requests[0].body.contents, [
     { role: 'user', parts: [{ text: 'Will it rain in Chicago today?' }] },
   ]);
@@ -255,12 +256,35 @@ test('createGroundedSearch rejects HTTP errors and empty results', async () => {
   });
   await assert.rejects(lookup('news'), /Gemini search returned HTTP 429/);
 
+  let emptyCalls = 0;
   const empty = createGroundedSearch({
     apiKey: 'test-gemini-key',
-    fetchImpl: async () => jsonResponse({ candidates: [] }),
+    fetchImpl: async () => {
+      emptyCalls += 1;
+      return jsonResponse({ candidates: [] });
+    },
     fallback: null,
   });
   await assert.rejects(empty('news'), /Gemini search returned no text/);
+  assert.equal(emptyCalls, 2);
+
+  // A default model search sets the low thinking level and the larger budget.
+  const bodies = [];
+  const hydrogen = createGroundedSearch({
+    apiKey: 'test-gemini-key',
+    fetchImpl: async (url, init) => {
+      bodies.push(JSON.parse(init.body));
+      return jsonResponse({
+        candidates: [{ content: { parts: [{ text: 'Search answer.' }] } }],
+      });
+    },
+    fallback: null,
+  });
+  assert.equal(await hydrogen('news'), 'Search answer.');
+  assert.equal(bodies[0].generationConfig.maxOutputTokens, 1200);
+  assert.deepEqual(bodies[0].generationConfig.thinkingConfig, {
+    thinkingLevel: 'low',
+  });
 
   assert.throws(
     () => createGroundedSearch({ apiKey: '  ' }),

@@ -4,9 +4,11 @@ A small Node.js bot that listens for Slack messages and answers with a Google Di
 
 - Direct messages (`message.im`) get a reply in the DM.
 - Channel mentions (`app_mention`) get a reply in the same thread.
+- Slack replies are only the answer, with no `You said:` echo line. After the first turn they do not repeat a greeting or add a sign-off. Phone speech also holds only the answer.
+- Before a Slack AI reply is posted, every http(s) URL in it, including Markdown image links, must fetch OK or come from a real tool result in that turn. If any link fails, the reply is replaced by one short honest line with no link. Real links from news feeds, radio, and song tools pass through.
 - `POST /slack/events` checks the Slack signature and timestamp, returns the `challenge` for `url_verification`, and acknowledges other events before slow work starts.
 - The message text goes to Dialogflow ES `detectIntent` first. The fulfillment text goes back to Slack through `chat.postMessage`.
-- When Dialogflow returns the `Default Fallback Intent` or a low-confidence match, the bot asks Gemini when `GEMINI_API_KEY` is set. If the key is missing or the Gemini call fails, the Dialogflow fallback reply is posted as before.
+- On Slack, project requests, system checks, and fast lanes run first. Then Gemini answers with `GEMINI_API_KEY` for plain chat and tool jobs. If Gemini fails or returns nothing, Groq `openai/gpt-oss-120b` answers plain chat as the backup. If both AI steps fail, strong Dialogflow set answers are the fallback. Phone calls keep Dialogflow intent first, then fast lanes, then the AI on a fallback intent inside the 4.5 second deadline.
 - Gemini can call a small set of free built-in tools with function calling: web lookup with Google Search grounding, a web page reader (title, short summary, up to 10 numbered links, "open link N", "back", and iHeartRadio as the default page), iHeartRadio station links, a per-user to-do list in memory, and the current date and time in Chicago (America/Chicago). No new keys or paid APIs are needed.
 - Voice clips: say `say that out loud` (or add `out loud` to a question) and the bot posts the reply as a playable audio file in the same Slack conversation. Speech tries Gemini TTS on the free tier first, then falls back to Google Translate's free spoken audio endpoint. No paid service is needed.
 - Optional Google account tools for the owner: unread mail, mail search, mail read, a confirmed mail send, a confirmed mail move to Trash, today and upcoming calendar events, a confirmed calendar add, Drive file search, and Google Sheets read and append. These use an OAuth refresh token in `GOOGLE_REFRESH_TOKEN` and need no extra paid API.
@@ -37,6 +39,7 @@ You need:
 | `src/google.js` | Google OAuth URL and token exchange helpers, plus the Google REST client for Gmail, Calendar, Drive, and Sheets. |
 | `src/tools.js` | Tool declarations and runners: web lookup, web pages, iHeartRadio links, to-do list, Chicago time, and the Google account tools with the yes-before-action draft flow. |
 | `src/bot.js` | Slack event filtering, session IDs, Dialogflow call, Gemini fallback, short thread memory, and Slack reply. |
+| `src/reply-links.js` | Hard check for http(s) URLs in Slack AI replies: tool links pass; other links must fetch OK, or the reply becomes one honest line. |
 | `dialogflow-agent/` | Editable Dialogflow ES agent files. |
 | `dialogflow-agent.zip` | Import package made from `dialogflow-agent/`. |
 | `test/` | Tests with a mocked Dialogflow reply and mocked Slack post. |
@@ -172,8 +175,8 @@ Edit `.env` and set these values:
 | `DIALOGFLOW_LANGUAGE_CODE` | No | Agent language. Default is `en`. It must match the agent language. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Yes for local use | Path to the JSON key, normally `./secrets/dialogflow-service-account.json`. |
 | `GOOGLE_SERVICE_ACCOUNT_JSON` | Alternative to the line above | The whole JSON key as one line in an environment variable. It takes precedence when set. Use this on hosts that do not accept secret files. |
-| `GEMINI_API_KEY` | No | Free Google AI Studio API key for Gemini fallback answers. Leave empty to use Dialogflow only. |
-| `GEMINI_MODEL` | No | Gemini model name. Default is `gemini-3.8-flash`. |
+| `GEMINI_API_KEY` | No | Free Google AI Studio API key for Gemini answers. Leave empty to use Dialogflow only. |
+| `GEMINI_MODEL` | No | Gemini model name. Default is `gemini-4-hydrogen`. |
 | `GEMINI_TTS_MODEL` | No | Gemini text-to-speech model for voice clips. Default is `gemini-3.8-flash-lite-tts`. If it is not available to the key, the bot uses Google Translate's free spoken audio endpoint. |
 | `GOOGLE_CLIENT_ID` | No | OAuth client ID for the optional Google account tools. Leave empty to keep those tools off. |
 | `GOOGLE_CLIENT_SECRET` | No | OAuth client secret for the optional Google account tools. |
@@ -188,10 +191,12 @@ Dialogflow still answers first. Gemini is used only when Dialogflow returns the 
 
 1. Open [Google AI Studio API keys](https://aistudio.google.com/apikey) and create a free API key. Do not link a billing account if you want to stay on the free tier.
 2. Add the key to `.env` as `GEMINI_API_KEY`. Do not commit `.env`.
-3. Optionally set `GEMINI_MODEL` to another model your key can use. The default is `gemini-3.8-flash`.
+3. Optionally set `GEMINI_MODEL` to another model your key can use. The default is `gemini-4-hydrogen`.
 4. Restart the server.
 
 If `GEMINI_API_KEY` is empty, the bot starts normally and uses the Dialogflow fallback reply, exactly as before. If the Gemini call fails, the bot also posts the Dialogflow fallback reply. The free tier has rate limits, and Google may use free-tier prompts to improve its products. Do not send sensitive data on the free tier.
+
+Gemini replies use an output budget of 1200 tokens. For `gemini-4-hydrogen` the thinking level is set to `low`, so thinking tokens do not use up the reply. An empty reply is retried once before the bot moves to the next step. Retries share the phone 4.5 second deadline. If the user says `try harder`, `try again`, or `search again`, the bot reruns the earlier question with a fresh search instead of reusing an empty answer.
 
 The same key turns on the built-in tools. No extra key is needed:
 
@@ -224,10 +229,10 @@ If `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, or `GOOGLE_REFRESH_TOKEN` is miss
 The Google tools are:
 
 - **`mail_unread`**: unread count and the latest 5 messages with sender, subject, and one-line summary.
-- **`mail_search`**: Gmail search words or a Gmail query, up to 5 short results.
+- **`mail_search`**: Gmail search words or a Gmail query. It pages through all matches, skips Trash, and shows the real count with a short list (first 10) when the list is long.
 - **`mail_read`**: read one message by its list number or message id. It shows sender, subject, date, and up to about 1500 characters of plain text.
 - **`mail_send`**: drafts a plain-text email and shows to, subject, body, and "say yes to send". It sends only when the next message in the same DM or thread is a clear yes (for example yes, yep, send it, do it, ok). A no, or a new subject, drops the draft.
-- **`mail_delete`**: drafts moving one email to Trash and shows the sender, subject, and date with "say yes to move it to Trash". It moves the email only after a clear yes in the same DM or thread. A no, or a new subject, drops the draft. If several emails match, it lists them and asks which one. The email stays in Trash and can be restored.
+- **`mail_delete`**: drafts moving one email to Trash and shows the sender, subject, and date with "say yes to move it to Trash". It moves the email only after a clear yes in the same DM or thread. A no, or a new subject, drops the draft. If several emails match, it lists them and asks which one. For `delete all emails from Cash App`, it pages through all matches, skips Trash, shows the real number with a short list, and waits for a yes. Then it moves the emails in batches of 25, checks each Gmail response for the TRASH label, and reports the exact moved and failed counts. It never says an email was moved unless Gmail confirmed it. Emails stay in Trash and can be restored.
 - **`cal_today`** and **`cal_upcoming`**: events for today and the next 7 days with title and Chicago time.
 - **`cal_add`**: drafts an event in Chicago time and shows "say yes to add". It adds only after a clear yes in the same DM or thread.
 - **`drive_search`**: finds Drive files by name or words, up to 5, with name, type, modified date, and id.
@@ -320,6 +325,7 @@ Expected results:
 - With Google connected: `any unread mail`, `search mail for receipt`, `what's on my calendar today`, `read my sheet named Tracker`, and `add a row to Tracker: milk, 2`.
 - `email bob@example.com about lunch tomorrow at noon` shows a draft. Reply `yes` to send it. `add dentist to my calendar tomorrow at 2pm` shows a draft. Reply `yes` to add it.
 - `delete the last email from alice` shows the sender and subject. Reply `yes` to move it to Trash. Reply `no` to keep it.
+- `delete all emails from cash app` searches every matching email (not just 5), skips Trash, shows the real count, and waits for `yes`. After `yes`, it moves them in batches and says how many moved and how many failed.
 - A follow-up in the same DM or thread can use the last few messages as context.
 - A DM reply appears in the DM. A channel mention gets a reply in a thread.
 
@@ -342,7 +348,7 @@ docker run --rm -p 3000:3000 --env-file .env \
 - The health check path is `/healthz`.
 - Put the container behind an HTTPS reverse proxy or a platform that provides HTTPS.
 - If your host cannot mount the JSON key file, set `GOOGLE_SERVICE_ACCOUNT_JSON` as a secret environment variable and remove the `-v` mount.
-- For Gemini fallback answers, add `GEMINI_API_KEY` as a secret environment variable. Optionally add `GEMINI_MODEL`.
+- For Gemini answers, add `GEMINI_API_KEY` as a secret environment variable. Optionally add `GEMINI_MODEL`.
 - On Render, add these variables on the service **Environment** page. Render redeploys the service when you push to the connected branch on GitHub.
 - Update the Slack Request URL to `https://<your-domain>/slack/events`.
 
@@ -383,11 +389,21 @@ podman build --isolation=chroot -t case11-test -f Dockerfile.test .
 podman run --rm --network none --cgroups=disabled --user 0 --group-add keep-groups case11-test
 ```
 
-The container result on the v1.2.0 widget fix was: 256 server tests pass,
-0 fail; 5 widget tests pass, 0 fail.
+The last direct Node test run (Slack plain replies with no echo, link check for made-up URLs, phone text echo log, project routing by meaning, short classifier, radio picks, Minneapolis default stations, weather with no city, and PROJECT REQUEST tag) was: 342 server tests pass, 0 fail; 5 widget tests pass, 0 fail.
 
 > [!WARNING]
 > **⚠️ Needs testing on your PC — these checks cannot run in the test container:**
+> - Run the Docker test container on your PC (`docker compose -f docker-compose.test.yml run --rm test`). Docker is not available in the cloud sandbox, so the server and widget tests above ran directly with Node, not in the container. Confirm the same counts in the container.
+> - Real Gmail search and delete-all with Cash App mail: search count across all pages, Trash skipped, `yes` moves every match in batches, and the reply matches what Gmail confirms. The tests use a mocked Gmail API and no real mailbox or credentials.
+> - Live phone webhook after the change: call the phone or run `tools/phone-sim.mjs` against the deployed server and check the search count and the yes/no delete reply. The container only covers the mocked phone webhook tests.
+> - Live Slack plain reply: write a DM such as "helo" and confirm the reply has no `You said:` line and no repeated greeting or sign-off. Confirm the BigQuery row stores the question and the answer separately. Tests use a mocked Slack post and mocked logger.
+> - Live link check: ask in Slack for "a picture of Jeff Andrews in Minnesota" and for a staff profile. The reply must not show a guessed or dead URL. It must say plainly when it has no real source. Check that a real news, radio, or song tool link still shows. The container tests use mocked fetches and a mocked AI.
+> - Live phone spoken text: call +1 816-281-7974 and confirm the bot speaks only the answer. It must not say "You said". The container tests check the webhook text only, not real phone audio or the 4.5 second limit.
+> - Live Slack radio pick: write "Play 106.7", then "Play one" and "play 2". The second reply must pick from that same list with no new search. Then write "play music" and check that the stations are local to Minneapolis. Tests use a mocked iHeart API.
+> - Live weather with no city: write "yes i need to know the curretn temp" in Slack and on the phone. It must answer for Minneapolis with no city question. Tests use a mocked weather API.
+> - Live PROJECT REQUEST reply: send "start a project test" in Slack and confirm the reply starts with "PROJECT REQUEST:". Tests use a mocked Slack post.
+> - Live meaning routing and classifier: send "i need a document made about cats" and "can you put together a report on sleep" in Slack. Both must go to the relay with `PROJECT REQUEST:`. Send "what is a document?" and check that the AI answers. Send one unclear ask such as "i need something for my wall" and check the time to reply (the classifier cap is 1.2 seconds). Tests use a mocked classifier and mocked AI.
+> - Live news refresh fallback: when Google News RSS returns HTTP 429, `/warm` must fall back to NPR and then BBC. The container has no network, so the tests use mocked feeds. Check the live `/warm` result on Render after the deploy.
 > - Start `CASE11-Voice-Widget-v1.2.0.exe` on real Windows with a double-click and with **Run as administrator**. The container only runs the Wine smoke test, not a real Windows desktop.
 > - SmartScreen, Windows Defender, or an "unblock" prompt on the downloaded exe (a real Windows security check).
 > - The `case11voice://talk` link from the Slack **Talk live** button opens the widget directly in Edge or Chrome with no "Get an app" prompt. The container only checks the registry command written by the app.
@@ -399,15 +415,16 @@ The container result on the v1.2.0 widget fix was: 256 server tests pass,
 The tests start the real Express app on a local port and use a mocked Dialogflow response, a mocked AI model, and a mocked Slack post. They check:
 
 - A signed `url_verification` request returns the challenge as plain text.
-- A signed DM event calls Dialogflow with the message text and posts the reply to the DM channel.
+- A signed DM event calls Dialogflow with the message text and posts the answer to the DM channel.
+- Slack reply text and the Slack logged answer hold only the answer. The phone webhook logs the echo as text but returns and speaks only the answer, with no echo on empty input or fast no-input turns.
+- A Slack AI reply with a made-up URL (bare or Markdown image) is not sent as-is. It becomes one short honest line with no URL. A real URL that fetches OK passes unchanged. A URL from a real tool result passes without a fetch.
 - A signed channel mention removes the bot mention and posts the reply in a thread.
 - Invalid signatures and stale timestamps get `401`.
 - Bot messages are ignored, and the same Slack event ID is answered only once.
 - A Dialogflow failure gets a short error reply in Slack.
-- A Dialogflow intent reply is used even when Gemini is configured, and Gemini is not called.
-- A Dialogflow fallback or low-confidence match calls Gemini and posts its answer.
-- A Gemini failure posts the Dialogflow fallback reply, and a missing key keeps the old Dialogflow-only behavior.
-- Recent messages in the same DM or thread are sent to Gemini as history.
+- Slack plain chat and tool requests call Gemini first. A Gemini failure or empty reply moves to the Groq backup for plain chat, then to Dialogflow set answers. Tool requests do not use Groq.
+- A phone fallback intent calls Gemini first with the phone timeout, then Groq as the backup, inside the 4.5 second deadline. A missing key keeps the Dialogflow-only behavior.
+- Recent messages in the same DM or thread are sent to the AI as history.
 - The Dialogflow service builds the correct `detectIntent` request, reads text replies, and marks fallback or low-confidence matches.
 - The Gemini service sends the correct REST request with the key in the `x-goog-api-key` header and rejects errors.
 - The Gemini service runs a function-call loop, sends tool results back, adds the memory note, and gives a plain answer when a tool fails.
@@ -419,7 +436,10 @@ The tests start the real Express app on a local port and use a mocked Dialogflow
 - The OAuth start URL is correct, the callback exchanges the code and shows the refresh token, and the status route checks the token.
 - The Google client caches the access token, refreshes near expiry, and gives a plain setup line without credentials.
 - Each Google tool sends the correct REST request shape, and a Google API error becomes a plain answer.
-- `mail_send`, `mail_delete`, and `cal_add` do nothing until a clear yes, and a no or a new subject drops the draft. `mail_delete` asks which one when several emails match.
+- News refresh tries Google News RSS first, then NPR, then BBC, and uses the first feed that returns items. `news.ok` is false only when every try and every source fails, and the last good items stay cached. `searchWeb` keeps DuckDuckGo as its second provider.
+- Picture, image, GIF, animation, and drawing asks (for example "make me a picture of a beach but i want it to be a still ...", "make me a GIF of a cat", "make an animation of a rocket", "draw me a dragon") go to the project relay and never reach the AI. The router still keeps small chat asks like "make a list of gifs" and "make a joke about pictures" on the AI path.
+- The AI instructions forbid any URL that did not come from a tool, forbid claiming a picture, GIF, video, or file was made unless a tool made it, and limit news answers to the cached or fetched feed items with no extra names, street addresses, phone numbers, victim details, or quotes.
+- `mail_send`, `mail_delete`, and `cal_add` do nothing until a clear yes, and a no or a new subject drops the draft. `mail_delete` asks which one when several emails match. Gmail search pages through every match, adds `-in:trash` to the query, shows the real count with the first 10 results, and delete-all moves in batches and counts only moves that Gmail confirms with the TRASH label. The phone webhook sends `yes` to the pending draft for the same call.
 - Voice clips: the Gemini TTS request body, headers, and 600-character text cap are checked without network calls. When Gemini TTS fails or no key is set, the test checks the chunked Google Translate TTS requests and the MP3 result. Voice commands (`say that out loud`, `out loud` suffix, `say hello out loud`) upload the clip in the same channel or thread, ask for a reply first when there is none, and fall back to plain text when speech or upload fails. The Slack upload test checks the three-step flow and rejects a non-Slack upload URL.
 - iHeartRadio: query cleanup, Slack link format (no bare URLs), search/detail/canonical-link lookup with a mocked iHeart API, no-match and error replies, and the default iHeartRadio page when `web_open` gets no address.
 

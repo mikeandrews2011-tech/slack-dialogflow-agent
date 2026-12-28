@@ -316,14 +316,20 @@ test('Slack next-game question answers from ESPN even with a cold cache', async 
 
   assert.deepEqual(ctx.calls.nextGame, ['vikings']);
   assert.equal(ctx.calls.ai.length, 0);
-  assert.equal(ctx.calls.postMessage[0].text, NEXT_VIKINGS);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    `${NEXT_VIKINGS}`,
+  );
   assert.equal(ctx.events[0].meta.path, 'fast_path');
 
   // A second question is served from the sports cache, not a new ESPN call.
   await sendSlack(ctx.baseUrl, 'when do the vikings play next');
   await ctx.app.locals.waitForIdle();
   assert.equal(ctx.calls.nextGame.length, 1);
-  assert.equal(ctx.calls.postMessage[1].text, NEXT_VIKINGS);
+  assert.equal(
+    ctx.calls.postMessage[1].text,
+    `${NEXT_VIKINGS}`,
+  );
 });
 
 test('Slack sports question with a cold cache fetches fresh summaries on demand', async (t) => {
@@ -372,7 +378,10 @@ test('Slack next-game failure says the score service did not answer', async (t) 
   await sendSlack(ctx.baseUrl, 'can you tell me next time the vikings play');
   await ctx.app.locals.waitForIdle();
 
-  assert.equal(ctx.calls.postMessage[0].text, SPORTS_SERVICE_FAILED_REPLY);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    `${SPORTS_SERVICE_FAILED_REPLY}`,
+  );
   assert.notEqual(ctx.calls.postMessage[0].text, SPORTS_STALE_REPLY);
   assert.equal(ctx.calls.ai.length, 0);
 });
@@ -403,14 +412,20 @@ test('teamless follow-up takes the team from BigQuery history', async (t) => {
   assert.deepEqual(ctx.calls.history, ['UCPJ17CKW']);
   assert.deepEqual(ctx.calls.nextGame, ['vikings']);
   assert.equal(ctx.calls.ai.length, 0);
-  assert.equal(ctx.calls.postMessage[0].text, NEXT_VIKINGS);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    `${NEXT_VIKINGS}`,
+  );
   assert.equal(ctx.events[0].meta.path, 'fast_path');
 
   // The next follow-up uses the session memory, so history is not loaded again.
   await sendSlack(ctx.baseUrl, 'who do they play next');
   await ctx.app.locals.waitForIdle();
   assert.equal(ctx.calls.history.length, 1);
-  assert.equal(ctx.calls.postMessage[1].text, NEXT_VIKINGS);
+  assert.equal(
+    ctx.calls.postMessage[1].text,
+    `${NEXT_VIKINGS}`,
+  );
 });
 
 test('teamless follow-up takes the team from the current session first', async (t) => {
@@ -438,7 +453,10 @@ test('teamless follow-up takes the team from the current session first', async (
 
   assert.equal(ctx.calls.history.length, 0);
   assert.deepEqual(ctx.calls.nextGame, ['vikings']);
-  assert.equal(ctx.calls.postMessage[1].text, NEXT_VIKINGS);
+  assert.equal(
+    ctx.calls.postMessage[1].text,
+    `${NEXT_VIKINGS}`,
+  );
 });
 
 test('teamless follow-up asks which team when history truly has none', async (t) => {
@@ -455,7 +473,10 @@ test('teamless follow-up asks which team when history truly has none', async (t)
   await ctx.app.locals.waitForIdle();
 
   assert.equal(ctx.calls.ai.length, 0);
-  assert.equal(ctx.calls.postMessage[0].text, WHICH_TEAM_REPLY);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    `${WHICH_TEAM_REPLY}`,
+  );
   assert.equal(ctx.events[0].meta.path, 'fast_path');
 });
 
@@ -473,7 +494,10 @@ test('teamless follow-up falls back to the AI when the history lookup fails', as
   await ctx.app.locals.waitForIdle();
 
   assert.equal(ctx.calls.ai.length, 1);
-  assert.equal(ctx.calls.postMessage[0].text, 'The Vikings play the Commanders next.');
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    'The Vikings play the Commanders next.',
+  );
 });
 
 test('phone answers "can you tell me next time the vikings play" from ESPN, not the stale line', async (t) => {

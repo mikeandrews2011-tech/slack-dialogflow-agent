@@ -6,6 +6,14 @@ export const MAX_MEMORY_MESSAGES = 16;
 // What the bot says when the AI sends only filler mid-conversation.
 export const REPEATED_GREETING_ONLY_REPLY = 'Go ahead.';
 
+const RETRY_REQUEST_RE =
+  /^(?:(?:please|ok(?:ay)?|come on|hey)\s+)*(?:try\s+harder|try\s+again|search\s+again|look\s+again|look\s+harder|do\s+it\s+again|give\s+it\s+another\s+try)(?:\s+please)?[.!?]*$/i;
+
+/** True when the user asks the bot to run the search or answer again. */
+export function isRetryRequest(text) {
+  return RETRY_REQUEST_RE.test(String(text ?? '').replace(/\s+/g, ' ').trim());
+}
+
 const SMALL_TALK_INTENT_RE =
   /(?:^|\b)(?:greeting|hello|hi\b|hey\b|welcome|small.?talk|chit.?chat|how are you|thanks|thank you|goodbye|bye|goodnight|good morning|good evening)(?:\b|$)/i;
 

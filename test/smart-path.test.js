@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import test from 'node:test';
 
 import { createApp } from '../src/app.js';
-import { needsSmartAnswer } from '../src/brain.js';
+import { needsSmartAnswer, SMART_FALLBACK_REPLY } from '../src/brain.js';
 
 const SIGNING_SECRET = 'test-signing-secret';
 const AGENT_REPLY = 'Hello from the mocked Dialogflow agent.';
@@ -146,33 +146,111 @@ test('Slack normal messages go to the smart model first', async (t) => {
   assert.equal(ctx.calls.ai[0].text, 'hello');
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
   assert.deepEqual(ctx.calls.postMessage, [
-    { channel: 'D1', text: 'Smart answer to: hello', threadTs: undefined },
+    {
+      channel: 'D1',
+      text: 'Smart answer to: hello',
+      threadTs: undefined,
+    },
   ]);
   assert.equal(ctx.events[0].meta.path, 'ai');
 });
 
-test('Slack uses Groq before Gemini, and Dialogflow is the fallback when the AI fails', async (t) => {
+test('try harder reruns the earlier question with a fresh search instead of an empty answer', async (t) => {
+  let aiCalls = 0;
   const ctx = await startTestServer({
-    backupAi: async ({ text }) => `Groq answer to: ${text}`,
-    ai: async () => 'Gemini should not answer this.',
+    ai: async ({ text }) => {
+      aiCalls += 1;
+      return aiCalls === 1 ? '' : `Fresh answer to: ${text}`;
+    },
+  });
+  t.after(ctx.close);
+
+  // The first search fails with an empty answer, so the bot gives the fallback.
+  await sendSlack(ctx.baseUrl, 'search the web for the best pizza in Minneapolis');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(ctx.calls.postMessage.at(-1).text, SMART_FALLBACK_REPLY);
+
+  // "try harder" runs the earlier question again, with no stale failed turn.
+  const before = ctx.calls.ai.length;
+  await sendSlack(ctx.baseUrl, 'try harder');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(
+    ctx.calls.postMessage.at(-1).text,
+    'Fresh answer to: search the web for the best pizza in Minneapolis',
+  );
+  const retryInput = ctx.calls.ai.at(-1);
+  assert.equal(ctx.calls.ai.length, before + 1);
+  assert.equal(retryInput.text, 'search the web for the best pizza in Minneapolis');
+  assert.deepEqual(retryInput.history, []);
+  assert.match(retryInput.context, /try harder/i);
+});
+
+test('Slack uses Gemini before Groq, and Dialogflow is the fallback when both AI steps fail', async (t) => {
+  const ctx = await startTestServer({
+    ai: async ({ text }) => `Gemini answer to: ${text}`,
+    backupAi: async () => 'Groq should not answer this.',
   });
   t.after(ctx.close);
 
   await sendSlack(ctx.baseUrl, 'what is the capital of France?');
   await ctx.app.locals.waitForIdle();
 
-  assert.equal(ctx.calls.backupAi.length, 1);
-  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai[0].text, 'what is the capital of France?');
+  assert.equal(ctx.calls.backupAi.length, 0);
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
   assert.equal(
     ctx.calls.postMessage[0].text,
-    'Groq answer to: what is the capital of France?',
+    'Gemini answer to: what is the capital of France?',
   );
   assert.equal(ctx.events[0].meta.path, 'ai');
 
+  // Gemini fails: Groq answers as the backup.
+  const groqBackup = await startTestServer({
+    ai: async () => {
+      throw new Error('mock Gemini outage');
+    },
+    backupAi: async ({ text }) => `Groq answer to: ${text}`,
+  });
+  t.after(groqBackup.close);
+
+  await sendSlack(groqBackup.baseUrl, 'what is the capital of France?');
+  await groqBackup.app.locals.waitForIdle();
+
+  assert.equal(groqBackup.calls.ai.length, 1);
+  assert.equal(groqBackup.calls.backupAi.length, 1);
+  assert.equal(groqBackup.calls.detectIntentDetailed.length, 0);
+  assert.equal(
+    groqBackup.calls.postMessage[0].text,
+    'Groq answer to: what is the capital of France?',
+  );
+  assert.equal(groqBackup.events[0].meta.path, 'ai');
+
+  // An empty Gemini reply moves to Groq too.
+  const emptyGemini = await startTestServer({
+    ai: async () => '   ',
+    backupAi: async () => 'Groq answer after empty Gemini.',
+  });
+  t.after(emptyGemini.close);
+
+  await sendSlack(emptyGemini.baseUrl, 'tell me a joke');
+  await emptyGemini.app.locals.waitForIdle();
+
+  assert.equal(emptyGemini.calls.ai.length, 1);
+  assert.equal(emptyGemini.calls.backupAi.length, 1);
+  assert.equal(
+    emptyGemini.calls.postMessage[0].text,
+    'Groq answer after empty Gemini.',
+  );
+  assert.equal(emptyGemini.events[0].meta.path, 'ai');
+
+  // Both AI steps fail: Dialogflow set answers are the fallback.
   const failing = await startTestServer({
     ai: async () => {
       throw new Error('mock AI outage');
+    },
+    backupAi: async () => {
+      throw new Error('mock Groq outage');
     },
   });
   t.after(failing.close);
@@ -181,13 +259,21 @@ test('Slack uses Groq before Gemini, and Dialogflow is the fallback when the AI 
   await failing.app.locals.waitForIdle();
 
   assert.equal(failing.calls.ai.length, 1);
+  assert.equal(failing.calls.backupAi.length, 1);
   assert.equal(failing.calls.detectIntentDetailed.length, 1);
   assert.equal(failing.calls.detectIntentDetailed[0].text, 'how do I reset my password?');
   assert.deepEqual(failing.calls.postMessage, [
-    { channel: 'D1', text: AGENT_REPLY, threadTs: undefined },
+    {
+      channel: 'D1',
+      text: `${AGENT_REPLY}`,
+      threadTs: undefined,
+    },
   ]);
   assert.equal(failing.events[0].meta.path, 'dialogflow');
-  assert.equal(failing.events[0].answer, AGENT_REPLY);
+  assert.equal(
+    failing.events[0].answer,
+    `${AGENT_REPLY}`,
+  );
 });
 
 test('an empty AI reply falls back to Dialogflow', async (t) => {
@@ -202,7 +288,11 @@ test('an empty AI reply falls back to Dialogflow', async (t) => {
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.deepEqual(ctx.calls.postMessage, [
-    { channel: 'D1', text: AGENT_REPLY, threadTs: undefined },
+    {
+      channel: 'D1',
+      text: `${AGENT_REPLY}`,
+      threadTs: undefined,
+    },
   ]);
   assert.equal(ctx.events[0].meta.path, 'dialogflow');
 });

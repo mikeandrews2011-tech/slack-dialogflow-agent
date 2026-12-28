@@ -1,6 +1,7 @@
 import { DIALOGFLOW_SET_ANSWER_MIN_CONFIDENCE } from './dialogflow.js';
 import {
   cleanFlowReply,
+  isRetryRequest,
   shouldPreferAiOverDialogflow,
 } from './conversation-flow.js';
 import { needsTools } from './groq.js';
@@ -58,6 +59,26 @@ export async function answerMessage({
   }
 
   const memoryKey = conversationKey || sessionId || userId || '';
+  // "try harder" reruns the earlier question with a fresh search instead of
+  // reusing an empty or failed answer.
+  const retryRequest = isRetryRequest(inputText);
+  let promptText = inputText;
+  let retryNote = '';
+  if (retryRequest) {
+    const entries = memory?.get(memoryKey) ?? [];
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      if (
+        entries[i]?.role === 'user' &&
+        typeof entries[i]?.text === 'string' &&
+        entries[i].text.trim()
+      ) {
+        promptText = entries[i].text.trim();
+        break;
+      }
+    }
+    retryNote =
+      'The user said "try harder". Rerun the search for the earlier question. Do not reuse an earlier empty or failed answer.';
+  }
   const remember = (replyText) => {
     if (memory && memoryKey) {
       memory.add(memoryKey, 'user', inputText);
@@ -123,8 +144,23 @@ export async function answerMessage({
   // plain chat when Gemini fails or returns nothing. An empty reply counts as a
   // failure so the next step can try.
   async function runAiChain(context = '') {
-    const combinedContext = [context, linkContext].filter(Boolean).join('\n\n');
-    const historyEntries = memory?.get(memoryKey) ?? [];
+    const combinedContext = [context, linkContext, retryNote]
+      .filter(Boolean)
+      .join('\n\n');
+    let historyEntries = memory?.get(memoryKey) ?? [];
+    if (retryRequest) {
+      // Drop the failed question and answer pair so the model cannot reuse
+      // the old reply. The question itself is sent again below.
+      let lastUserIndex = -1;
+      for (let i = historyEntries.length - 1; i >= 0; i -= 1) {
+        if (historyEntries[i]?.role === 'user') {
+          lastUserIndex = i;
+          break;
+        }
+      }
+      historyEntries =
+        lastUserIndex >= 0 ? historyEntries.slice(0, lastUserIndex) : [];
+    }
     const hasHistory = historyEntries.length > 0;
     let answered = false;
     let attempted = false;
@@ -153,7 +189,7 @@ export async function answerMessage({
       attempted = true;
       try {
         const value = await ai.generateReply({
-          text: inputText,
+          text: promptText,
           history: historyEntries,
           ...(combinedContext ? { context: combinedContext } : {}),
           userId,
@@ -175,11 +211,11 @@ export async function answerMessage({
     }
 
     // Groq has no tools, so it is the backup only for plain chat.
-    if (!answered && backupAi && !needsTools(inputText)) {
+    if (!answered && backupAi && !needsTools(promptText)) {
       attempted = true;
       try {
         const value = await backupAi.generateReply({
-          text: inputText,
+          text: promptText,
           history: historyEntries,
           ...(combinedContext ? { context: combinedContext } : {}),
           userId,
@@ -337,6 +373,7 @@ export async function answerMessage({
     const dfOutcome = await askDialogflow();
     const aiErrors = [...(aiOutcome.errors ?? [])];
     if (dfOutcome.failed) {
+      remember(DIALOGFLOW_ERROR_REPLY);
       return {
         reply: DIALOGFLOW_ERROR_REPLY,
         handled: false,
@@ -396,6 +433,8 @@ export async function answerMessage({
       }
       modelFailed = modelFailed || retry.attempted;
     }
+    // Keep the failed turn so a later "try harder" can rerun the question.
+    remember(SMART_FALLBACK_REPLY);
     return {
       reply: SMART_FALLBACK_REPLY,
       handled: false,

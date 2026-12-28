@@ -19,9 +19,20 @@ States used below:
 - **Working**: Quick answers (time, date, morning, weather, news, music, sports
   scores, next game, last game).
 - **Working**: AI answers with tools, Dialogflow set answers as fallback.
+- **Working**: Slack replies hold only the answer, with no `You said:` echo
+  line. The BigQuery log row stores the question and answer separately.
+  After the first turn there is no repeated greeting, no sign-off, and no
+  `Sure!` preamble. Project requests and system-check replies keep their fixed
+  format.
+- **Working**: Slack AI replies pass a hard link check. The bot collects every
+  http(s) URL in the reply, including Markdown and image links. Each URL must
+  fetch OK or come from a real tool result in that turn. If any URL fails, the
+  bot replaces the reply with one short honest line and sends no URL. Real news,
+  radio, and song tool links pass through.
 - **Working**: Project requests ("start a project ...", "make me a ...",
-  "picture of ...") are posted to Mike's CASE11 DM as `PROJECT REQUEST:` for the
-  Freebuff agent.
+  "picture of ...", "make me a GIF of ...", "make an animation of ...",
+  "draw me ...") are posted to Mike's CASE11 DM as `PROJECT REQUEST:` for the
+  Freebuff agent. They never go to the AI.
 - **Working**: "system check" DM with a report from the last 24 hours.
 - **Working**: Daily 7 AM Minneapolis briefing DM (weather, calendar, mail,
   sports; muted senders are left out).
@@ -42,6 +53,9 @@ States used below:
   intent, all inside a 4.5 second deadline.
 - **Working**: Quick answers: time, date, morning, weather, news, sports scores,
   next game, last game, music stations.
+- **Working**: The BigQuery log row stores both sides (`You said: <heard>` then
+  the answer) as text. The phone speaks only the answer, never the echo. Empty
+  or silent turns get no echo.
 - **Working**: Signed webhook tests return HTTP 200 for all of these. A real
   call to +1 816-281-7974 needs Mike's phone to confirm audio quality.
 - **Partly working**: Tool questions on the phone share the 4.5 second deadline.
@@ -82,8 +96,9 @@ States used below:
   intents. 71 greeting and "how are you" intents have many short reply
   variants. Time-of-day phrases ("good morning", etc.) go to matching intents.
 - **Working**: Answering order:
-  - Slack: project request, system check, fast lanes, then AI first (Groq for
-    plain chat, Gemini for tools), then Dialogflow as fallback.
+  - Slack: project request, system check, fast lanes, then AI first (Gemini
+    for plain chat and tool jobs, then Groq `openai/gpt-oss-120b` as the
+    backup for plain chat), then Dialogflow as fallback.
   - Phone: Dialogflow intent first, then fast lanes, then the Dialogflow answer
     if it is not a fallback, then AI on a fallback. This order did not change.
   - Voice apps: project request, then Dialogflow first (tool requests and help
@@ -96,9 +111,23 @@ States used below:
 
 ### AI answers (Gemini and Groq)
 
-- **Working**: Groq answers plain chat first; Gemini answers with built-in
-  tools and is the second fallback. Failures and empty replies move to the next
-  step.
+- **Working**: Gemini answers first for plain chat and tool jobs, with the
+  free `GEMINI_API_KEY`. The default model is `gemini-4-hydrogen`; set
+  `GEMINI_MODEL` to use another free-tier model id your key allows. Groq
+  `openai/gpt-oss-120b` is the backup for plain chat when Gemini fails or
+  returns an empty reply. Tool jobs do not use Groq. Failures and empty replies
+  move to the next step. Phone keeps Dialogflow intent first and uses the AI
+  only on a fallback intent, inside the 4.5 second deadline.
+- **Fixed**: Gemini replies use a 1200-token output budget and the low thinking
+  level for `gemini-4-hydrogen`, so thinking tokens no longer use up the reply
+  and cause "Gemini API returned no text." An empty reply is retried once
+  before the next step. All retries share the phone 4.5 second deadline.
+- **Fixed**: "try harder", "try again", and "search again" rerun the earlier
+  question with a fresh search. The failed turn is not reused as the answer.
+- **Fixed**: The AI instructions forbid made-up URLs, image links, people, jobs,
+  profiles, photos, staff pages, articles, and quotes. If there is no real
+  source, the model must say so plainly. The Slack link check is a second guard
+  before the reply is stored or sent.
 - **Working**: Pending drafts (mail send/delete, calendar add) ask yes or no
   before acting.
 - **Needs**: `GROQ_API_KEY` (free tier), `GEMINI_API_KEY` (free tier). Without
@@ -110,6 +139,11 @@ States used below:
 - **Working** (with a valid token): unread list, search, read one message,
   confirmed send, confirmed move to Trash, summarize unread mail, confirmed
   reply, mute a sender.
+- **Fixed (needs live check on Mike's PC)**: search pages through all matches
+  and skips Trash. Delete-all shows the real count, waits for yes, moves in
+  batches of 25, checks each Gmail response for the TRASH label, and reports
+  moved and failed counts. The tests use a mocked Gmail API, so Mike must
+  check it live with real Cash App mail.
 - **Working** (checked live 12/27): unread mail summary returned 201 unread
   messages in Slack.
 - **Partly working**: Google OAuth is in testing mode, so the refresh token
@@ -188,25 +222,67 @@ States used below:
 - **Working**: Minneapolis if no city is named; current temperature and
   conditions from Open-Meteo. The warm cache is refreshed by cron/warm; a
   failed lookup uses the last good copy (up to 2 hours) with a stale note.
+- **Fixed**: Words like "temp", "temperature", "how hot", "how cold", and
+  "weather" with no city answer for Minneapolis right away. They do not ask
+  for a city. Only a named other place changes the city.
 - **Needs**: free Open-Meteo API. No key.
 
 ### News
 
-- **Working**: Up to 3 short headlines from Google News RSS. Fresh for 60
-  minutes in the cache.
+- **Working**: Up to 3 short headlines. The refresh tries Google News RSS
+  first, then NPR (`https://feeds.npr.org/1001/rss.xml`), then BBC
+  (`https://feeds.bbci.co.uk/news/rss.xml`). It uses the first feed that
+  returns items. Fresh for 60 minutes in the cache. Three tries with a 1
+  second gap; `news.ok` is false only when every try and every source fails,
+  and the last good items stay cached.
+- **Fixed (needs live check on Mike's PC)**: NPR and BBC backup feeds when
+  Google News fails or returns no items. The tests mock the feeds (network is
+  off in the container), so check the live `/warm` result on Render after the
+  deploy.
 - **Needs**: no key. Internet access.
 
 ### Music
 
 - **Working**: "play music", "play z100 chicago", "iheart ..." looks up up to 3
   iHeartRadio stations and returns names or links.
+- **Fixed**: "play one", "play 1", "play number 2", "the first one",
+  "play that one", and "open link 1" pick from the last station list shown in
+  that chat (Slack channel or phone call). They do not search again. The list
+  is remembered per chat for 30 minutes. With no list, the bot asks for a
+  station name and does not search.
+- **Fixed**: "play music" and "play" with no station name use local Minneapolis
+  stations only, not random stations from other states. A named station still
+  searches as before. The list format is unchanged.
 - **Needs**: free iHeart public catalog API. No key.
 
 ### Pictures
 
-- **Working**: "picture of a red barn", "draw ...", "make me a logo" and
-  similar requests are sent as project requests to the Freebuff agent through
-  Mike's Slack DM. The bot itself does not make images.
+- **Working**: "picture of a red barn", "draw ...", "make me a logo",
+  "make me a picture of ...", "make me a GIF of ...", "make an animation of ..."
+  and similar requests are sent as project requests to the Freebuff agent
+  through Mike's Slack DM. The bot itself does not make images.
+- **Fixed**: Project routing works by meaning, not fixed phrases. Any clear
+  ask to make or create a thing goes to the relay, in any wording: "i need a
+  document made about cats", "can you put together a report on sleep", "whip
+  me up a song about my cat", "write me a plan to get fit", "put together a
+  letter to my landlord". The thing list covers picture, image, drawing, GIF,
+  animation, video, film, song, music, jingle, document, report, letter,
+  story, poem, poster, logo, slideshow, chart, table, checklist, and plan.
+- **Fixed**: Plain questions stay with the AI ("what is a document?", "how do
+  I make a song?", "tell me about cats"). Unclear wording gets one short
+  YES or NO AI classifier call with a 1.2 second cap. A NO or a slow model
+  keeps the message on the normal chat path.
+- **Fixed**: Image attachments from Slack go with the project request. The
+  relay message adds one line per image with the file name and Slack link, so
+  the request has the picture and not only the words. Image-only messages are
+  still not a project request.
+- **Fixed**: Media asks with extra words that contain "it", "this", or
+  "that" (for example "make me a picture of a beach but i want it to be a
+  still ...") used to slip past the router to the AI. They now go to the
+  project relay.
+- **Fixed**: The AI instructions forbid made-up URLs and say the AI must not
+  claim a picture, GIF, video, or file was made unless a tool made it. The
+  old line that told the model to never refuse pictures was removed.
 - **Needs**: Slack DM relay and the Freebuff agent. No extra key.
 
 ### Project requests via GitHub
@@ -214,6 +290,9 @@ States used below:
 - **Working**: Slack DM and voice "start a project ..." post `PROJECT REQUEST:`
   to Mike's CASE11 DM. The Freebuff agent picks it up and works in its own
   GitHub branch. The bot does not push code to GitHub for these requests.
+- **Fixed**: Every Slack reply for a project request includes the words
+  `PROJECT REQUEST:` and the request text, so the assistant watcher picks it
+  up at once. The voice reply stays short ("I'll get that started").
 - **Needs**: Slack bot token and the Freebuff agent connected to the chat.
 
 ### BigQuery logging
@@ -221,7 +300,10 @@ States used below:
 - **Working**: Every chat, call, voice, project request, system check, and
   briefing event is written to
   `slack-bot-518722.slack_bot_logs.bot_events`. Slack DM history also reads
-  recent rows from the same table for follow-up context.
+  recent rows from the same table for follow-up context. Slack rows keep the
+  question and the plain answer. Phone rows keep the question and an answer
+  that starts with `You said: <heard>` so both sides are stored. Phone speech
+  does not include the echo.
 - **Needs**: service account with Dialogflow API Client plus BigQuery read/write
   (or the same key given BigQuery permissions), dataset and table in Google
   Cloud. If the write fails, replies still go out.
@@ -247,6 +329,7 @@ States used below:
   `POST /dialogflow-webhook`. Requires `x-webhook-token`
   (`DIALOGFLOW_WEBHOOK_TOKEN`). Empty or silent turns get a short 200 line.
 - **Working**: "Speak Text For Voice" echo makes the bot voice read replies.
+  Only the answer is spoken, and Slack text stays answer-only.
 - **Needs**: Dialogflow phone gateway number and the shared token.
 - **Needs check**: A real call from Mike's phone.
 

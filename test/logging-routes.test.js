@@ -8,8 +8,10 @@ import { SMART_FALLBACK_REPLY } from '../src/brain.js';
 import { summarizeQueryResult } from '../src/dialogflow.js';
 import {
   createConversationMemory,
+  createProjectRequestClassifier,
   parseProjectRequest,
   processSlackEvent,
+  resolveProjectRequest,
 } from '../src/bot.js';
 import { postSlackMessage } from '../src/slack.js';
 import { createToolbox } from '../src/tools.js';
@@ -19,7 +21,7 @@ const VOICE_TOKEN = 'test-voice-token';
 const WEBHOOK_TOKEN = 'test-webhook-token';
 const silentLogger = { error() {}, warn() {}, log() {} };
 
-async function startTestServer({ ai, backupAi, dialogflowExtra } = {}) {
+async function startTestServer({ ai, backupAi, dialogflowExtra, webhookOptions = {}, projectClassifier, slackHistory } = {}) {
   const events = [];
   const eventLogger = {
     logEvent(event) {
@@ -66,7 +68,18 @@ async function startTestServer({ ai, backupAi, dialogflowExtra } = {}) {
       weatherLookup: async () => {
         throw new Error('weather is offline in this test');
       },
+      ...webhookOptions,
     },
+    ...(projectClassifier ? { projectClassifier } : {}),
+    ...(slackHistory
+      ? {
+          slackHistory: {
+            async load(userId) {
+              return slackHistory(userId);
+            },
+          },
+        }
+      : {}),
     eventLogger,
     logger: silentLogger,
   });
@@ -80,7 +93,12 @@ async function startTestServer({ ai, backupAi, dialogflowExtra } = {}) {
   return { app, events, calls, baseUrl, close };
 }
 
-async function sendSlack(baseUrl, text, eventId) {
+async function sendSlack(
+  baseUrl,
+  text,
+  eventId,
+  { channel = 'D1', user = 'U1', files, subtype } = {},
+) {
   const timestamp = Math.floor(Date.now() / 1000);
   const rawBody = JSON.stringify({
     type: 'event_callback',
@@ -89,10 +107,12 @@ async function sendSlack(baseUrl, text, eventId) {
     event: {
       type: 'message',
       channel_type: 'im',
-      channel: 'D1',
-      user: 'U1',
+      channel,
+      user,
       text,
       ts: '1700000000.000100',
+      ...(subtype ? { subtype } : {}),
+      ...(files ? { files } : {}),
     },
   });
   const signature =
@@ -110,6 +130,39 @@ async function sendSlack(baseUrl, text, eventId) {
     body: rawBody,
   });
 }
+
+test('Slack reply text is plain with no You said echo prefix', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => 'AI answer.',
+    webhookOptions: { now: () => new Date('2026-12-26T20:05:00Z') },
+  });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'hello there', 'Ev-echo-slack-1');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(ctx.calls.postMessage[0].text, 'AI answer.');
+  assert.equal(ctx.events[0].question, 'hello there');
+  assert.equal(ctx.events[0].answer, 'AI answer.');
+
+  // Fast path replies are plain too.
+  await sendSlack(ctx.baseUrl, 'time check', 'Ev-echo-slack-2');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(
+    ctx.calls.postMessage[1].text,
+    'It is 2:05 PM CST in Minneapolis.',
+  );
+  assert.equal(
+    ctx.events[1].answer,
+    'It is 2:05 PM CST in Minneapolis.',
+  );
+  assert.equal(/You said:/.test(ctx.calls.postMessage[1].text), false);
+
+  // An empty turn is ignored and never gets a reply.
+  await sendSlack(ctx.baseUrl, '', 'Ev-echo-slack-empty');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(ctx.calls.postMessage.length, 2);
+  assert.equal(ctx.events.length, 2);
+});
 
 test('Slack chat logs a chat row with kind, source, user, intent, and meta', async (t) => {
   const ctx = await startTestServer();
@@ -243,7 +296,7 @@ test('Slack chat logs AI error details when the AI fails', async (t) => {
   await ctx.app.locals.waitForIdle();
 
   const row = ctx.events[0];
-  assert.equal(row.answer, SMART_FALLBACK_REPLY);
+      assert.equal(row.answer, SMART_FALLBACK_REPLY);
   assert.equal(row.meta.path, 'fallback');
   assert.ok(Array.isArray(row.meta.aiErrors));
   assert.match(row.meta.aiErrors[0], /Gemini: Gemini API returned HTTP 429/);
@@ -332,7 +385,10 @@ test('phone webhook logs a call row and the speak echo logs a webhook row', asyn
   assert.equal(row.source, 'phone');
   assert.equal(row.sessionId, session);
   assert.equal(row.question, 'what is the capital of France?');
-  assert.equal(row.answer, 'Fallback.');
+  assert.equal(
+    row.answer,
+    'You said: what is the capital of France?\nFallback.',
+  );
   assert.equal(row.intent, 'Default Fallback Intent');
   assert.equal(row.ok, true);
   assert.equal(typeof row.durationMs, 'number');
@@ -491,7 +547,7 @@ test('email tools log email_action rows with the action and short details only',
     { query: 'cash app' },
     { userId: 'U1', conversationKey: 'D1' },
   );
-  assert.match(result.result, /Mail matches/);
+  assert.match(result.result, /^I found 2 emails for "cash app":/);
   assert.equal(events.length, 1);
   assert.equal(events[0].kind, 'email_action');
   assert.equal(events[0].source, 'tool');
@@ -524,7 +580,7 @@ test('Slack start a project relays the text and logs a project_request row', asy
   const relayLog =
     'PROJECT REQUEST: build a weather page\nGot it. I sent this to Freebuff. I\'ll tell you when it is under way.';
   assert.deepEqual(ctx.calls.postMessage, [
-    { channel: 'D1', text: "I'll get that started", threadTs: undefined },
+    { channel: 'D1', text: relayLog, threadTs: undefined },
   ]);
   assert.equal(ctx.events.length, 1);
   const row = ctx.events[0];
@@ -539,7 +595,10 @@ test('Slack start a project relays the text and logs a project_request row', asy
 
   await sendSlack(ctx.baseUrl, 'start a project', 'Ev-project-2');
   await ctx.app.locals.waitForIdle();
-  assert.equal(ctx.calls.postMessage[1].text, "I'll get that started");
+  assert.equal(
+    ctx.calls.postMessage[1].text,
+    "PROJECT REQUEST: (no details yet)\nGot it. I sent this to Freebuff. I'll tell you when it is under way.",
+  );
   assert.equal(
     ctx.events[1].answer,
     'PROJECT REQUEST: (no details yet)\nGot it. I sent this to Freebuff. I\'ll tell you when it is under way.',
@@ -547,6 +606,77 @@ test('Slack start a project relays the text and logs a project_request row', asy
   assert.equal(ctx.events[1].kind, 'project_request');
   assert.equal(ctx.events[1].meta.noDetails, true);
   assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('Slack sends picture, GIF, and animation asks to the project relay, not the AI', async (t) => {
+  const ctx = await startTestServer({ ai: async () => 'AI answer should not be used.' });
+  t.after(ctx.close);
+
+  const cases = [
+    'make me a picture of a beach but i want it to be a still and only have the waves washing up on the shore are moving',
+    'make me a GIF of a cat',
+    'make an animation of a rocket',
+    'draw me a dragon',
+  ];
+  let index = 0;
+  for (const text of cases) {
+    index += 1;
+    await sendSlack(ctx.baseUrl, text, `Ev-media-project-${index}`);
+    await ctx.app.locals.waitForIdle();
+    const posted = ctx.calls.postMessage.at(-1);
+    assert.equal(posted.channel, 'D1', text);
+    const relayText = `PROJECT REQUEST: ${text}\nGot it. I sent this to Freebuff. I'll tell you when it is under way.`;
+    assert.equal(posted.text, relayText, text);
+    assert.match(posted.text, /^PROJECT REQUEST: /, text);
+    const row = ctx.events.at(-1);
+    assert.equal(row.kind, 'project_request', text);
+    assert.equal(row.meta.path, 'project_request', text);
+    assert.equal(row.answer, relayText, text);
+  }
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.events.length, cases.length);
+
+  // The fake GIF link from the live log must never come from the AI again:
+  // the router catches the ask before the AI is called.
+  await sendSlack(
+    ctx.baseUrl,
+    'make me a picture of a beach but i want it to be a still and only have the waves washing up on the shore are moving',
+    'Ev-media-project-repeat',
+  );
+  await ctx.app.locals.waitForIdle();
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.events.at(-1).kind, 'project_request');
+});
+
+test('Slack relays image attachments with the project request', async (t) => {
+  const ctx = await startTestServer({ ai: async () => 'AI answer should not be used.' });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'make me a picture of this cat', 'Ev-image-relay-1', {
+    subtype: 'file_share',
+    files: [
+      {
+        id: 'F1',
+        name: 'cat.png',
+        mimetype: 'image/png',
+        filetype: 'png',
+        permalink: 'https://slack.com/files/cat.png',
+        url_private: 'https://files.slack.com/files-pri/T1-F1/cat.png',
+      },
+    ],
+  });
+  await ctx.app.locals.waitForIdle();
+
+  const posted = ctx.calls.postMessage.at(-1);
+  assert.equal(posted.channel, 'D1');
+  assert.match(
+    posted.text,
+    /^PROJECT REQUEST: make me a picture of this cat\nAttached image: cat\.png \(https:\/\/slack\.com\/files\/cat\.png\)\nGot it\. I sent this to Freebuff\./,
+  );
+  assert.equal(ctx.calls.ai.length, 0);
+  const row = ctx.events.at(-1);
+  assert.equal(row.kind, 'project_request');
+  assert.equal(row.answer, posted.text);
 });
 
 test('Slack natural project asks skip the AI and post the two-line DM reply', async (t) => {
@@ -574,7 +704,8 @@ test('Slack natural project asks skip the AI and post the two-line DM reply', as
     const posted = ctx.calls.postMessage.at(-1);
     assert.equal(posted.channel, 'D1', text);
     assert.equal(posted.threadTs, undefined, text);
-    assert.equal(posted.text, "I'll get that started", text);
+    assert.equal(posted.text, expectedLog, text);
+    assert.match(posted.text, /^PROJECT REQUEST: /, text);
     const row = ctx.events.at(-1);
     assert.equal(row.kind, 'project_request', text);
     assert.equal(row.answer, expectedLog, text);
@@ -640,7 +771,11 @@ test('project request matcher keeps normal questions and chat asks out', () => {
     'make the answer shorter',
     'can you make sense of this',
     'how do I make a cake',
-    'write me a poem',
+    'what is a document?',
+    'how do I make a song?',
+    'tell me about cats',
+    'can you tell me the time',
+    'do you have a poster about cats?',
     'song lyrics for happy birthday please?',
     'app store',
     'game of thrones',
@@ -650,6 +785,10 @@ test('project request matcher keeps normal questions and chat asks out', () => {
     'i need you to make a joke',
     'i want you to make sense of this',
     "i'd like you to make a sentence with happy",
+    'make a list of gifs',
+    'make a list of videos',
+    'make a joke about pictures',
+    'make it shorter',
     '',
   ]) {
     assert.equal(parseProjectRequest(text), null, text);
@@ -680,11 +819,379 @@ test('project request matcher keeps normal questions and chat asks out', () => {
     ['build a weather page', 'build a weather page'],
     ['song in edm style', 'song in edm style'],
     ['picture of a green house', 'picture of a green house'],
+    ['make me a GIF of a cat', 'make me a GIF of a cat'],
+    ['make an animation of a rocket', 'make an animation of a rocket'],
+    ['make me an animated gif of waves', 'make me an animated gif of waves'],
+    ['draw me a dragon', 'draw me a dragon'],
+    ['gif of a cat', 'gif of a cat'],
+    ['animation of a rocket', 'animation of a rocket'],
+    [
+      'make me a picture of a beach but i want it to be a still and only have the waves washing up on the shore are moving',
+      'make me a picture of a beach but i want it to be a still and only have the waves washing up on the shore are moving',
+    ],
+    [
+      'make me a video of a beach but i want it to be a still and only have the waves washing up on the shore are moving',
+      'make me a video of a beach but i want it to be a still and only have the waves washing up on the shore are moving',
+    ],
+    ['i need a document made about cats', 'i need a document made about cats'],
+    ['can you put together a report on sleep', 'can you put together a report on sleep'],
+    ['whip me up a song about my cat', 'whip me up a song about my cat'],
+    ['could you draw a dragon', 'could you draw a dragon'],
+    ['I want a short video of a train', 'I want a short video of a train'],
+    ['make me a GIF of a dog', 'make me a GIF of a dog'],
+    ['write me a plan to get fit', 'write me a plan to get fit'],
+    ['make me a poster for a yard sale', 'make me a poster for a yard sale'],
+    ['make me a logo for my club', 'make me a logo for my club'],
+    ['make me a chart of these numbers', 'make me a chart of these numbers'],
+    ['make me a slideshow about space', 'make me a slideshow about space'],
+    ['put together a letter to my landlord', 'put together a letter to my landlord'],
+    ['write me a poem', 'write me a poem'],
+    ['write a story about a bear', 'write a story about a bear'],
+    ['make me a jingle for my shop', 'make me a jingle for my shop'],
+    ['make me a table of prices', 'make me a table of prices'],
+    ['I need a checklist for my trip', 'I need a checklist for my trip'],
+    ['make me a film about my dog', 'make me a film about my dog'],
+    ['make me a 2-minute animated cartoon featuring robots and humans', 'make me a 2-minute animated cartoon featuring robots and humans'],
+    ['create a 2-minute animated cartoon featuring robots and humans', 'create a 2-minute animated cartoon featuring robots and humans'],
+    ['cartoon of robots and humans', 'cartoon of robots and humans'],
+    ['a 2-minute animated cartoon about robots', 'a 2-minute animated cartoon about robots'],
+    ['animated cartoon of robots', 'animated cartoon of robots'],
+    ['create a poem about rain', 'create a poem about rain'],
+    ['document about cats', 'document about cats'],
+    ['poster for a yard sale', 'poster for a yard sale'],
   ]) {
     const parsed = parseProjectRequest(text);
     assert.ok(parsed, text);
     assert.equal(parsed.details, details, text);
   }
+});
+
+test('project routing matches by meaning and uses the short classifier only for unclear wording', async (t) => {
+  const classified = [];
+  const ctx = await startTestServer({
+    ai: async () => 'AI answer.',
+    projectClassifier: async (text) => {
+      classified.push(text);
+      return text.includes('wall');
+    },
+  });
+  t.after(ctx.close);
+
+  const cases = [
+    'i need a document made about cats',
+    'can you put together a report on sleep',
+    'whip me up a song about my cat',
+    'could you draw a dragon',
+    'I want a short video of a train',
+    'make me a GIF of a dog',
+    'write me a plan to get fit',
+    'make me a poster for a yard sale',
+    'make me a logo for my club',
+    'make me a chart of these numbers',
+    'make me a slideshow about space',
+    'put together a letter to my landlord',
+  ];
+  let index = 0;
+  for (const text of cases) {
+    index += 1;
+    await sendSlack(ctx.baseUrl, text, `Ev-meaning-${index}`);
+    await ctx.app.locals.waitForIdle();
+    const posted = ctx.calls.postMessage.at(-1);
+    const row = ctx.events.at(-1);
+    assert.equal(
+      posted.text,
+      `PROJECT REQUEST: ${text}\nGot it. I sent this to Freebuff. I'll tell you when it is under way.`,
+      text,
+    );
+    assert.equal(row.kind, 'project_request', text);
+    assert.equal(row.meta.path, 'project_request', text);
+  }
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.deepEqual(classified, [], 'clear asks need no classifier');
+
+  // Unclear wording asks the classifier, and YES sends it to the relay.
+  await sendSlack(ctx.baseUrl, 'i need something for my wall', 'Ev-meaning-unclear');
+  await ctx.app.locals.waitForIdle();
+  assert.deepEqual(classified, ['i need something for my wall']);
+  assert.match(ctx.calls.postMessage.at(-1).text, /^PROJECT REQUEST: i need something for my wall\n/);
+  assert.equal(ctx.events.at(-1).kind, 'project_request');
+  assert.equal(ctx.calls.ai.length, 0);
+
+  // A NO from the classifier keeps the message on the normal chat path.
+  await sendSlack(ctx.baseUrl, 'i need help with my email', 'Ev-meaning-no');
+  await ctx.app.locals.waitForIdle();
+  assert.deepEqual(classified, ['i need something for my wall', 'i need help with my email']);
+  assert.equal(ctx.events.at(-1).kind, 'chat');
+  assert.notEqual(ctx.events.at(-1).meta.path, 'project_request');
+  assert.equal(ctx.calls.ai.at(-1).text, 'i need help with my email');
+
+  // Plain questions go to the AI and never call the classifier or the relay.
+  classified.length = 0;
+  for (const question of ['what is a document?', 'how do I make a song?', 'tell me about cats']) {
+    await sendSlack(ctx.baseUrl, question, `Ev-meaning-q-${question.length}`);
+    await ctx.app.locals.waitForIdle();
+    assert.equal(ctx.calls.ai.at(-1).text, question, question);
+    assert.equal(ctx.events.at(-1).kind, 'chat', question);
+    assert.notEqual(ctx.events.at(-1).meta.path, 'project_request', question);
+  }
+  assert.deepEqual(classified, []);
+});
+
+test('Slack cartoon build request goes to the project relay and logs the event, not the AI', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () =>
+      'Project started. I will create a 2-minute animated cartoon featuring robots and humans.',
+  });
+  t.after(ctx.close);
+
+  const cases = [
+    'make me a 2-minute animated cartoon featuring robots and humans',
+    'create a 2-minute animated cartoon featuring robots and humans',
+    'cartoon of robots and humans',
+    'a 2-minute animated cartoon about robots',
+  ];
+  let index = 0;
+  for (const text of cases) {
+    index += 1;
+    await sendSlack(ctx.baseUrl, text, `Ev-cartoon-project-${index}`);
+    await ctx.app.locals.waitForIdle();
+    const posted = ctx.calls.postMessage.at(-1);
+    const expected = `PROJECT REQUEST: ${text}\nGot it. I sent this to Freebuff. I'll tell you when it is under way.`;
+    assert.equal(posted.text, expected, text);
+    assert.match(posted.text, /^PROJECT REQUEST: /, text);
+    const row = ctx.events.at(-1);
+    assert.equal(row.kind, 'project_request', text);
+    assert.equal(row.meta.path, 'project_request', text);
+    assert.equal(row.answer, expected, text);
+  }
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.events.length, cases.length);
+});
+
+test('Slack project status question reports only the real record or says none was sent', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () =>
+      'The script is finished and the storyboard is sketched. Voice-over talent has been booked.',
+    slackHistory: async () => ({
+      ok: true,
+      rows: [],
+      context: '',
+    }),
+  });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'what happen with our project', 'Ev-project-status-none');
+  await ctx.app.locals.waitForIdle();
+  const noRecordReply = ctx.calls.postMessage.at(-1).text;
+  assert.match(noRecordReply, /No project request was sent, and nothing is being built\./i);
+  assert.equal(/team has begun|voice-over|script is finished|storyboard|rough cut|booked/i.test(noRecordReply), false);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.events.at(-1).kind, 'chat');
+  assert.equal(ctx.events.at(-1).meta.path, 'project_record');
+
+  // With a real relayed record, the reply reports only the request text and
+  // sent time, and never adds progress words.
+  const recordCtx = await startTestServer({
+    ai: async () => 'Should not be used.',
+    slackHistory: async () => ({
+      ok: true,
+      rows: [
+        {
+          kind: 'project_request',
+          question: 'make me a cartoon of robots',
+          answer:
+            'PROJECT REQUEST: make me a cartoon of robots\nGot it. I sent this to Freebuff. I\'ll tell you when it is under way.',
+          ts: '2026-12-28T10:51:00Z',
+        },
+      ],
+      context: 'project context',
+    }),
+  });
+  t.after(recordCtx.close);
+
+  await sendSlack(recordCtx.baseUrl, 'what happened with our project', 'Ev-project-status-record');
+  await recordCtx.app.locals.waitForIdle();
+  const recordReply = recordCtx.calls.postMessage.at(-1).text;
+  assert.match(recordReply, /make me a cartoon of robots/);
+  assert.match(recordReply, /2026-12-28T10:51:00Z/);
+  assert.equal(/team has begun|voice-over|script is finished|storyboard|rough cut|booked/i.test(recordReply), false);
+  assert.equal(recordCtx.calls.ai.length, 0);
+  assert.equal(recordCtx.events.at(-1).meta.path, 'project_record');
+});
+
+test('AI replies that invent project progress are blocked and replaced with an honest line', async (t) => {
+  const fakeReplies = [
+    'The animation team has begun building the key-frame models.',
+    'Voice-over talent has been booked for the film.',
+    'The script is finished and the storyboard is sketched.',
+    'The script is finished and the storyboard is sketched. Voice-over talent has been booked. The animation team has begun building the key-frame models. We expect a rough cut by early next week and the final 2-minute video with full sound within ten days.',
+  ];
+  const ctx = await startTestServer({
+    ai: async (input) => fakeReplies[Number(input.text.match(/(\d+)/)?.[1] ?? 0) - 1] ?? fakeReplies[0],
+    slackHistory: async () => ({
+      ok: true,
+      rows: [],
+      context: '',
+    }),
+  });
+  t.after(ctx.close);
+
+  for (let index = 0; index < fakeReplies.length; index += 1) {
+    await sendSlack(ctx.baseUrl, `tell me project news ${index + 1}`, `Ev-fake-progress-${index + 1}`);
+    await ctx.app.locals.waitForIdle();
+    const reply = ctx.calls.postMessage.at(-1).text;
+    assert.equal(
+      reply,
+      'Nothing is running right now, and I cannot do that work myself. I have no real project status to report.',
+      fakeReplies[index],
+    );
+    assert.equal(/team has begun|voice-over|script is finished|storyboard|rough cut|booked/i.test(reply), false);
+  }
+});
+
+test('project classifier is a short YES or NO AI call with a timeout', async () => {
+  let prompt = '';
+  const yes = createProjectRequestClassifier({
+    backupAi: {
+      async generateReply(input) {
+        prompt = input.text;
+        return 'YES';
+      },
+    },
+  });
+  assert.equal(await yes('could you help me get a poster for my yard sale'), true);
+  assert.match(prompt, /YES or NO/i);
+  assert.match(prompt, /document/);
+  assert.match(prompt, /could you help me get a poster/);
+
+  const no = createProjectRequestClassifier({
+    ai: { async generateReply() { return 'NO'; } },
+  });
+  assert.equal(await no('i need help with my email'), false);
+
+  const slow = createProjectRequestClassifier({
+    backupAi: { generateReply: () => new Promise(() => {}) },
+    timeoutMs: 20,
+  });
+  assert.equal(await slow('i need something for my wall'), false);
+  assert.equal(createProjectRequestClassifier({}), null);
+
+  assert.deepEqual(
+    await resolveProjectRequest('make me a poster for a yard sale', {
+      classifier: async () => {
+        throw new Error('classifier must not run for a clear ask');
+      },
+    }),
+    { details: 'make me a poster for a yard sale', explicit: false },
+  );
+  assert.equal(
+    await resolveProjectRequest('what is a document?', {
+      classifier: async () => {
+        throw new Error('classifier must not run for a plain question');
+      },
+    }),
+    null,
+  );
+  assert.equal(
+    await resolveProjectRequest('i need something for my wall', {
+      classifier: async () => false,
+    }),
+    null,
+  );
+});
+
+test('Slack play one picks from the last station list in that channel, and play music uses Minneapolis', async (t) => {
+  const radioCalls = [];
+  const weatherCalls = [];
+  const stations1067 = [
+    { name: '106.7 Lite FM', url: 'https://www.iheart.com/live/lite-1/', detail: 'New York, NY · 106.7 FM' },
+    { name: 'Magic 106.7', url: 'https://www.iheart.com/live/magic-1/', detail: 'Boston, MA · 106.7 FM' },
+    { name: 'XL106.7', url: 'https://www.iheart.com/live/xl-1/', detail: 'Orlando, FL · 106.7 FM' },
+  ];
+  const localStations = [
+    { name: '106.7 Lite FM', url: 'https://www.iheart.com/live/lite-1/', detail: 'New York, NY · 106.7 FM' },
+    { name: 'KCMP 89.3 The Current', url: 'https://www.iheart.com/live/kcmp-1/', detail: 'Minneapolis, MN · 89.3 FM' },
+    { name: 'KQQL Kool 108', url: 'https://www.iheart.com/live/kool-1/', detail: 'Minneapolis, MN · 107.9 FM' },
+  ];
+  const ctx = await startTestServer({
+    webhookOptions: {
+      radioLookup: async (query) => {
+        radioCalls.push(query);
+        return query === 'minneapolis' ? localStations : stations1067;
+      },
+      weatherLookup: async (city) => {
+        weatherCalls.push(city);
+        return { temperature: 30, phrase: 'clear', place: 'Minneapolis' };
+      },
+    },
+  });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'Play 106.7', 'Ev-radio-1');
+  await ctx.app.locals.waitForIdle();
+  let posted = ctx.calls.postMessage.at(-1).text;
+  assert.match(posted, /iHeartRadio matches:/);
+  assert.match(posted, /1\. <https:\/\/www\.iheart\.com\/live\/lite-1\/\|106\.7 Lite FM> — New York, NY/);
+  assert.match(posted, /2\. <https:\/\/www\.iheart\.com\/live\/magic-1\/\|Magic 106\.7>/);
+  assert.match(posted, /3\. <https:\/\/www\.iheart\.com\/live\/xl-1\/\|XL106\.7>/);
+  assert.deepEqual(radioCalls, ['106.7']);
+
+  const picks = [
+    ['Play one', '106.7 Lite FM'],
+    ['play number 2', 'Magic 106.7'],
+    ['the first one', '106.7 Lite FM'],
+    ['play that one', '106.7 Lite FM'],
+    ['open link 3', 'XL106.7'],
+    ['play three', 'XL106.7'],
+  ];
+  let eventIndex = 1;
+  for (const [text, name] of picks) {
+    eventIndex += 1;
+    await sendSlack(ctx.baseUrl, text, `Ev-radio-pick-${eventIndex}`);
+    await ctx.app.locals.waitForIdle();
+    posted = ctx.calls.postMessage.at(-1).text;
+    assert.match(
+      posted,
+      /^Playing: <https:\/\/www\.iheart\.com\/live\//,
+      text,
+    );
+    assert.match(posted, new RegExp(name.replace('.', '\\.')), text);
+  }
+  assert.deepEqual(radioCalls, ['106.7'], 'picks never search again');
+
+  // Another channel has no list yet, so "play one" asks and does not search.
+  await sendSlack(ctx.baseUrl, 'play one', 'Ev-radio-other', { channel: 'D2' });
+  await ctx.app.locals.waitForIdle();
+  assert.match(ctx.calls.postMessage.at(-1).text, /do not have a station list/i);
+  assert.equal(ctx.calls.postMessage.at(-1).channel, 'D2');
+  assert.deepEqual(radioCalls, ['106.7']);
+
+  // "play music" uses Minneapolis stations only and keeps the list format.
+  await sendSlack(ctx.baseUrl, 'play music', 'Ev-radio-music');
+  await ctx.app.locals.waitForIdle();
+  posted = ctx.calls.postMessage.at(-1).text;
+  assert.match(posted, /iHeartRadio matches:/);
+  assert.match(posted, /KCMP 89\.3 The Current/);
+  assert.match(posted, /KQQL Kool 108/);
+  assert.doesNotMatch(posted, /106\.7 Lite FM/);
+  assert.equal(radioCalls[1], 'minneapolis');
+
+  await sendSlack(ctx.baseUrl, 'play 2', 'Ev-radio-local-pick');
+  await ctx.app.locals.waitForIdle();
+  posted = ctx.calls.postMessage.at(-1).text;
+  assert.match(
+    posted,
+    /^Playing: <https:\/\/www\.iheart\.com\/live\/kool-1\/\|KQQL Kool 108>/,
+  );
+
+  // A temperature ask with no city answers for Minneapolis right away.
+  await sendSlack(ctx.baseUrl, 'yes i need to know the curretn temp', 'Ev-weather-1');
+  await ctx.app.locals.waitForIdle();
+  assert.deepEqual(weatherCalls, ['Minneapolis']);
+  assert.match(
+    ctx.calls.postMessage.at(-1).text,
+    /It is 30 degrees and clear in Minneapolis right now\./,
+  );
 });
 
 test('a project reply uses the real Slack DM chat.postMessage shape', async () => {
@@ -761,7 +1268,10 @@ test('phone path is truthful: fast_path, dialogflow set answer, ai fallback, and
     ],
   });
   assert.equal(setCtx.calls.ai.length, 0);
-  assert.equal(setCtx.events[0].answer, 'Paris.');
+  assert.equal(
+    setCtx.events[0].answer,
+    'You said: what is the capital of France\nParis.',
+  );
   assert.equal(setCtx.events[0].meta.path, 'dialogflow');
 
   // Fallback intent: the AI answers and logs ai.
@@ -781,7 +1291,10 @@ test('phone path is truthful: fast_path, dialogflow set answer, ai fallback, and
     ],
   });
   assert.equal(aiCtx.calls.ai.length, 1);
-  assert.equal(aiCtx.events[0].answer, 'AI fallback answer.');
+  assert.equal(
+    aiCtx.events[0].answer,
+    'You said: what is the capital of France\nAI fallback answer.',
+  );
   assert.equal(aiCtx.events[0].meta.path, 'ai');
 
   // Fallback intent and the AI fails: the Dialogflow reply is used and logs dialogflow.
@@ -803,7 +1316,10 @@ test('phone path is truthful: fast_path, dialogflow set answer, ai fallback, and
     ],
   });
   assert.equal(failCtx.calls.ai.length, 1);
-  assert.equal(failCtx.events[0].answer, 'Paris.');
+  assert.equal(
+    failCtx.events[0].answer,
+    'You said: what is the capital of France\nParis.',
+  );
   assert.equal(failCtx.events[0].meta.path, 'dialogflow');
 });
 

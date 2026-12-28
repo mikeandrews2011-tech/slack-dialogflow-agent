@@ -288,7 +288,10 @@ test('the Talk live button stays off channels, threads, other users, help, and e
 
   entry = makeContext();
   await processSlackEvent(dmEvent('help'), entry.context);
-  assert.equal(entry.calls.postMessage[0].text, HELP_REPLY);
+  assert.equal(
+    entry.calls.postMessage[0].text,
+    `${HELP_REPLY}`,
+  );
   cases.push(['help', entry.calls.postMessage[0]]);
 
   entry = makeContext({
@@ -299,7 +302,10 @@ test('the Talk live button stays off channels, threads, other users, help, and e
     },
   });
   await processSlackEvent(dmEvent('what time is it'), entry.context);
-  assert.equal(entry.calls.postMessage[0].text, DIALOGFLOW_ERROR_REPLY);
+  assert.equal(
+    entry.calls.postMessage[0].text,
+    `${DIALOGFLOW_ERROR_REPLY}`,
+  );
   cases.push(['error', entry.calls.postMessage[0]]);
 
   for (const [label, message] of cases) {

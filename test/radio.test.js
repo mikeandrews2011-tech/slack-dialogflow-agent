@@ -3,14 +3,21 @@ import test from 'node:test';
 
 import {
   buildIheartSearchUrl,
+  createStationListStore,
+  DEFAULT_STATION_QUERY,
   extractStations,
+  filterLocalStations,
+  formatSelectedStation,
   formatStationResults,
   IHEART_HOME_URL,
+  isDefaultStationQuery,
   lookupIheartStations,
   normalizeStationQuery,
+  parseStationSelection,
   RadioError,
   STATION_EMPTY_QUERY_REPLY,
   STATION_NOT_FOUND_REPLY,
+  STATION_PICK_NO_LIST_REPLY,
   STATION_SEARCH_FAILED_REPLY,
 } from '../src/radio.js';
 import { createToolbox } from '../src/tools.js';
@@ -32,6 +39,155 @@ test('normalizeStationQuery strips the play and iheart words', () => {
   assert.equal(normalizeStationQuery('play z100 chicago on iheart'), 'z100 chicago');
   assert.equal(normalizeStationQuery('WHTZ'), 'WHTZ');
   assert.equal(normalizeStationQuery('   '), '');
+});
+
+test('parseStationSelection reads one, numbers, ordinals, that one, and open link', () => {
+  const accepted = [
+    ['Play one', 1, false],
+    ['play 1', 1, false],
+    ['play number 1', 1, false],
+    ['the first one', 1, false],
+    ['play that one', 1, false],
+    ['play 2', 2, false],
+    ['Play number 2', 2, false],
+    ['the second one', 2, false],
+    ['play three', 3, false],
+    ['open link 1', 1, true],
+    ['Open link 3', 3, true],
+  ];
+  for (const [text, index, open] of accepted) {
+    assert.deepEqual(parseStationSelection(text), { index, open }, text);
+  }
+  for (const text of [
+    'play 106.7',
+    'play z100',
+    'play music',
+    'play rock',
+    'open example.com',
+    'make a list of one',
+    'play 90s',
+    '',
+  ]) {
+    assert.equal(parseStationSelection(text), null, text);
+  }
+});
+
+test('isDefaultStationQuery finds no-name asks and filterLocalStations keeps Minnesota', () => {
+  for (const text of ['', 'play', 'Play music', 'play some music', 'play songs', 'music', 'iheart', 'play anything']) {
+    assert.equal(isDefaultStationQuery(normalizeStationQuery(text)), true, text);
+  }
+  for (const text of ['z100 chicago', '106.7', '90s', 'rock', 'minneapolis']) {
+    assert.equal(isDefaultStationQuery(normalizeStationQuery(text)), false, text);
+  }
+  const filtered = filterLocalStations([
+    { name: '106.7 Lite FM', detail: 'New York, NY · 106.7 FM' },
+    { name: 'KCMP', detail: 'Minneapolis, MN · 89.3 FM' },
+    { name: 'KDWB', detail: 'St. Paul, MN · 101.3 FM' },
+  ]);
+  assert.deepEqual(filtered.map((item) => item.name), ['KCMP', 'KDWB']);
+});
+
+test('formatSelectedStation uses a Slack link on Slack and words on a call', () => {
+  const station = {
+    name: 'Magic 106.7',
+    url: 'https://www.iheart.com/live/magic-1/',
+    detail: 'Boston, MA · 106.7 FM',
+  };
+  assert.equal(
+    formatSelectedStation(station, { slackLinks: true }),
+    'Playing: <https://www.iheart.com/live/magic-1/|Magic 106.7> — Boston, MA · 106.7 FM',
+  );
+  assert.equal(
+    formatSelectedStation(station),
+    'Playing Magic 106.7, Boston, MA, 106.7 FM.',
+  );
+});
+
+test('station list store keeps one list per chat and drops old lists', () => {
+  let now = 1000;
+  const store = createStationListStore({ ttlMs: 5000, now: () => now });
+  const stations = [
+    { name: 'One', url: 'https://www.iheart.com/live/one-1/', detail: 'Minneapolis, MN' },
+    { name: 'Two', url: 'https://www.iheart.com/live/two-2/', detail: 'Boston, MA' },
+  ];
+  store.save('D1', stations);
+  assert.deepEqual(store.get('D1').map((item) => item.name), ['One', 'Two']);
+  assert.deepEqual(store.get('D2'), []);
+  now += 6000;
+  assert.deepEqual(store.get('D1'), []);
+  assert.equal(STATION_PICK_NO_LIST_REPLY.includes('station list'), true);
+  assert.equal(DEFAULT_STATION_QUERY, 'minneapolis');
+});
+
+test('iheart_station saves the shown list for that conversation', async () => {
+  const store = createStationListStore();
+  const toolbox = createToolbox({
+    stationListStore: store,
+    iheartSearch: async () => [
+      { name: 'KCMP', url: 'https://www.iheart.com/live/kcmp-1/', detail: 'Minneapolis, MN · 89.3 FM' },
+      { name: 'Kool 108', url: 'https://www.iheart.com/live/kool-1/', detail: 'Minneapolis, MN · 107.9 FM' },
+    ],
+    logger: silentLogger,
+  });
+  await toolbox.run('iheart_station', { query: 'minneapolis' }, { userId: 'U1', conversationKey: 'D1' });
+  assert.deepEqual(store.get('D1').map((item) => item.name), ['KCMP', 'Kool 108']);
+  assert.deepEqual(store.get('D2'), []);
+});
+
+test('lookupIheartStations turns play music into local Minneapolis stations only', async () => {
+  const requests = [];
+  const fetchImpl = async (url) => {
+    requests.push(url);
+    const parsed = new URL(url);
+    if (parsed.hostname === 'api.iheart.com') {
+      return jsonResponse({
+        stations: [
+          { id: 1, name: 'KCMP 89.3', frequency: '89.3', callLetters: 'KCMP-FM' },
+          { id: 2, name: '106.7 Lite FM', frequency: '106.7', callLetters: 'WLTW-FM' },
+        ],
+      });
+    }
+    if (parsed.pathname === '/api/v2/content/liveStations/1') {
+      return jsonResponse({
+        hits: [
+          {
+            id: 1,
+            name: 'KCMP 89.3',
+            freq: '89.3',
+            band: 'FM',
+            callLetters: 'KCMP-FM',
+            markets: [{ city: 'Minneapolis', stateAbbreviation: 'MN', primary: true }],
+          },
+        ],
+      });
+    }
+    if (parsed.pathname === '/api/v2/content/liveStations/2') {
+      return jsonResponse({
+        hits: [
+          {
+            id: 2,
+            name: '106.7 Lite FM',
+            freq: '106.7',
+            band: 'FM',
+            callLetters: 'WLTW-FM',
+            markets: [{ city: 'New York', stateAbbreviation: 'NY', primary: true }],
+          },
+        ],
+      });
+    }
+    if (parsed.hostname === 'www.iheart.com' && parsed.pathname === '/live/1/') {
+      return new Response(null, { status: 301, headers: { location: '/live/kcmp-1/' } });
+    }
+    if (parsed.hostname === 'www.iheart.com' && parsed.pathname === '/live/2/') {
+      return new Response(null, { status: 301, headers: { location: '/live/lite-1/' } });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const stations = await lookupIheartStations('play music', { fetchImpl });
+  assert.deepEqual(stations.map((item) => item.name), ['KCMP 89.3']);
+  const search = new URL(requests.find((url) => new URL(url).hostname === 'api.iheart.com'));
+  assert.equal(search.searchParams.get('keywords'), 'minneapolis');
 });
 
 test('formatStationResults uses Slack links with a name and one line detail', () => {

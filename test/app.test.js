@@ -7,6 +7,7 @@ import { createApp } from '../src/app.js';
 import { DIALOGFLOW_ERROR_REPLY } from '../src/bot.js';
 import { SMART_FALLBACK_REPLY } from '../src/brain.js';
 import { HELP_REPLY } from '../src/help.js';
+import { NO_REAL_SOURCE_REPLY } from '../src/reply-links.js';
 import { AUDIO_FAILURE_REPLY, MAX_AUDIO_BYTES } from '../src/transcribe.js';
 
 const SIGNING_SECRET = 'test-signing-secret';
@@ -40,6 +41,9 @@ async function startTestServer({
   uploadFile,
   transcribe,
   downloadFile,
+  urlFetch,
+  urlLookup,
+  linkCheckTimeoutMs,
 } = {}) {
   const calls = {
     detectIntent: [],
@@ -51,6 +55,7 @@ async function startTestServer({
     uploadFile: [],
     transcribe: [],
     downloadFile: [],
+    urlFetch: [],
   };
 
   const dialogflow = {
@@ -139,6 +144,16 @@ async function startTestServer({
         return uploadFile(file);
       }
     },
+    ...(urlFetch
+      ? {
+          urlFetch: async (url, init) => {
+            calls.urlFetch.push({ url, init });
+            return urlFetch(url, init);
+          },
+        }
+      : {}),
+    ...(urlLookup ? { urlLookup } : {}),
+    ...(linkCheckTimeoutMs ? { linkCheckTimeoutMs } : {}),
     logger: silentLogger,
   });
 
@@ -276,7 +291,7 @@ test('DM goes to Dialogflow and the reply is posted back to the DM', async (t) =
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
-      text: AGENT_REPLY,
+      text: `${AGENT_REPLY}`,
       threadTs: undefined,
     },
   ]);
@@ -295,7 +310,7 @@ test('channel mention strips the bot mention and replies in a thread', async (t)
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'C1',
-      text: AGENT_REPLY,
+      text: `${AGENT_REPLY}`,
       threadTs: '1700000000.000200',
     },
   ]);
@@ -372,7 +387,7 @@ test('posts a short error reply when Dialogflow fails', async (t) => {
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
-      text: DIALOGFLOW_ERROR_REPLY,
+      text: `${DIALOGFLOW_ERROR_REPLY}`,
       threadTs: undefined,
     },
   ]);
@@ -397,7 +412,7 @@ test('Slack uses the smart model first even when Dialogflow has a set answer', a
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
-      text: MODEL_REPLY,
+      text: `${MODEL_REPLY}`,
       threadTs: undefined,
     },
   ]);
@@ -428,7 +443,7 @@ test('Slack asks the smart model first for a normal question', async (t) => {
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
-      text: MODEL_REPLY,
+      text: `${MODEL_REPLY}`,
       threadTs: undefined,
     },
   ]);
@@ -454,7 +469,7 @@ test('does not post the Dialogflow fallback text when the model fails', async (t
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
-      text: SMART_FALLBACK_REPLY,
+      text: `${SMART_FALLBACK_REPLY}`,
       threadTs: undefined,
     },
   ]);
@@ -477,7 +492,7 @@ test('does not post the Dialogflow fallback text when no model key is set', asyn
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
-      text: SMART_FALLBACK_REPLY,
+      text: `${SMART_FALLBACK_REPLY}`,
       threadTs: undefined,
     },
   ]);
@@ -552,7 +567,11 @@ test('a reply that is not yes or no drops the draft and goes to the smart model'
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
   assert.equal(ctx.calls.ai.length, 1);
   assert.deepEqual(ctx.calls.postMessage, [
-    { channel: 'D1', text: MODEL_REPLY, threadTs: undefined },
+    {
+      channel: 'D1',
+      text: `${MODEL_REPLY}`,
+      threadTs: undefined,
+    },
   ]);
 });
 
@@ -599,10 +618,13 @@ test('say that out loud uploads a voice clip in the same DM after a reply', asyn
     'Voice clip of my last reply.',
   );
   assert.equal(ctx.calls.postMessage.length, 1);
-  assert.equal(ctx.calls.postMessage[0].text, MODEL_REPLY);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    `${MODEL_REPLY}`,
+  );
 });
 
-test('plain fallback questions use Groq first and skip Gemini', async (t) => {
+test('plain fallback questions use Gemini first and skip Groq', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({
       reply: FALLBACK_REPLY,
@@ -615,47 +637,80 @@ test('plain fallback questions use Groq first and skip Gemini', async (t) => {
 
   await sendSlackRequest(
     ctx.baseUrl,
-    dmPayload({ eventId: 'Ev-groq-1', text: 'what is the capital of France?' }),
+    dmPayload({ eventId: 'Ev-gemini-1', text: 'what is the capital of France?' }),
   );
   await ctx.app.locals.waitForIdle();
 
-  assert.equal(ctx.calls.backupAi.length, 1);
-  assert.equal(ctx.calls.backupAi[0].text, 'what is the capital of France?');
-  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai[0].text, 'what is the capital of France?');
+  assert.equal(ctx.calls.backupAi.length, 0);
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
-      text: 'Groq answer to: what is the capital of France?',
+      text: 'Gemini answer.',
       threadTs: undefined,
     },
   ]);
 });
 
-test('Groq failures fall back to Gemini', async (t) => {
+test('Gemini failures fall back to Groq', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({
       reply: FALLBACK_REPLY,
       isFallback: true,
     }),
-    ai: async () => MODEL_REPLY,
-    backupAi: async () => {
-      throw new Error('mock Groq outage');
+    ai: async () => {
+      throw new Error('mock Gemini outage');
     },
+    backupAi: async ({ text }) => `Groq backup to: ${text}`,
   });
   t.after(ctx.close);
 
   await sendSlackRequest(
     ctx.baseUrl,
-    dmPayload({ eventId: 'Ev-groq-fail-1', text: 'explain gravity in simple words' }),
+    dmPayload({ eventId: 'Ev-gemini-fail-1', text: 'explain gravity in simple words' }),
   );
   await ctx.app.locals.waitForIdle();
 
-  assert.equal(ctx.calls.backupAi.length, 1);
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].text, 'explain gravity in simple words');
+  assert.equal(ctx.calls.backupAi.length, 1);
+  assert.equal(ctx.calls.backupAi[0].text, 'explain gravity in simple words');
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
   assert.deepEqual(ctx.calls.postMessage, [
-    { channel: 'D1', text: MODEL_REPLY, threadTs: undefined },
+    {
+      channel: 'D1',
+      text: 'Groq backup to: explain gravity in simple words',
+      threadTs: undefined,
+    },
+  ]);
+});
+
+test('tool requests skip Groq when Gemini fails', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => {
+      throw new Error('mock Gemini outage');
+    },
+    backupAi: async () => 'Groq should not answer this.',
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-tool-fail-1', text: 'check my email' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.backupAi.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.deepEqual(ctx.calls.postMessage, [
+    {
+      channel: 'D1',
+      text: 'Sorry, I could not answer that right now. Please try again.',
+      threadTs: undefined,
+    },
   ]);
 });
 
@@ -703,7 +758,7 @@ test('a DM voice clip is transcribed and answered through the normal brain', asy
       isFallback: true,
     }),
     ai: async () => 'Gemini answer.',
-    backupAi: async ({ text }) => `Groq answer to: ${text}`,
+    backupAi: async () => 'Groq should not answer this.',
     transcribe: async () => 'what is the capital of France?',
     downloadFile: async () => Buffer.from('fake-audio-bytes'),
   });
@@ -722,13 +777,13 @@ test('a DM voice clip is transcribed and answered through the normal brain', asy
   assert.equal(ctx.calls.transcribe[0].mimeType, 'audio/webm');
   assert.equal(ctx.calls.transcribe[0].filename, 'audio-clip.webm');
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
-  assert.equal(ctx.calls.backupAi.length, 1);
-  assert.equal(ctx.calls.backupAi[0].text, 'what is the capital of France?');
-  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai[0].text, 'what is the capital of France?');
+  assert.equal(ctx.calls.backupAi.length, 0);
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
-      text: 'Groq answer to: what is the capital of France?',
+      text: 'Gemini answer.',
       threadTs: undefined,
     },
   ]);
@@ -752,7 +807,7 @@ test('a voice clip with no file_share subtype still works and keeps a thread', a
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
-      text: AGENT_REPLY,
+      text: `${AGENT_REPLY}`,
       threadTs: '1700000000.000100',
     },
   ]);
@@ -890,6 +945,84 @@ test('bot messages with voice clips are still ignored', async (t) => {
   assert.equal(ctx.calls.postMessage.length, 0);
 });
 
+test('Slack AI reply with a made-up URL is replaced by an honest line', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () =>
+      'Jeff Andrews is a director at Little Sprouts Child Care. See https://www.littlesproutsmn.com/team/jeff-andrews',
+    urlFetch: async () => new Response('not found', { status: 404 }),
+    urlLookup: async () => [{ address: '93.184.216.34' }],
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-fake-link-1', text: 'find a picture of Jeff Andrews in Minnesota' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.urlFetch.length, 1);
+  assert.equal(
+    ctx.calls.urlFetch[0].url,
+    'https://www.littlesproutsmn.com/team/jeff-andrews',
+  );
+  assert.equal(ctx.calls.postMessage.length, 1);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    `${NO_REAL_SOURCE_REPLY}`,
+  );
+  assert.doesNotMatch(ctx.calls.postMessage[0].text, /https?:\/\//);
+});
+
+test('Slack AI reply with a made-up Markdown image URL is replaced', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => 'Here is his photo: ![Jeff Andrews](https://www.savagefitnessmn.com/team/jeff-andrews.jpg)',
+    urlFetch: async () => {
+      throw new Error('domain does not resolve');
+    },
+    urlLookup: async () => {
+      throw new Error('domain does not resolve');
+    },
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-fake-image-1', text: 'find a picture of Jeff Andrews' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.postMessage.length, 1);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    `${NO_REAL_SOURCE_REPLY}`,
+  );
+  assert.doesNotMatch(ctx.calls.postMessage[0].text, /savagefitnessmn/);
+});
+
+test('Slack AI reply with a real verified URL passes through', async (t) => {
+  const verifiedUrl = 'https://example.com/people/jeff-andrews';
+  const ctx = await startTestServer({
+    ai: async () => `Here is the page: ${verifiedUrl}`,
+    urlFetch: async () => new Response('ok', { status: 200 }),
+    urlLookup: async () => [{ address: '93.184.216.34' }],
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-real-link-1', text: 'find a page about Jeff Andrews' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.urlFetch.length, 1);
+  assert.equal(ctx.calls.urlFetch[0].url, verifiedUrl);
+  assert.equal(ctx.calls.postMessage.length, 1);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    `Here is the page: ${verifiedUrl}`,
+  );
+});
+
 test('help and commands questions get the real command list before Dialogflow', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({
@@ -914,8 +1047,16 @@ test('help and commands questions get the real command list before Dialogflow', 
   assert.equal(ctx.calls.detectIntentDetailed.length, 0);
   assert.equal(ctx.calls.ai.length, 0);
   assert.deepEqual(ctx.calls.postMessage, [
-    { channel: 'D1', text: HELP_REPLY, threadTs: undefined },
-    { channel: 'D1', text: HELP_REPLY, threadTs: undefined },
+    {
+      channel: 'D1',
+      text: `${HELP_REPLY}`,
+      threadTs: undefined,
+    },
+    {
+      channel: 'D1',
+      text: `${HELP_REPLY}`,
+      threadTs: undefined,
+    },
   ]);
 });
 

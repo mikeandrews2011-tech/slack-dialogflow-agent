@@ -404,6 +404,38 @@ function createSessionId(parts) {
   return createHash('sha256').update(parts.join(':')).digest('hex').slice(0, 32);
 }
 
+function isImageAttachment(file) {
+  if (!file || typeof file !== 'object') {
+    return false;
+  }
+  const mime = String(file.mimetype ?? file.mime_type ?? '').toLowerCase();
+  if (mime.startsWith('image/')) {
+    return true;
+  }
+  const type = String(file.filetype ?? '').toLowerCase();
+  return ['bmp', 'gif', 'heic', 'jpeg', 'jpg', 'png', 'tiff', 'webp'].includes(
+    type,
+  );
+}
+
+// One short line for each image attachment so the relay knows what came with
+// the request. Slack's permalink opens the file; url_private is the backup.
+function imageAttachmentNote(files) {
+  const lines = [];
+  for (const file of Array.isArray(files) ? files : []) {
+    if (!isImageAttachment(file)) {
+      continue;
+    }
+    const rawName = String(file.name ?? file.title ?? 'image')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const name = rawName.slice(0, 100) || 'image';
+    const link = String(file.permalink ?? file.url_private ?? '').trim();
+    lines.push(link ? `Attached image: ${name} (${link})` : `Attached image: ${name}`);
+  }
+  return lines.join('\n');
+}
+
 function stripBotMentions(text) {
   return String(text ?? '')
     .replace(/<@[^>]+>/g, ' ')
@@ -468,6 +500,7 @@ export function extractSlackMessage(payload) {
     const files = Array.isArray(event.files) ? event.files : [];
     const audioFile = files.find(isSupportedAudioFile) ?? null;
     const unsupportedAudio = !audioFile && files.some(isAudioLikeFile);
+    const imageNote = imageAttachmentNote(files);
 
     if (!event.channel || (!text && !audioFile && !unsupportedAudio)) {
       return null;
@@ -483,6 +516,7 @@ export function extractSlackMessage(payload) {
         ? `${event.channel}:${event.thread_ts}`
         : event.channel,
       sessionId: createSessionId([teamId, 'im', event.channel, user]),
+      ...(imageNote ? { imageNote } : {}),
     };
 
     // A voice clip or audio file with no text goes to speech-to-text.
@@ -750,7 +784,11 @@ export async function processSlackEvent(
       })
     : null;
   if (projectRequest) {
-    const details = projectRequest.details;
+    // Image attachments go with the request text so the relay gets the file
+    // link and not only the words.
+    const details = [projectRequest.details, message.imageNote]
+      .filter(Boolean)
+      .join('\n');
     const projectReply = buildProjectRequestReply(details);
     logEvent({
       kind: 'project_request',

@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  BBC_NEWS_RSS_URL,
   buildDuckDuckGoUrl,
   buildGoogleNewsRssUrl,
+  buildNewsFeeds,
+  NPR_NEWS_RSS_URL,
   parseDuckDuckGo,
   parseNewsRss,
   searchDuckDuckGo,
   searchNews,
+  searchNewsItems,
   searchWeb,
 } from '../src/search.js';
 
@@ -161,7 +165,12 @@ test('searchWeb uses news first for current news and falls back to DuckDuckGo', 
       );
     },
   });
-  assert.deepEqual(fallbackUrls, ['news.google.com', 'api.duckduckgo.com']);
+  assert.deepEqual(fallbackUrls, [
+    'news.google.com',
+    'feeds.npr.org',
+    'feeds.bbci.co.uk',
+    'api.duckduckgo.com',
+  ]);
   assert.match(fallback, /Today is quiet/);
 });
 
@@ -184,4 +193,116 @@ test('searchWeb uses DuckDuckGo first for a factual question', async () => {
   });
   assert.deepEqual(urls, ['api.duckduckgo.com']);
   assert.match(result, /Docker is a tool for containers/);
+});
+
+const NPR_RSS = `<?xml version="1.0"?>
+<rss><channel>
+<item>
+  <title>NPR headline one</title>
+  <pubDate>Sat, 26 Dec 2026 15:00:00 GMT</pubDate>
+</item>
+<item>
+  <title>NPR headline two</title>
+</item>
+</channel></rss>`;
+
+const BBC_RSS = `<?xml version="1.0"?>
+<rss><channel>
+<item>
+  <title>BBC headline one</title>
+  <pubDate>Sat, 26 Dec 2026 16:00:00 GMT</pubDate>
+</item>
+</channel></rss>`;
+
+test('buildNewsFeeds puts Google News first, then NPR, then BBC', () => {
+  const feeds = buildNewsFeeds('current news');
+  assert.deepEqual(
+    feeds.map((feed) => feed.name),
+    ['Google News', 'NPR', 'BBC'],
+  );
+  assert.equal(feeds[0].url, buildGoogleNewsRssUrl('current news'));
+  assert.equal(feeds[1].url, NPR_NEWS_RSS_URL);
+  assert.equal(feeds[2].url, BBC_NEWS_RSS_URL);
+  assert.equal(NPR_NEWS_RSS_URL, 'https://feeds.npr.org/1001/rss.xml');
+  assert.equal(BBC_NEWS_RSS_URL, 'https://feeds.bbci.co.uk/news/rss.xml');
+});
+
+test('news search uses NPR when Google News fails or returns no items', async () => {
+  const requested = [];
+  const items = await searchNewsItems('current news', {
+    fetchImpl: async (url) => {
+      const host = new URL(url).hostname;
+      requested.push(host);
+      if (host === 'news.google.com') {
+        return new Response('Sorry...', { status: 429 });
+      }
+      if (host === 'feeds.npr.org') {
+        return new Response(NPR_RSS, { status: 200 });
+      }
+      return new Response(BBC_RSS, { status: 200 });
+    },
+  });
+  assert.deepEqual(requested, ['news.google.com', 'feeds.npr.org']);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].title, 'NPR headline one');
+
+  // An empty Google News feed also falls through to NPR.
+  requested.length = 0;
+  const emptyGoogle = await searchNewsItems('current news', {
+    fetchImpl: async (url) => {
+      const host = new URL(url).hostname;
+      requested.push(host);
+      if (host === 'news.google.com') {
+        return new Response('<rss><channel></channel></rss>', { status: 200 });
+      }
+      return new Response(NPR_RSS, { status: 200 });
+    },
+  });
+  assert.deepEqual(requested, ['news.google.com', 'feeds.npr.org']);
+  assert.equal(emptyGoogle[0].title, 'NPR headline one');
+});
+
+test('news search uses BBC when Google News and NPR fail', async () => {
+  const requested = [];
+  const items = await searchNewsItems('current news', {
+    fetchImpl: async (url) => {
+      const host = new URL(url).hostname;
+      requested.push(host);
+      if (host === 'news.google.com') {
+        return new Response('Sorry...', { status: 429 });
+      }
+      if (host === 'feeds.npr.org') {
+        return new Response('down', { status: 503 });
+      }
+      if (host === 'feeds.bbci.co.uk') {
+        return new Response(BBC_RSS, { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+  assert.deepEqual(requested, [
+    'news.google.com',
+    'feeds.npr.org',
+    'feeds.bbci.co.uk',
+  ]);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].title, 'BBC headline one');
+});
+
+test('news search fails only when all three sources fail', async () => {
+  const requested = [];
+  await assert.rejects(
+    searchNewsItems('current news', {
+      fetchImpl: async (url) => {
+        requested.push(new URL(url).hostname);
+        return new Response('down', { status: 503 });
+      },
+    }),
+    /Google News: HTTP 503; NPR: HTTP 503; BBC: HTTP 503/,
+  );
+  assert.deepEqual(requested, [
+    'news.google.com',
+    'feeds.npr.org',
+    'feeds.bbci.co.uk',
+  ]);
 });
