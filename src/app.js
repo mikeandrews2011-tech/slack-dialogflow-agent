@@ -6,6 +6,7 @@ import {
   createConversationMemory,
   createEventDeduplicator,
   formatHeardEcho,
+  isToolJobRequest,
   postProjectRequest,
   processSlackEvent,
   resolveProjectRequest,
@@ -563,7 +564,8 @@ export function createApp({
         // Tool requests (email, calendar, search) and help skip Dialogflow,
         // like Slack. Everything else asks Dialogflow first for the spoken
         // text.
-        const smartRequest = needsSmartAnswer(text);
+        const toolJobRequest = isToolJobRequest(text);
+        const smartRequest = needsSmartAnswer(text) || toolJobRequest;
         let dialogflowResult = null;
         if (!smartRequest && !isHelpRequest(text)) {
           const dfOutcome = await withDeadline(
@@ -599,16 +601,18 @@ export function createApp({
         // then the shared brain uses Dialogflow or the AI on a fallback.
         const answerOutcome = await withDeadline(
           Promise.resolve().then(async () => {
-            try {
-              const fastOutcome = await runFastPath(text, {
-                ...sportsExtra(text, voiceMemory, memoryKey),
-                conversationKey: memoryKey,
-              });
-              if (fastOutcome?.handled && fastOutcome.reply) {
-                return { fast: true, reply: fastOutcome.reply };
+            if (!toolJobRequest) {
+              try {
+                const fastOutcome = await runFastPath(text, {
+                  ...sportsExtra(text, voiceMemory, memoryKey),
+                  conversationKey: memoryKey,
+                });
+                if (fastOutcome?.handled && fastOutcome.reply) {
+                  return { fast: true, reply: fastOutcome.reply };
+                }
+              } catch (error) {
+                logger.error('Voice fast path failed: %s', error?.message ?? error);
               }
-            } catch (error) {
-              logger.error('Voice fast path failed: %s', error?.message ?? error);
             }
             // A Dialogflow timeout or error counts as a fallback, so the AI
             // chain can still answer.
@@ -891,6 +895,7 @@ export function createApp({
       const logSource = isTelephony ? 'phone' : source || 'webhook';
       const logKind = isTelephony ? 'call' : 'webhook';
       const logQuestion = request.text.replace(/^phone:\s*/i, '');
+      const toolJobRequest = isToolJobRequest(isTelephony ? logQuestion : request.text);
 
       // Voice synthesis echo: Dialogflow sends "speak this text: ..." here
       // and reads back the rest of the text in the agent's Settings voice.
@@ -916,8 +921,9 @@ export function createApp({
         Math.max(1, webhookDeadlineMs - (Date.now() - startedAt));
 
       // Phone-only fast paths (time, music, news) skip Dialogflow and Gemini so
-      // the caller gets a quick spoken answer.
-      if (isTelephony) {
+      // the caller gets a quick spoken answer. Tool jobs skip them so the AI
+      // tool loop handles the job.
+      if (isTelephony && !toolJobRequest) {
         const fastOutcome = await withDeadline(
           Promise.resolve().then(() =>
             runFastPath(logQuestion, {
@@ -977,6 +983,7 @@ export function createApp({
           backupAi,
           memory: callMemory,
           ...(isTelephony ? { limits: webhookGeminiLimits } : {}),
+          ...(toolJobRequest ? { skipDialogflow: true } : {}),
           logger,
         }),
         remainingMs(),

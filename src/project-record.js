@@ -42,10 +42,38 @@ export function latestProjectRequest(rows) {
   return null;
 }
 
+/**
+ * Turn a BigQuery TIMESTAMP value into a normal readable time. BigQuery REST
+ * can send a timestamp as seconds in scientific notation (for example
+ * 1.798493192132E9). A value that is not a real time is dropped.
+ */
+export function normalizeRecordTime(value) {
+  const rawValue =
+    value && typeof value === 'object' && 'value' in value ? value.value : value;
+  const raw = String(rawValue ?? '').trim();
+  if (!raw) {
+    return '';
+  }
+  if (/^[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(raw)) {
+    const number = Number(raw);
+    if (!Number.isFinite(number)) {
+      return '';
+    }
+    const ms = Math.abs(number) < 1e11 ? number * 1000 : number;
+    const date = new Date(ms);
+    if (Number.isNaN(date.getTime())) {
+      return '';
+    }
+    return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
+  }
+  const date = new Date(raw);
+  return Number.isNaN(date.getTime()) ? '' : raw;
+}
+
 /** Reply that reports only the real project record text and sent time. */
 export function formatProjectRecordReply(record) {
   const details = projectDetailsFromRow(record);
-  const ts = String(record?.ts ?? '').trim();
+  const ts = normalizeRecordTime(record?.ts);
   const when = ts ? ` It was sent at ${ts}.` : '';
   return `I sent this project request: ${details}.${when} I have no other status.`;
 }

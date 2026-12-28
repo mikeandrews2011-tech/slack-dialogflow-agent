@@ -4,7 +4,7 @@ import {
   DEFAULT_BQ_TABLE,
   runBigQueryQuery,
 } from './bigquery.js';
-import { projectDetailsFromRow } from './project-record.js';
+import { normalizeRecordTime, projectDetailsFromRow } from './project-record.js';
 
 export const HISTORY_TTL_MS = 60 * 1000;
 export const HISTORY_TIMEOUT_MS = 1500;
@@ -153,12 +153,7 @@ export function createSlackHistory({
               : 'chat',
           question: clean(row?.question),
           answer: clean(row?.answer),
-          ts:
-            typeof row?.ts === 'string'
-              ? row.ts
-              : row?.ts
-                ? String(row.ts)
-                : '',
+          ts: normalizeRecordTime(row?.ts),
         }))
         .filter((row) => row.question && row.answer)
         .reverse()

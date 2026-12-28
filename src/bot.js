@@ -154,6 +154,10 @@ const CREATABLE_THINGS = [
   'resume',
   'game',
   'app',
+  'apk',
+  'program',
+  'software',
+  'application',
   'website',
   'web page',
   'web app',
@@ -175,6 +179,58 @@ const NOUN_NOT_PROJECT_RE =
 const TARGET_NOT_PROJECT_RE =
   /\b(?:lyrics|meaning|release|date|cast|trailer|price|review|reviews|recap|summary|ending|plot)\b/i;
 
+// Tool jobs belong to the bot's own tools. These patterns catch clear asks to
+// change or read a calendar, email, task list, or contacts, and clear lookups.
+// A real build ask at the start ("build an app that sends email") stays a
+// project request.
+const CALENDAR_TOOL_RE =
+  /\b(?:add|create|make|set(?:\s+up)?|schedule|put|move|reschedule|change|update|edit|cancel|delete|remove|check|list|show|find|search|look\s+up)\b(?:\s+(?:me|us))?(?:\s+(?:a|an|the|my|some|new|another|this|that|all|any))*\s+(?:cal(?:e|a)nd(?:e|a)r(?!\s+(?:app|application|website|web\s+page|program|script|bot|tool)\b)|appointments?|meetings?|events?)\b|\b(?:add|put|schedule|save|move)\b[^.!?\n]{0,50}\b(?:to|on|in)\s+(?:my\s+|the\s+)?cal(?:e|a)nd(?:e|a)r\b|\b(?:move|reschedule|change|update|edit|cancel|delete|remove|check|list|show|find|search)\b[^.!?\n]{0,40}\b(?:cal(?:e|a)nd(?:e|a)r|appointments?|meetings?|events?)\b/i;
+const EMAIL_TOOL_RE =
+  /\b(?:send|write|draft|compose|reply|reply\s+to|forward|check|read|open|show|list|search|find|look\s+up|look\s+through|delete|trash|move|archive|mark|clear)\b[^.!?\n]{0,45}\b(?:e-?mails?|gmail|inbox|mailbox|mail)\b|\b(?:write|draft|compose|create|make)\s+(?:me\s+)?(?:a|an|the|my)\s+(?:e-?mail|mail)\b|^\s*(?:please\s+)?(?:e-?mail|gmail)\b/i;
+const TASK_TOOL_RE =
+  /\b(?:add|create|make|new|save|list|show|check|complete|finish|remove|delete|update|edit|mark|clear|find|search|look\s+up)\b(?:\s+(?:me|us|off))?(?:\s+(?:a|an|the|my|some|new|another|all|any))*\s+(?:tasks?|to-?dos?)\b(?!\s+(?:list|app|manager|tracker|website|web\s+page|program|script|bot|tool)\b)/i;
+const CONTACT_TOOL_RE =
+  /\b(?:add|create|make|new|save|list|show|check|find|search|look\s+up|update|edit|delete|remove|clear)\b(?:\s+(?:me|us))?(?:\s+(?:a|an|the|my|some|new|another|all|any))*\s+contacts?\b(?!\s+(?:list|app|manager|book|website|web\s+page|program|script|bot|tool)\b)|\b(?:add|save|put)\b[^.!?\n]{0,40}\bto\s+(?:my\s+|the\s+)?contacts\b/i;
+const LOOKUP_TOOL_RE =
+  /^\s*(?:(?:please|hey|ok(?:ay)?|so)\s+)*(?:(?:can|could|would|will)\s+you\s+)?(?:look\s+(?:it\s+|something\s+|this\s+|that\s+)?up\b|look\s+for\b|search\b|find\b|google\b)/i;
+
+function startsWithBuildAsk(value) {
+  const verb = value.match(PROJECT_ASK_VERB_RE);
+  if (!verb) {
+    return false;
+  }
+  const rest = value
+    .slice(verb[0].length)
+    .trim()
+    .replace(/^(?:me|us)\s+/i, '');
+  if (!rest) {
+    return false;
+  }
+  if (
+    verb[1].toLowerCase() === 'make' &&
+    MAKE_NOT_PROJECT_RE.test(rest) &&
+    !PROJECT_MEDIA_RE.test(rest)
+  ) {
+    return false;
+  }
+  return CREATABLE_TARGET_RE.test(rest);
+}
+
+/** True when a Slack text asks the bot's own tools to do a job. */
+export function isToolJobRequest(text) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!value || startsWithBuildAsk(value)) {
+    return false;
+  }
+  return (
+    CALENDAR_TOOL_RE.test(value) ||
+    EMAIL_TOOL_RE.test(value) ||
+    TASK_TOOL_RE.test(value) ||
+    CONTACT_TOOL_RE.test(value) ||
+    LOOKUP_TOOL_RE.test(value)
+  );
+}
+
 /**
  * Return the project request details for a Slack DM text, or null when the
  * text is not a clear project request. The text is collapsed to one line so
@@ -183,6 +239,12 @@ const TARGET_NOT_PROJECT_RE =
 export function parseProjectRequest(text) {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (!value) {
+    return null;
+  }
+
+  // Calendar, email, task, contact, and lookup jobs stay with the bot's own
+  // tools. This also keeps a mixed tool job plus a song out of the relay.
+  if (isToolJobRequest(value)) {
     return null;
   }
 
@@ -263,7 +325,7 @@ const PROJECT_CLASSIFY_CUE_RE =
 /** True when the words are unclear enough to ask the short classifier. */
 export function shouldClassifyProjectRequest(text) {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim();
-  if (!value) {
+  if (!value || isToolJobRequest(value)) {
     return false;
   }
   return !PROJECT_CLASSIFY_SKIP_RE.test(value) && PROJECT_CLASSIFY_CUE_RE.test(value);
@@ -282,6 +344,7 @@ export async function resolveProjectRequest(text, { classifier } = {}) {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (
     !value ||
+    isToolJobRequest(value) ||
     typeof classifier !== 'function' ||
     !shouldClassifyProjectRequest(value)
   ) {
@@ -324,7 +387,8 @@ export function createProjectRequestClassifier({
     [
       'Sort one Slack message for a bot.',
       'Answer only YES or NO.',
-      'YES if the message asks the bot to make or create a thing, for example a picture, image, drawing, GIF, cartoon, animation, video, film, movie, app, website, song, music, jingle, document, report, letter, story, poem, poster, logo, slideshow, chart, table, checklist, or plan.',
+      'YES if the message asks the bot to make or create a thing, for example a picture, image, drawing, GIF, cartoon, animation, video, film, movie, app, APK, website, game, program, script, song, music, jingle, document, report, letter, story, poem, poster, logo, slideshow, chart, table, checklist, or plan.',
+      'NO if it asks to add, move, check, or list calendar events, send or search email, add or list tasks or contacts, or look something up. Say NO for these tool jobs even when the message also asks for a song or another small extra.',
       'NO if it is a question about something, a chat line, a lookup, or a command for another tool.',
       `Message: ${value}`,
     ].join(' ');
@@ -878,6 +942,10 @@ export async function processSlackEvent(
   const strippedVoice = stripVoiceSuffix(messageText);
   const voiceAnswer = strippedVoice.voice && Boolean(strippedVoice.text);
   const inputText = voiceAnswer ? strippedVoice.text : messageText;
+  // Tool jobs (calendar, email, tasks, contacts, lookups) skip the fast path
+  // so the AI tool loop runs them. This also keeps a mixed job like "add a
+  // calendar event and attach a song" from being answered as only a song.
+  const toolJobRequest = isToolJobRequest(inputText);
 
   async function replyToSlack(replyText, comment) {
     if (voiceAnswer) {
@@ -1032,7 +1100,7 @@ export async function processSlackEvent(
         }
         if (askTeam) {
           fastReply = WHICH_TEAM_REPLY;
-        } else if (typeof fastPath === 'function') {
+        } else if (typeof fastPath === 'function' && !toolJobRequest) {
           try {
             const fastOutcome = await fastPath(inputText, {
               slackLinks: true,
@@ -1077,7 +1145,7 @@ export async function processSlackEvent(
           // Slack: the stronger AI model answers first. Dialogflow set answers
           // are the fallback. Tool requests skip Dialogflow and go to the tools.
           aiFirst: true,
-          skipDialogflow: needsSmartAnswer(inputText),
+          skipDialogflow: needsSmartAnswer(inputText) || toolJobRequest,
           ...(loadHistory ? { loadHistory } : {}),
           ...(linkSummaries ? { linkSummaries } : {}),
           logger,

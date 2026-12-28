@@ -68,6 +68,7 @@ const GEMINI_TOOLS_PROMPT = [
   'Ask before anything that sends, deletes, or changes mail, calendar, or files. The tool returns a draft; tell the user to say yes before it is sent, saved, or changed. Never claim a draft was sent or saved.',
   'When the user asks to delete all emails that match a search, call mail_delete with query and all true. Report the exact match count the tool returns. Never claim emails were deleted until the tool confirms it.',
   'Use a tool only when it helps answer the user.',
+  'If a message mixes a calendar, email, task, contact, or lookup job with a small creative ask like a song, do the tool job first with your tools. For the creative part, give a real link from a tool result or say plainly that the bot can make it here as a project request. Never relay the whole message as a project request.',
   'After a tool result, give a short plain answer.',
   RETRY_SEARCH_RULE,
   'Never show tokens, secrets, or long IDs in Slack replies. Only include a link when it came from a tool result in this turn.',

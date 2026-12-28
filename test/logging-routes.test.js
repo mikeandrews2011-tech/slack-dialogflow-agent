@@ -9,10 +9,12 @@ import { summarizeQueryResult } from '../src/dialogflow.js';
 import {
   createConversationMemory,
   createProjectRequestClassifier,
+  isToolJobRequest,
   parseProjectRequest,
   processSlackEvent,
   resolveProjectRequest,
 } from '../src/bot.js';
+import { formatProjectRecordReply } from '../src/project-record.js';
 import { postSlackMessage } from '../src/slack.js';
 import { createToolbox } from '../src/tools.js';
 
@@ -686,6 +688,9 @@ test('Slack natural project asks skip the AI and post the two-line DM reply', as
   const cases = [
     ['make me a picture of a green house', 'make me a picture of a green house'],
     ['Make me a picture of a green house', 'Make me a picture of a green house'],
+    ['build an APK for tracking chores', 'build an APK for tracking chores'],
+    ['create a program to sort files', 'create a program to sort files'],
+    ['write a script to rename files', 'write a script to rename files'],
     ['start a project make a song', 'make a song'],
     ['make me a song in edm style', 'make me a song in edm style'],
     ['picture of a green house', 'picture of a green house'],
@@ -789,9 +794,42 @@ test('project request matcher keeps normal questions and chat asks out', () => {
     'make a list of videos',
     'make a joke about pictures',
     'make it shorter',
+    'add a calander event for 6:00 today label it dinner , i alao want you to attach a dinner song that will play',
+    'add a calendar event for 6:00 today',
+    'create a calendar event for dinner',
+    'move my 6pm event to 7',
+    'check my calendar',
+    'list my calendar events for today',
+    'send an email to bob',
+    'write an email to bob',
+    'search my email for an invoice',
+    'add a task to buy milk',
+    'list my tasks',
+    'add a contact for Sam',
+    'look up a dinner song',
+    'search for a dinner song',
+    'find me a song for dinner',
     '',
   ]) {
     assert.equal(parseProjectRequest(text), null, text);
+  }
+  for (const text of [
+    'add a calander event for 6:00 today label it dinner , i alao want you to attach a dinner song that will play',
+    'check my calendar',
+    'send an email to bob',
+    'add a task to buy milk',
+    'add a contact for Sam',
+    'look up a dinner song',
+  ]) {
+    assert.equal(isToolJobRequest(text), true, text);
+  }
+  for (const text of [
+    'build an APK for tracking chores',
+    'create a program to sort files',
+    'write a script to rename files',
+    'build an app that sends email',
+  ]) {
+    assert.equal(isToolJobRequest(text), false, text);
   }
   for (const [text, details] of [
     ['start a project', ''],
@@ -817,6 +855,9 @@ test('project request matcher keeps normal questions and chat asks out', () => {
     ['make me a picture of a green house', 'make me a picture of a green house'],
     ['can you make me a song', 'can you make me a song'],
     ['build a weather page', 'build a weather page'],
+    ['build an APK for tracking chores', 'build an APK for tracking chores'],
+    ['create a program to sort files', 'create a program to sort files'],
+    ['write a script to rename files', 'write a script to rename files'],
     ['song in edm style', 'song in edm style'],
     ['picture of a green house', 'picture of a green house'],
     ['make me a GIF of a cat', 'make me a GIF of a cat'],
@@ -935,6 +976,102 @@ test('project routing matches by meaning and uses the short classifier only for 
     assert.notEqual(ctx.events.at(-1).meta.path, 'project_request', question);
   }
   assert.deepEqual(classified, []);
+});
+
+test('calendar, email, task, contact, and lookup jobs stay on the AI tool path', async (t) => {
+  const classified = [];
+  const ctx = await startTestServer({
+    ai: async () => 'Done with the tool path.',
+    projectClassifier: async (text) => {
+      classified.push(text);
+      return true;
+    },
+  });
+  t.after(ctx.close);
+
+  const cases = [
+    'add a calander event for 6:00 today label it dinner , i alao want you to attach a dinner song that will play',
+    'create a calendar event for dinner',
+    'move my 6pm event to 7',
+    'check my calendar',
+    'list my calendar events for today',
+    'send an email to bob',
+    'write an email to bob',
+    'search my email for an invoice',
+    'add a task to buy milk',
+    'list my tasks',
+    'add a contact for Sam',
+    'look up a dinner song',
+    'search for the population of Texas',
+    'find me a good book about cats',
+  ];
+  let index = 0;
+  for (const text of cases) {
+    index += 1;
+    await sendSlack(ctx.baseUrl, text, `Ev-tool-job-${index}`);
+    await ctx.app.locals.waitForIdle();
+    const posted = ctx.calls.postMessage.at(-1);
+    const row = ctx.events.at(-1);
+    assert.ok(ctx.calls.ai.length > 0, `AI not called for ${text}`);
+    assert.equal(ctx.calls.ai.at(-1).text, text, text);
+    assert.equal(posted.text.startsWith('PROJECT REQUEST:'), false, text);
+    assert.equal(row.kind, 'chat', text);
+    assert.notEqual(row.meta.path, 'project_request', text);
+  }
+  assert.equal(classified.length, 0, 'tool jobs must skip the classifier');
+});
+
+test('project record time turns a BigQuery epoch float into a normal time', () => {
+  const reply = formatProjectRecordReply({
+    question: 'make me a cartoon of robots',
+    answer:
+      'PROJECT REQUEST: make me a cartoon of robots\nGot it. I sent this to Freebuff. I\'ll tell you when it is under way.',
+    ts: '1.798493192132E9',
+  });
+  assert.match(reply, /It was sent at 2026-12-28T\d{2}:\d{2}:\d{2}Z\./);
+  assert.equal(reply.includes('E9'), false);
+  assert.equal(reply.includes('1.798'), false);
+  const noTime = formatProjectRecordReply({
+    question: 'make me a cartoon of robots',
+    answer: 'PROJECT REQUEST: make me a cartoon of robots',
+    ts: 'not a date',
+  });
+  assert.equal(noTime.includes('sent at'), false);
+});
+
+test('phone mixed calendar and song request skips the song fast path and reaches the AI tools', async (t) => {
+  const ctx = await startTestServer({
+    ai: async () => 'Added dinner to your calendar at 6:00 PM.',
+  });
+  t.after(ctx.close);
+
+  const text =
+    'add a calander event for 6:00 today label it dinner , i alao want you to attach a dinner song that will play';
+  const response = await fetch(`${ctx.baseUrl}/dialogflow-webhook`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-webhook-token': WEBHOOK_TOKEN,
+    },
+    body: JSON.stringify({
+      session: 'projects/slack-bot-518722/agent/sessions/mixed-1',
+      queryResult: {
+        queryText: `phone: ${text}`,
+        parameters: {},
+        fulfillmentText: 'Fallback.',
+        intent: { displayName: 'Default Fallback Intent', isFallback: true },
+        intentDetectionConfidence: 1,
+      },
+      originalDetectIntentRequest: { source: 'GOOGLE_TELEPHONY' },
+    }),
+  });
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.match(body.fulfillmentText, /Added dinner to your calendar/);
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai[0].text, text);
+  assert.equal(ctx.events.at(-1).kind, 'call');
+  assert.equal(ctx.events.at(-1).meta.path, 'ai');
 });
 
 test('Slack cartoon build request goes to the project relay and logs the event, not the AI', async (t) => {
