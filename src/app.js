@@ -13,6 +13,7 @@ import {
   VOICE_PROJECT_REQUEST_SENT_REPLY,
 } from './bot.js';
 import { answerMessage, needsSmartAnswer } from './brain.js';
+import { MAX_MEMORY_MESSAGES } from './conversation-flow.js';
 import { isHelpRequest } from './help.js';
 import { DOWNLOAD_FILES, renderDownloadsPage } from './downloads.js';
 import {
@@ -198,7 +199,7 @@ export function createApp({
   const callMemory =
     webhookMemory ??
     createConversationMemory({
-      maxMessages: 6,
+      maxMessages: MAX_MEMORY_MESSAGES,
       maxConversations: WEBHOOK_MAX_CONVERSATIONS,
       ttlMs: WEBHOOK_MEMORY_TTL_MS,
     });
@@ -346,7 +347,7 @@ export function createApp({
   const voiceMemory =
     voiceOptions.memory ??
     createConversationMemory({
-      maxMessages: 8,
+      maxMessages: MAX_MEMORY_MESSAGES,
       maxConversations: WEBHOOK_MAX_CONVERSATIONS,
       ttlMs: WEBHOOK_MEMORY_TTL_MS,
     });
@@ -967,7 +968,7 @@ export function createApp({
       let reply = WEBHOOK_UNAVAILABLE_REPLY;
       const outcome = await withDeadline(
         answerMessage({
-          text: request.text,
+          text: isTelephony ? logQuestion : request.text,
           userId: request.session,
           conversationKey: request.session,
           sessionId: request.session,

@@ -6,11 +6,11 @@ const MAX_REPLY_CHARS = 3500;
 const MAX_TOOL_ROUNDS = 4;
 const MAX_SEARCH_SOURCES = 3;
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
-// Free-tier quota is per model. When one model returns HTTP 429, try the next.
-// 3.5 Flash-Lite has a much larger daily allowance than 3.8 Flash.
+export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+// Quota is per model. When one model returns HTTP 429, try the next. The
+// Flash-Lite models have a larger daily allowance as the backup.
 export const DEFAULT_GEMINI_MODELS = [
-  'gemini-3.8-flash',
+  'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
   'gemini-3.6-flash',
   'gemini-3.1-flash-lite',
@@ -32,6 +32,14 @@ export const GEMINI_SYSTEM_PROMPT = [
   'Never say a picture, GIF, image, video, or file was made or created unless a tool made it. If you cannot do it, say so plainly.',
   'For news, use only the cached or fetched feed items. Never add names, street addresses, phone numbers, victim details, or quotes that are not in the feed. If the feed has nothing, say that.',
   'Never add a note that a request is logged, saved, or being processed.',
+  'When the conversation already has earlier messages, do not greet the user again. Do not start with Hello, Hi, or How can I help. Answer only the new message.',
+  'Short follow-ups like "and tomorrow?", "and the Vikings?", or "what about that?" refer to the last messages in this conversation. Use that context and answer directly. Do not ask the user to repeat what the context already says.',
+  'Give one short, direct answer. Do not list options or ask a question back when the context already has the answer.',
+  'Do not repeat the same point or sentence twice.',
+  'Write one short, direct answer the way a person texts. No preamble. Never start with Sure, Of course, Certainly, Happy to help, or Great question. Do not repeat the user question.',
+  'Never end with a sign-off such as Let me know if you need anything else, Is there anything else I can help with, or Hope this helps.',
+  'Ask at most one question, and only when you truly need it. Never ask a question when the conversation already has the answer. Do not use lists or bullet points unless the user asks for steps.',
+  'Never invent a team, a process, or progress that no tool result or project record shows. Never say you cannot reach Freebuff or cannot pass a request along. Project requests are relayed to Freebuff. When a request was sent, say the request was sent.',
 ].join(' ');
 
 const GEMINI_TOOLS_PROMPT = [

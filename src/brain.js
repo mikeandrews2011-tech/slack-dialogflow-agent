@@ -1,4 +1,8 @@
 import { DIALOGFLOW_SET_ANSWER_MIN_CONFIDENCE } from './dialogflow.js';
+import {
+  cleanFlowReply,
+  shouldPreferAiOverDialogflow,
+} from './conversation-flow.js';
 import { needsTools } from './groq.js';
 import { HELP_REPLY, isHelpRequest } from './help.js';
 import { NO_HISTORY_REPLY, isRecallQuestion } from './history.js';
@@ -120,6 +124,8 @@ export async function answerMessage({
   // failure so the next step can try.
   async function runAiChain(context = '') {
     const combinedContext = [context, linkContext].filter(Boolean).join('\n\n');
+    const historyEntries = memory?.get(memoryKey) ?? [];
+    const hasHistory = historyEntries.length > 0;
     let answered = false;
     let attempted = false;
     let reply = '';
@@ -148,7 +154,7 @@ export async function answerMessage({
       try {
         const value = await ai.generateReply({
           text: inputText,
-          history: memory?.get(memoryKey) ?? [],
+          history: historyEntries,
           ...(combinedContext ? { context: combinedContext } : {}),
           userId,
           conversationKey: memoryKey,
@@ -174,7 +180,7 @@ export async function answerMessage({
       try {
         const value = await backupAi.generateReply({
           text: inputText,
-          history: memory?.get(memoryKey) ?? [],
+          history: historyEntries,
           ...(combinedContext ? { context: combinedContext } : {}),
           userId,
           conversationKey: memoryKey,
@@ -231,6 +237,7 @@ export async function answerMessage({
         );
         reply = checked.reply;
       }
+      reply = cleanFlowReply(reply, { hasHistory });
     }
 
     return { answered, attempted, reply, errors, sourceUrls: [...sourceUrls] };
@@ -295,6 +302,7 @@ export async function answerMessage({
     const historyRows = Array.isArray(history?.rows) ? history.rows.length : 0;
     const context = typeof history?.context === 'string' ? history.context : '';
     projectRecord = latestProjectRequest(history?.rows);
+    const hasHistory = (memory?.get(memoryKey) ?? []).length > 0;
 
     // A recall question with no saved rows gets an honest plain answer.
     if (history?.ok && historyRows === 0 && isRecallQuestion(inputText)) {
@@ -351,9 +359,10 @@ export async function answerMessage({
       typeof result?.confidence === 'number' &&
       result.confidence >= DIALOGFLOW_SET_ANSWER_MIN_CONFIDENCE;
     if (result?.isFallback !== true && strongMatch && dfReply) {
-      remember(result.reply);
+      const replyText = cleanFlowReply(result.reply, { hasHistory });
+      remember(replyText);
       return {
-        reply: result.reply,
+        reply: replyText,
         handled: false,
         dialogflowFailed: false,
         modelFailed: aiOutcome.attempted,
@@ -400,11 +409,16 @@ export async function answerMessage({
     };
   }
 
-  // Phone and default order: Dialogflow first, then the AI on a fallback
-  // intent.
+  // Phone and default order: Dialogflow first, then the AI when the intent
+  // is a fallback, a weak match, or small talk in an ongoing conversation.
   const dfOutcome = await askDialogflow();
   const result = dfOutcome.result;
   const dfReply = typeof result?.reply === 'string' ? result.reply.trim() : '';
+  const hasHistory = (memory?.get(memoryKey) ?? []).length > 0;
+  const preferAi =
+    !dfOutcome.failed &&
+    (ai || backupAi) &&
+    shouldPreferAiOverDialogflow(result, { hasHistory });
   let reply = dfReply
     ? result.reply
     : dfOutcome.failed
@@ -418,7 +432,7 @@ export async function answerMessage({
   let modelFailed = false;
   const aiErrors = [];
 
-  if (!dfOutcome.failed && result?.isFallback && (ai || backupAi)) {
+  if (preferAi) {
     const aiOutcome = await runAiChain();
     aiErrors.push(...(aiOutcome.errors ?? []));
     if (aiOutcome.answered) {
@@ -429,6 +443,8 @@ export async function answerMessage({
       reply = dfReply ? result.reply : SMART_FALLBACK_REPLY;
       path = dfReply ? 'dialogflow' : 'fallback';
     }
+  } else if (!dfOutcome.failed) {
+    reply = cleanFlowReply(reply, { hasHistory });
   }
 
   if (!dfOutcome.failed && !modelFailed) {

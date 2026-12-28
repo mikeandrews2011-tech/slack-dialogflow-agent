@@ -5,6 +5,7 @@ import {
   DIALOGFLOW_ERROR_REPLY,
   needsSmartAnswer,
 } from './brain.js';
+import { MAX_MEMORY_MESSAGES } from './conversation-flow.js';
 import { HELP_REPLY } from './help.js';
 import {
   formatProjectRecordReply,
@@ -842,7 +843,8 @@ export async function processSlackEvent(
 
   async function replyToSlack(replyText, comment) {
     if (voiceAnswer) {
-      // The clip reads only the answer. The echo stays in the text comment.
+      // The clip reads only the answer. Any comment text is also only the
+      // answer, with no heard echo.
       const clipBlocks = talkLiveReplyBlocks(comment ?? replyText);
       await sendVoiceClip({
         speech,
@@ -1050,17 +1052,15 @@ export async function processSlackEvent(
     logger.error('Message handling failed: %s', error?.message ?? error);
   }
 
-  // Show the words the bot heard before the answer, as text only. This goes
-  // into the Slack message and the log row, never into spoken audio.
-  const heardReply = formatHeardEcho(inputText, fallbackReply);
-
+  // Slack text replies are only the answer. The phone webhook keeps its own
+  // "You said:" text log row; Slack logs the question and answer separately.
   logEvent({
     kind: replyError ? 'error' : 'chat',
     source: 'slack',
     sessionId: message.sessionId,
     userId: message.userId,
     question: inputText,
-    answer: heardReply,
+    answer: fallbackReply,
     intent: outcome?.intentName || undefined,
     durationMs: Date.now() - startedAt,
     ok: !replyError,
@@ -1081,11 +1081,7 @@ export async function processSlackEvent(
   });
 
   try {
-    if (voiceAnswer) {
-      await replyToSlack(fallbackReply, heardReply);
-    } else {
-      await replyToSlack(heardReply);
-    }
+    await replyToSlack(fallbackReply);
   } catch (error) {
     logger.error('Slack reply failed: %s', error?.message ?? error);
   }
@@ -1099,7 +1095,7 @@ export async function processSlackEvent(
  * and drops sessions that go quiet after ttlMs.
  */
 export function createConversationMemory({
-  maxMessages = 8,
+  maxMessages = MAX_MEMORY_MESSAGES,
   maxConversations = 500,
   ttlMs = DEFAULT_MEMORY_TTL_MS,
   now = () => Date.now(),
