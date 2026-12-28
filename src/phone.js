@@ -1,10 +1,17 @@
 import {
+  DEFAULT_STATION_QUERY,
+  filterLocalStations,
+  formatSelectedStation,
   formatStationResults,
+  isDefaultStationQuery,
   lookupIheartStations,
   normalizeStationQuery,
+  parseStationSelection,
   STATION_EMPTY_QUERY_REPLY,
   STATION_NOT_FOUND_REPLY,
+  STATION_PICK_NO_LIST_REPLY,
   STATION_SEARCH_FAILED_REPLY,
+  stationPickOutOfRangeReply,
 } from './radio.js';
 import {
   formatSongFallback,
@@ -125,9 +132,28 @@ const WEATHER_QUESTION_PATTERNS = [
   /^weather(?: today)?(?: in (.+))?$/,
   /^is it (?:snowing|raining)(?: in (.+))?$/,
 ];
+// Any ask about the current temperature or how hot or cold it is counts,
+// even with extra words such as "yes i need to know the curretn temp".
+const WEATHER_TOPIC_RE =
+  /\b(?:weather|forecast|temp|temps|temperature|temperatures)\b|\bhow\s+(?:hot|cold)\b|\bis\s+it\s+(?:snowing|raining)\b/;
+
+function stripWeatherCity(raw) {
+  const city = String(raw ?? '')
+    .replace(
+      /\b(?:right now|now|today|currently|please|outside|tomorrow)\b/g,
+      ' ',
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!city || /^(?:here|my area|my city|this area|town|home)$/.test(city)) {
+    return DEFAULT_WEATHER_CITY;
+  }
+  return city;
+}
 
 /**
- * Find a phone weather question and the city after "in", if any.
+ * Find a phone weather question and the city after "in", if any. A question
+ * with no city answers for Minneapolis; only a named other place changes it.
  */
 export function parseWeatherQuestion(text) {
   const value = normalizeText(text);
@@ -137,12 +163,15 @@ export function parseWeatherQuestion(text) {
   for (const pattern of WEATHER_QUESTION_PATTERNS) {
     const match = pattern.exec(value);
     if (match) {
-      const city = String(match[1] ?? '')
-        .replace(/\b(?:right now|now|today|please)\b/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim();
-      return { matched: true, city: city || DEFAULT_WEATHER_CITY };
+      return { matched: true, city: stripWeatherCity(match[1]) };
     }
+  }
+  if (WEATHER_TOPIC_RE.test(value)) {
+    const place = /\b(?:in|for|at|near)\s+([a-z][a-z .'-]*)$/.exec(value);
+    return {
+      matched: true,
+      city: place ? stripWeatherCity(place[1]) : DEFAULT_WEATHER_CITY,
+    };
   }
   return { matched: false, city: '' };
 }
@@ -422,12 +451,36 @@ export async function runPhoneFastPath({
   nextGameLookup,
   lastGameLookup = lookupLastGame,
   sportsTeam = '',
+  conversationKey = '',
+  stationListStore = null,
   logger = console,
 } = {}) {
   const raw = String(text ?? '').trim();
   const normalized = normalizeText(raw);
   if (!normalized) {
     return { handled: false, reply: '' };
+  }
+
+  // "play one", "play 2", "the first one", "open link 1": pick from the
+  // last station list shown in this chat instead of searching again.
+  const selection = parseStationSelection(raw);
+  if (selection) {
+    const list = stationListStore?.get?.(conversationKey) ?? [];
+    if (list.length > 0) {
+      const station = list[selection.index - 1];
+      if (!station) {
+        return { handled: true, reply: stationPickOutOfRangeReply(list.length) };
+      }
+      return {
+        handled: true,
+        reply: formatSelectedStation(station, { slackLinks }),
+      };
+    }
+    // "play one" with no list must not turn into a random station search.
+    // "open link 1" with no list may still be a web page link.
+    if (!selection.open) {
+      return { handled: true, reply: STATION_PICK_NO_LIST_REPLY };
+    }
   }
 
   if (isTimeQuestion(normalized)) {
@@ -559,6 +612,7 @@ export async function runPhoneFastPath({
       }
       const parts = [formatSongResults(songs) || formatSongFallback(raw)];
       if (Array.isArray(stations) && stations.length > 0) {
+        stationListStore?.save?.(conversationKey, stations.slice(0, 5));
         parts.push(formatStationResults(stations));
       }
       return { handled: true, reply: parts.join('\n\n') };
@@ -572,8 +626,9 @@ export async function runPhoneFastPath({
 
   if (isMusicRequest(raw) || songRequest) {
     let query = normalizeStationQuery(raw);
-    if (/^(?:music|some music|songs|some songs|a song|anything|something)$/i.test(query)) {
-      query = 'top hits';
+    const defaultRequest = isDefaultStationQuery(query);
+    if (defaultRequest) {
+      query = DEFAULT_STATION_QUERY;
     }
     if (!query) {
       return {
@@ -582,14 +637,31 @@ export async function runPhoneFastPath({
       };
     }
     try {
-      const stations = await radioLookup(query, {
+      const found = await radioLookup(query, {
         timeoutMs: PHONE_RADIO_TIMEOUT_MS,
-        maxMatches: 3,
+        maxMatches: slackLinks ? 5 : 3,
       });
+      // "play music" and "play" with no station name use local Minneapolis
+      // stations only, never random stations from other states.
+      const stations =
+        defaultRequest && Array.isArray(found)
+          ? filterLocalStations(found)
+          : found;
+      if (Array.isArray(stations) && stations.length > 0) {
+        stationListStore?.save?.(
+          conversationKey,
+          slackLinks ? stations.slice(0, 5) : stations.slice(0, 3),
+        );
+      }
       if (songRequest && (!Array.isArray(stations) || stations.length === 0)) {
         return { handled: true, reply: SONG_NOT_FOUND_SPEECH };
       }
-      return { handled: true, reply: formatStationSpeech(stations) };
+      return {
+        handled: true,
+        reply: slackLinks
+          ? formatStationResults(stations)
+          : formatStationSpeech(stations),
+      };
     } catch (error) {
       logger?.error?.(
         'Phone radio lookup failed: %s',

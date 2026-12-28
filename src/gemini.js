@@ -1,3 +1,4 @@
+import { extractHttpUrls } from './reply-links.js';
 import { searchWeb } from './search.js';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -23,7 +24,13 @@ export const GEMINI_SYSTEM_PROMPT = [
   'If you do not know the answer, say so plainly.',
   'The bot starts project requests itself, so never write "PROJECT REQUEST:" in a reply.',
   'When the user says "start a project" followed by what to build, it is started for them; never say you cannot start projects and never name any app or service that works on it.',
-  'Never say you cannot send images or make pictures.',
+  'You have no team, no studio, no voice-over people, no editors, and no deadlines. Never say work is in progress, started, scripted, storyboarded, recorded, staffed, booked, scheduled, or finished unless a tool result or project record in this turn says so. Never make up progress reports or deadlines.',
+  'If you have no real project status, say plainly that nothing is running and that you cannot do the work yourself.',
+  'When the user asks about "our project", report only the project request text and time from the project record in this turn. If no project request is in the record, say plainly that no project request was sent and nothing is being built.',
+  'Never write a URL or link that did not come from a tool result in this conversation.',
+  'Never invent or guess URLs, links, image links, people, jobs, profiles, photos, staff pages, articles, or quotes. Use only facts and links that came from a tool result in this turn. Never make up a job, role, page, or profile for a person. If you have no real source, say plainly that you could not find a real source.',
+  'Never say a picture, GIF, image, video, or file was made or created unless a tool made it. If you cannot do it, say so plainly.',
+  'For news, use only the cached or fetched feed items. Never add names, street addresses, phone numbers, victim details, or quotes that are not in the feed. If the feed has nothing, say that.',
   'Never add a note that a request is logged, saved, or being processed.',
 ].join(' ');
 
@@ -41,9 +48,10 @@ const GEMINI_TOOLS_PROMPT = [
   'Use youtube_latest for "what is my latest video" and youtube_summarize for a video link or the latest video. If there is no transcript, say so plainly.',
   'Use drive_save_note to draft a Google Doc, spending_add or sheet_append to draft a sheet row, mail_summary for unread mail, mail_reply to draft a reply, and mail_mute_sender to filter a sender.',
   'Ask before anything that sends, deletes, or changes mail, calendar, or files. The tool returns a draft; tell the user to say yes before it is sent, saved, or changed. Never claim a draft was sent or saved.',
+  'When the user asks to delete all emails that match a search, call mail_delete with query and all true. Report the exact match count the tool returns. Never claim emails were deleted until the tool confirms it.',
   'Use a tool only when it helps answer the user.',
   'After a tool result, give a short plain answer.',
-  'Never show tokens, secrets, links, or long IDs in Slack replies.',
+  'Never show tokens, secrets, or long IDs in Slack replies. Only include a link when it came from a tool result in this turn.',
   'If a tool fails, say plainly that you could not do that right now.',
 ].join(' ');
 
@@ -265,6 +273,8 @@ export function createGeminiService({
       conversationKey,
       timeoutMs: timeoutOverride,
       maxToolRounds = MAX_TOOL_ROUNDS,
+      onSourceUrls,
+      onToolResult,
     }) {
       const message = typeof text === 'string' ? text.trim() : '';
       const requestTimeoutMs =
@@ -280,6 +290,15 @@ export function createGeminiService({
       }
 
       const toolContext = { userId, conversationKey, text: message };
+      const reportSourceUrls = (value) => {
+        if (typeof onSourceUrls !== 'function') {
+          return;
+        }
+        const urls = extractHttpUrls(value);
+        if (urls.length > 0) {
+          onSourceUrls(urls);
+        }
+      };
 
       // A pending draft (email or calendar event) needs a clear yes first.
       if (typeof toolbox?.handleConfirmation === 'function') {
@@ -382,6 +401,10 @@ export function createGeminiService({
                 notices,
                 logger,
               );
+              reportSourceUrls(outcome.text);
+              if (typeof onToolResult === 'function') {
+                onToolResult(outcome.text);
+              }
               if (outcome.direct) {
                 if (directReply === null) {
                   directReply = outcome.text;

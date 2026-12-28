@@ -10,6 +10,7 @@ import { createStateStore } from './state-store.js';
 import { formatTranslationReply } from './translate.js';
 import { extractYouTubeVideoId, fetchYouTubeTranscript } from './youtube.js';
 import {
+  createStationListStore,
   formatStationResults,
   IHEART_HOME_URL,
   lookupIheartStations,
@@ -34,6 +35,11 @@ const MAX_USERS = 500;
 const MAX_TASK_CHARS = 200;
 const MAX_LIST_MEMORY = 500;
 const PENDING_TTL_MS = 10 * 60 * 1000;
+const MAIL_SEARCH_DISPLAY_LIMIT = 10;
+const MAIL_SEARCH_MAX_RESULTS = 500;
+const MAIL_DELETE_BATCH_SIZE = 25;
+const DELETE_ALL_RE =
+  /\b(?:delete|trash|remove|clear)\s+(?:all|every|everything)\b|\b(?:all|every)\s+(?:the\s+)?(?:e-?mails?|mails?|messages?)\b/i;
 
 /**
  * Small in-memory to-do list for each Slack user. It is per-process and bounded.
@@ -213,6 +219,12 @@ const YES_REPLIES = new Set([
   'trash it',
   'yes trash it',
   'yes move it to trash',
+  'yes move them to trash',
+  'move them to trash',
+  'yes delete them',
+  'delete them',
+  'yes trash them',
+  'trash them',
   'confirm delete',
 ]);
 
@@ -683,7 +695,7 @@ const GOOGLE_TOOL_DECLARATIONS = [
   {
     name: 'mail_search',
     description:
-      'Search Gmail with words or a Gmail query such as from:boss, invoice, or newer_than:7d. Return up to 5 short results.',
+      'Search Gmail with words or a Gmail query such as from:boss, invoice, or newer_than:7d. Pages through all matching emails, skips Trash, and returns the real count with a short list.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -727,7 +739,7 @@ const GOOGLE_TOOL_DECLARATIONS = [
   {
     name: 'mail_delete',
     description:
-      'Draft moving one Gmail message to Trash. It does not delete yet. It returns the sender and subject with "say yes to move it to Trash" so the user can confirm. Pass id from the last mail list or its number, or query words (add latest true for the newest match). If several match and latest is not true, it asks which one.',
+      'Draft moving a Gmail message or all matching messages to Trash. It does not delete yet. It returns the sender and subject, or the real match count, with "say yes to move ... to Trash" so the user can confirm. Pass id from the last mail list or its number. To delete every match for a request such as "delete all emails from cash app", pass query and all true. Pass query with latest true for only the newest match. If several match and all and latest are not true, it asks which one.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -743,6 +755,10 @@ const GOOGLE_TOOL_DECLARATIONS = [
         latest: {
           type: 'BOOLEAN',
           description: 'True to pick only the newest match.',
+        },
+        all: {
+          type: 'BOOLEAN',
+          description: 'True to draft moving every email that matches the query to Trash.',
         },
       },
     },
@@ -1083,6 +1099,7 @@ export function createToolbox({
   lookup,
   browser = createWebBrowser(),
   iheartSearch = lookupIheartStations,
+  stationListStore = createStationListStore(),
   songSearch = searchSongs,
   google,
   maps,
@@ -1165,6 +1182,31 @@ export function createToolbox({
       (item, index) =>
         `${index + 1}. ${item.from} — "${item.subject}" — ${item.date} — ${item.summary} (id: ${item.id})`,
     );
+  }
+
+  async function searchAllMail(query) {
+    const client = ensureGoogle();
+    if (typeof client.searchAllMessages === 'function') {
+      return client.searchAllMessages({
+        query,
+        maxResults: MAIL_SEARCH_MAX_RESULTS,
+      });
+    }
+    return client.listMessages({
+      query,
+      maxResults: MAIL_SEARCH_MAX_RESULTS,
+    });
+  }
+
+  function formatBulkTrashReply(total, trashedCount, failedCount) {
+    const noun = total === 1 ? 'email' : 'emails';
+    if (trashedCount === 0) {
+      return `I could not move any of the ${total} ${noun} to Trash. ${failedCount} failed. Nothing changed.`;
+    }
+    if (failedCount > 0) {
+      return `Moved ${trashedCount} of ${total} ${noun} to Trash. ${failedCount} failed and ${failedCount === 1 ? 'is' : 'are'} still in the mailbox.`;
+    }
+    return `Moved ${trashedCount} of ${total} ${noun} to Trash. You can restore ${total === 1 ? 'it' : 'them'} from Trash.`;
   }
 
   async function resolveSpreadsheet(userId, nameArg) {
@@ -1262,6 +1304,48 @@ export function createToolbox({
             reply: `Moved to Trash: "${pending.args.subject}" from ${pending.args.from}. You can restore it from Trash.`,
           };
         }
+        if (pending.kind === 'mail_delete_all') {
+          const ids = Array.isArray(pending.args.ids) ? pending.args.ids : [];
+          const client = ensureGoogle();
+          let outcome;
+          try {
+            outcome = await client.trashMessages(ids, {
+              batchSize: MAIL_DELETE_BATCH_SIZE,
+            });
+          } catch (error) {
+            logEmail(
+              'mail_delete_all',
+              { query: pending.args.query, count: ids.length },
+              false,
+              error,
+              userId,
+            );
+            throw error;
+          }
+          const trashed = outcome?.trashed ?? [];
+          const failed = outcome?.failed ?? [];
+          const allDone = failed.length === 0 && trashed.length === ids.length;
+          logEmail(
+            'mail_delete_all',
+            { query: pending.args.query, count: trashed.length },
+            allDone,
+            allDone ? null : new Error(`${failed.length} of ${ids.length} emails did not move.`),
+            userId,
+          );
+          const removed = new Set(trashed);
+          for (const [listKey, savedIds] of lastMailIds) {
+            const next = savedIds.filter((id) => !removed.has(id));
+            if (next.length > 0) {
+              lastMailIds.set(listKey, next);
+            } else {
+              lastMailIds.delete(listKey);
+            }
+          }
+          return {
+            handled: true,
+            reply: formatBulkTrashReply(ids.length, trashed.length, failed.length),
+          };
+        }
         if (pending.kind === 'sheet_append') {
           await ensureGoogle().appendSheetRow({
             spreadsheetId: pending.args.spreadsheetId,
@@ -1333,6 +1417,8 @@ export function createToolbox({
             ? 'Okay, I did not add it.'
             : pending.kind === 'mail_delete'
               ? 'Okay, I did not delete it.'
+              : pending.kind === 'mail_delete_all'
+                ? 'Okay, I did not delete them.'
               : pending.kind === 'sheet_append' || pending.kind === 'sheet_new'
                 ? 'Okay, I did not change the sheet.'
                 : pending.kind === 'drive_save_note'
@@ -1441,6 +1527,8 @@ export function createToolbox({
               : [];
           const parts = [formatSongResults(songs) || formatSongFallback(query)];
           if (stations.length > 0) {
+            const listKey = context?.conversationKey || userId || 'chat';
+            stationListStore.save(listKey, stations.slice(0, 5));
             parts.push(formatStationResults(stations));
           }
           return { result: parts.join('\n\n'), direct: true };
@@ -1454,6 +1542,10 @@ export function createToolbox({
             error?.message ?? error,
           );
           return { result: STATION_SEARCH_FAILED_REPLY, direct: true };
+        }
+        if (Array.isArray(stations) && stations.length > 0) {
+          const listKey = context?.conversationKey || userId || 'chat';
+          stationListStore.save(listKey, stations.slice(0, 5));
         }
         return { result: formatStationResults(stations), direct: true };
       }
@@ -1667,8 +1759,8 @@ export function createToolbox({
             direct: true,
           };
         }
-        const list = await google.listMessages({ query, maxResults: 5 });
-        const ids = (list?.messages ?? [])
+        const found = await searchAllMail(query);
+        const ids = (found?.messages ?? [])
           .map((item) => item?.id)
           .filter(Boolean);
         if (ids.length === 0) {
@@ -1678,9 +1770,17 @@ export function createToolbox({
           };
         }
         rememberInMap(lastMailIds, key, ids);
-        const lines = await mailListLines(ids);
+        const shown = ids.slice(0, MAIL_SEARCH_DISPLAY_LIMIT);
+        const lines = await mailListLines(shown);
+        const count = ids.length;
+        const noun = count === 1 ? 'email' : 'emails';
+        const more =
+          count > shown.length
+            ? `\nShowing the first ${shown.length} of ${count}.`
+            : '';
         return {
-          result: `Mail matches for "${collapse(query, 80)}":\n${lines.join('\n')}`,
+          result: `I found ${count} ${noun} for "${collapse(query, 80)}":\n${lines.join('\n')}${more}`,
+          direct: true,
         };
       }
 
@@ -1764,6 +1864,29 @@ export function createToolbox({
           };
         };
 
+        const draftBulk = async (ids, queryLabel) => {
+          const count = ids.length;
+          const noun = count === 1 ? 'email' : 'emails';
+          if (key) {
+            pendingActions.set(key, {
+              kind: 'mail_delete_all',
+              args: { ids: [...ids], query: queryLabel },
+            });
+          }
+          const shown = ids.slice(0, MAIL_SEARCH_DISPLAY_LIMIT);
+          const lines = await mailListLines(shown);
+          const more =
+            count > shown.length
+              ? `\nShowing the first ${shown.length} of ${count}.`
+              : '';
+          return {
+            result:
+              `I found ${count} ${noun} for "${collapse(queryLabel, 80)}":\n${lines.join('\n')}${more}\n\n` +
+              `Say yes to move ${count === 1 ? 'it' : `all ${count}`} to Trash. You can restore ${count === 1 ? 'it' : 'them'} from Trash.`,
+            direct: true,
+          };
+        };
+
         if (rawId) {
           let id = rawId;
           if (/^[1-9]\d?$/.test(rawId)) {
@@ -1778,13 +1901,15 @@ export function createToolbox({
         const query = String(args?.query ?? '').trim();
         const wantLatest =
           args?.latest === true || String(args?.latest).toLowerCase() === 'true';
+        const wantsAll =
+          args?.all === true ||
+          String(args?.all).toLowerCase() === 'true' ||
+          DELETE_ALL_RE.test(String(context?.text ?? ''));
 
         if (query || wantLatest) {
-          const list = await google.listMessages({
-            query: query || 'in:inbox',
-            maxResults: 5,
-          });
-          const ids = (list?.messages ?? [])
+          const searchQuery = query || 'in:inbox';
+          const found = await searchAllMail(searchQuery);
+          const ids = (found?.messages ?? [])
             .map((item) => item?.id)
             .filter(Boolean);
           if (ids.length === 0) {
@@ -1796,12 +1921,23 @@ export function createToolbox({
             };
           }
           rememberInMap(lastMailIds, key, ids);
-          if (wantLatest || ids.length === 1) {
+          if (wantLatest) {
             return draft(await describeMessage(ids[0]));
           }
-          const lines = await mailListLines(ids);
+          if (wantsAll) {
+            return draftBulk(ids, searchQuery);
+          }
+          if (ids.length === 1) {
+            return draft(await describeMessage(ids[0]));
+          }
+          const shown = ids.slice(0, MAIL_SEARCH_DISPLAY_LIMIT);
+          const lines = await mailListLines(shown);
+          const more =
+            ids.length > shown.length
+              ? `\nShowing the first ${shown.length} of ${ids.length}.`
+              : '';
           return {
-            result: `I found ${ids.length} emails:\n${lines.join('\n')}\n\nWhich one should I delete? Give me the number.`,
+            result: `I found ${ids.length} emails for "${collapse(searchQuery, 80)}":\n${lines.join('\n')}${more}\n\nWhich one should I delete? Give me the number, or say "delete all".`,
             direct: true,
           };
         }
@@ -1812,9 +1948,17 @@ export function createToolbox({
           return draft(await describeMessage(list[0]));
         }
         if (list.length > 1) {
-          const lines = await mailListLines(list);
+          if (wantsAll) {
+            return draftBulk(list, 'your last search');
+          }
+          const shown = list.slice(0, MAIL_SEARCH_DISPLAY_LIMIT);
+          const lines = await mailListLines(shown);
+          const more =
+            list.length > shown.length
+              ? `\nShowing the first ${shown.length} of ${list.length}.`
+              : '';
           return {
-            result: `Which email should I delete? Give me the number from the last list:\n${lines.join('\n')}`,
+            result: `I found ${list.length} emails from the last search:\n${lines.join('\n')}${more}\n\nWhich email should I delete? Give me the number, or say "delete all".`,
             direct: true,
           };
         }

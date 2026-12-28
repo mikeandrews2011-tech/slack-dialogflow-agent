@@ -4,6 +4,7 @@ import {
   DEFAULT_BQ_TABLE,
   runBigQueryQuery,
 } from './bigquery.js';
+import { projectDetailsFromRow } from './project-record.js';
 
 export const HISTORY_TTL_MS = 60 * 1000;
 export const HISTORY_TIMEOUT_MS = 1500;
@@ -41,13 +42,21 @@ export function buildHistoryContext(rows) {
     lines.push(
       'There is no saved conversation history for this user yet. If the user asks about earlier messages, say honestly that there is no saved history yet. If the user refers to an earlier topic, ask plainly which team or topic they mean.',
     );
+    lines.push(
+      'There is no project record saved for this user. If the user asks about a project, say plainly that no project request was sent and nothing is being built. The bot has no team, studio, voice-over people, or deadlines.',
+    );
     return lines.join('\n');
   }
   let size = 0;
   for (const row of list) {
-    const question = clean(row?.question);
+    const isProject = row?.kind === 'project_request';
+    const question = isProject
+      ? projectDetailsFromRow(row)
+      : clean(row?.question);
     const answer = clean(row?.answer);
-    const block = `User: ${question}\nBot: ${answer}`;
+    const block = isProject
+      ? `Project record - project request sent at ${clean(row?.ts, 80) || 'unknown time'}: ${question}`
+      : `User: ${question}\nBot: ${answer}`;
     if (size + block.length > MAX_CONTEXT_CHARS) {
       break;
     }
@@ -56,6 +65,9 @@ export function buildHistoryContext(rows) {
   }
   lines.push(
     'Use this only as background about earlier messages with this user. You may use it to answer questions about what was said before. Use this history to resolve short follow-ups like "they", "there", "next game", or "what about the Twins". Only ask which team or topic the user means when this history truly does not name it. If the history does not show it, say plainly that you do not see it.',
+  );
+  lines.push(
+    'For a project record row, use only the request text and sent time shown. Never say any project work is in progress, started, booked, staffed, scheduled, or finished unless a tool result or record in this turn says so. The bot has no team, studio, voice-over people, or deadlines.',
   );
   return lines.join('\n');
 }
@@ -94,7 +106,7 @@ export function createSlackHistory({
   function queryFor(userId) {
     const source = `\`${projectId}.${dataset}.${table}\``;
     return [
-      'SELECT question, answer FROM',
+      'SELECT question, answer, kind, ts FROM',
       source,
       `WHERE user_id = '${userId}'`,
       "AND kind IN ('chat', 'voice_web', 'project_request')",
@@ -135,8 +147,18 @@ export function createSlackHistory({
       const raw = Array.isArray(raced.value) ? raced.value : [];
       const rows = raw
         .map((row) => ({
+          kind:
+            typeof row?.kind === 'string' && row.kind.trim()
+              ? row.kind.trim()
+              : 'chat',
           question: clean(row?.question),
           answer: clean(row?.answer),
+          ts:
+            typeof row?.ts === 'string'
+              ? row.ts
+              : row?.ts
+                ? String(row.ts)
+                : '',
         }))
         .filter((row) => row.question && row.answer)
         .reverse()

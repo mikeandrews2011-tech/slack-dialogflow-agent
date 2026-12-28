@@ -3,6 +3,11 @@ import { needsTools } from './groq.js';
 import { HELP_REPLY, isHelpRequest } from './help.js';
 import { NO_HISTORY_REPLY, isRecallQuestion } from './history.js';
 import { extractBareUrl } from './links.js';
+import {
+  checkProgressClaims,
+  latestProjectRequest,
+} from './project-record.js';
+import { NO_REAL_SOURCE_REPLY } from './reply-links.js';
 
 export const DIALOGFLOW_ERROR_REPLY =
   'Sorry, I could not get a reply from Dialogflow right now. Please try again later.';
@@ -40,6 +45,7 @@ export async function answerMessage({
   aiFirst = false,
   loadHistory,
   linkSummaries,
+  verifyAiReply,
   logger = console,
 }) {
   const inputText = typeof text === 'string' ? text.trim() : '';
@@ -106,20 +112,64 @@ export async function answerMessage({
     }
   }
 
-  // Plain questions go to Groq first. Tool questions stay on Gemini.
-  // An empty reply counts as a failure so the next step can try.
+  // Real project record row for this turn, when Slack history is available.
+  let projectRecord = null;
+
+  // Gemini answers first for plain chat and tool jobs. Groq is the backup for
+  // plain chat when Gemini fails or returns nothing. An empty reply counts as a
+  // failure so the next step can try.
   async function runAiChain(context = '') {
     const combinedContext = [context, linkContext].filter(Boolean).join('\n\n');
     let answered = false;
     let attempted = false;
     let reply = '';
     const errors = [];
+    const sourceUrls = new Set();
+    const toolResults = [];
+    const collectToolResult = (value) => {
+      if (typeof value === 'string' && value.trim()) {
+        toolResults.push(value.trim());
+      }
+    };
+    const collectSourceUrls = (urls) => {
+      for (const url of Array.isArray(urls) ? urls : urls ? [urls] : []) {
+        if (typeof url === 'string' && url.trim()) {
+          sourceUrls.add(url.trim());
+        }
+      }
+    };
     const noteError = (provider, error) => {
       const detail = String(error?.message ?? error ?? 'error').slice(0, 200);
       errors.push(`${provider}: ${detail}`);
     };
 
-    if (backupAi && !needsTools(inputText)) {
+    if (ai) {
+      attempted = true;
+      try {
+        const value = await ai.generateReply({
+          text: inputText,
+          history: memory?.get(memoryKey) ?? [],
+          ...(combinedContext ? { context: combinedContext } : {}),
+          userId,
+          conversationKey: memoryKey,
+          onSourceUrls: collectSourceUrls,
+          onToolResult: collectToolResult,
+          ...limits,
+        });
+        if (typeof value === 'string' && value.trim()) {
+          reply = value;
+          answered = true;
+        } else {
+          noteError('Gemini', 'empty reply');
+        }
+      } catch (error) {
+        noteError('Gemini', error);
+        logger.error('Gemini request failed: %s', error?.message ?? error);
+      }
+    }
+
+    // Groq has no tools, so it is the backup only for plain chat.
+    if (!answered && backupAi && !needsTools(inputText)) {
       attempted = true;
       try {
         const value = await backupAi.generateReply({
@@ -128,6 +178,7 @@ export async function answerMessage({
           ...(combinedContext ? { context: combinedContext } : {}),
           userId,
           conversationKey: memoryKey,
+          onSourceUrls: collectSourceUrls,
           ...(Number.isFinite(limits.timeoutMs) && limits.timeoutMs > 0
             ? { timeoutMs: limits.timeoutMs }
             : {}),
@@ -144,30 +195,45 @@ export async function answerMessage({
       }
     }
 
-    if (!answered && ai) {
-      attempted = true;
+    if (answered && typeof verifyAiReply === 'function') {
       try {
-        const value = await ai.generateReply({
-          text: inputText,
-          history: memory?.get(memoryKey) ?? [],
-          ...(combinedContext ? { context: combinedContext } : {}),
+        const checked = await verifyAiReply(reply, {
+          sourceUrls: [...sourceUrls],
           userId,
           conversationKey: memoryKey,
-          ...limits,
+          text: inputText,
         });
-        if (typeof value === 'string' && value.trim()) {
-          reply = value;
-          answered = true;
-        } else {
-          noteError('Gemini', 'empty reply');
-        }
+        reply =
+          typeof checked === 'string' && checked.trim()
+            ? checked.trim()
+            : NO_REAL_SOURCE_REPLY;
       } catch (error) {
-        noteError('Gemini', error);
-        logger.error('Gemini request failed: %s', error?.message ?? error);
+        noteError('Link check', error);
+        logger.error('Link check failed: %s', error?.message ?? error);
+        reply = NO_REAL_SOURCE_REPLY;
       }
     }
 
-    return { answered, attempted, reply, errors };
+    if (answered) {
+      const checked = checkProgressClaims(reply, {
+        projectRecord,
+        sourceText: [
+          ...toolResults,
+          ...(projectRecord
+            ? [projectRecord.question, projectRecord.answer].filter(Boolean)
+            : []),
+        ].join('\n'),
+      });
+      if (!checked.ok) {
+        logger.warn?.(
+          'Blocked AI reply with unsourced progress claim: %s',
+          checked.claims.join('; '),
+        );
+        reply = checked.reply;
+      }
+    }
+
+    return { answered, attempted, reply, errors, sourceUrls: [...sourceUrls] };
   }
 
   async function askDialogflow() {
@@ -228,6 +294,7 @@ export async function answerMessage({
     }
     const historyRows = Array.isArray(history?.rows) ? history.rows.length : 0;
     const context = typeof history?.context === 'string' ? history.context : '';
+    projectRecord = latestProjectRequest(history?.rows);
 
     // A recall question with no saved rows gets an honest plain answer.
     if (history?.ok && historyRows === 0 && isRecallQuestion(inputText)) {

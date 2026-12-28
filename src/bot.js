@@ -6,6 +6,14 @@ import {
   needsSmartAnswer,
 } from './brain.js';
 import { HELP_REPLY } from './help.js';
+import {
+  formatProjectRecordReply,
+  isProjectStatusQuestion,
+  latestProjectRequest,
+  NO_PROJECT_RECORD_REPLY,
+  PROJECT_RECORD_UNAVAILABLE_REPLY,
+} from './project-record.js';
+import { verifyReplyLinks } from './reply-links.js';
 import { talkLiveBlocks } from './talk-live.js';
 import {
   parseSportsQuestion,
@@ -40,32 +48,136 @@ export const PROJECT_REQUEST_REPLY = "I'll get that started";
 export const VOICE_PROJECT_REQUEST_SENT_REPLY = PROJECT_REQUEST_REPLY;
 export const VOICE_PROJECT_REQUEST_FAILED_REPLY =
   'Sorry, I could not start that right now. Please try again.';
+export const HEARD_ECHO_PREFIX = 'You said:';
+export const HEARD_ECHO_MAX_CHARS = 500;
+
+/**
+ * Put the words the bot heard on their own line before the answer, as text
+ * only. Empty speech returns the answer unchanged.
+ */
+export function formatHeardEcho(heardText, replyText) {
+  const heard = String(heardText ?? '').replace(/\s+/g, ' ').trim();
+  const reply = String(replyText ?? '').trim();
+  if (!heard || !reply) {
+    return reply;
+  }
+  const shortHeard =
+    heard.length > HEARD_ECHO_MAX_CHARS
+      ? `${heard.slice(0, HEARD_ECHO_MAX_CHARS - 1)}…`
+      : heard;
+  return `${HEARD_ECHO_PREFIX} ${shortHeard}\n${reply}`;
+}
 
 const MAX_SEEN_EVENTS = 1000;
 const DEFAULT_MEMORY_TTL_MS = 30 * 60 * 1000;
 
 // Project requests are relay commands for the Freebuff agent. They go to the
-// relay, not the AI or Dialogflow. Openers like "start project" or
-// "can you start a project ..." always count. Natural asks like
-// "make me a song" or "picture of a green house" count too, but questions
-// and small chat asks stay with the AI.
+// relay, not the AI or Dialogflow. Any clear ask to make or create something
+// counts, in any wording. Questions about a thing ("what is a document?") and
+// chat lines stay with the AI.
 const START_PROJECT_RE =
   /^(?:(?:please|(?:can|could|would|will)\s+you|i(?:['\u2019]d|\s+would)\s+like\s+to|i\s+want\s+to|let['\u2019]s)\s+)*(?:start(?:ing)?|begin(?:ning)?)\s+(?:(?:a|an|the|my|some|new)\s+)?projects?(?=\s|[?!.,]|$)/i;
 const PROJECT_QUESTION_RE =
   /^(?:what|why|how|who|when|where|which|is|are|was|were|do|does|did|should)\b/i;
 const PROJECT_ASK_VERB_RE =
-  /^(?:(?:please|(?:can|could|would|will)\s+you|i\s+(?:want|need)\s+(?:you\s+)?to|i(?:['\u2019]d|\s+would)\s+like\s+(?:you\s+)?to)\s+)*(make|create|build|draw|design|generate)\b/i;
+  /^(?:(?:please|(?:can|could|would|will)\s+you|i\s+(?:want|need)\s+(?:you\s+)?to|i(?:['\u2019]d|\s+would)\s+like\s+(?:you\s+)?to|help\s+me(?:\s+to)?)\s+)*(make|create|build|draw|design|generate|animate|write|draft|compose|record|sketch|produce|prepare|put\s+together|whip\s+(?:(?:me|us)\s+)?up|come\s+up\s+with|cook\s+up|assemble|develop|craft|set\s+up)\b/i;
+const PROJECT_NEED_RE =
+  /^(?:(?:please|ok(?:ay)?|so|and|hey)\s+)*(?:i\s+(?:need|want|would\s+like)|i(?:['\u2019]d|'d)\s+like|i\s+(?:need|want)\s+you\s+to)\s+/i;
 const MAKE_NOT_PROJECT_RE =
-  /\b(?:list|sentence|summary|note|decision|choice|guess|joke|laugh|suggestion|recommend\w*|comparison|calculation|plan|schedule|point|difference|correction|excuse|prediction|estimate|mistake|sense|sure|it|this|that)\b|^the\b/i;
-const PROJECT_NOUN_RE =
-  /^(?:a\s+|an\s+|some\s+)?(?:(?:picture|image|drawing|painting|photo)\s+of\b|(?:song|video|game|app|website|web\s+page|web\s+app|logo|poster)\b)/i;
+  /\b(?:list|sentence|summary|note|decision|choice|guess|joke|laugh|suggestion|recommend\w*|comparison|calculation|point|difference|correction|excuse|prediction|estimate|mistake|sense|sure|it|this|that)\b|^the\b/i;
+// A media ask ("make me a picture of ...", "make a GIF of ...", "make an
+// animation of ...") is always a project request, even when the words after
+// the verb also match MAKE_NOT_PROJECT_RE (for example "... i want it to be
+// a still ...").
+const PROJECT_MEDIA_RE =
+  /^(?:me\s+)?(?:(?:a|an|the|some)\s+)?(?:(?:\d+|one|two|three|four|five|ten)[\s-]*(?:second|minute|hour)s?[\s-]+)?(?:(?:short|quick|little|simple|small|new)\s+)?(?:(?:animated|moving)\s+)?(?:pictures?|images?|gifs?|animations?|animating|videos?|photos?|drawings?|paintings?|illustrations?|clips?|cartoons?|comics?|films?|movies?)\b/i;
+// Things the bot can make or create. Matched by meaning (the head noun of an
+// ask), not by fixed whole phrases.
+const CREATABLE_THINGS = [
+  'slideshow',
+  'slide show',
+  'presentation',
+  'picture',
+  'image',
+  'drawing',
+  'painting',
+  'illustration',
+  'photo',
+  'animated gif',
+  'animated cartoon',
+  'cartoon',
+  'comic strip',
+  'comic',
+  'meme',
+  'thumbnail',
+  'avatar',
+  'gif',
+  'animation',
+  'video',
+  'film',
+  'movie',
+  'clip',
+  'song',
+  'music',
+  'jingle',
+  'tune',
+  'melody',
+  'track',
+  'document',
+  'doc',
+  'report',
+  'letter',
+  'story',
+  'stories',
+  'poem',
+  'poster',
+  'logo',
+  'chart',
+  'graph',
+  'table',
+  'spreadsheet',
+  'checklist',
+  'check list',
+  'plan',
+  'schedule',
+  'flyer',
+  'banner',
+  'invitation',
+  'card',
+  'essay',
+  'article',
+  'script',
+  'book',
+  'guide',
+  'itinerary',
+  'resume',
+  'game',
+  'app',
+  'website',
+  'web page',
+  'web app',
+];
+const CREATABLE_RX = CREATABLE_THINGS.slice()
+  .sort((a, b) => b.length - a.length)
+  .map((item) => item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+'))
+  .join('|');
+const CREATABLE_ADJ =
+  '(?:(?:short|quick|little|simple|small|new|nice|cool|full|long|detailed|brief|formal|professional|fun|funny|original|custom|personal|fancy|big|great|basic|easy|clear|good|another|single|animated)\\s+)*';
+const CREATABLE_DURATION =
+  '(?:(?:\\d+|one|two|three|four|five|ten)[\\s-]*(?:second|minute|hour)s?[\\s-]+)?';
+const CREATABLE_TARGET_RE = new RegExp(
+  `^(?:(?:a|an|the|some|my|our|his|her|their|its)\\s+)?${CREATABLE_DURATION}${CREATABLE_ADJ}(?:${CREATABLE_RX})(?:s|es)?\\b`,
+  'i',
+);
 const NOUN_NOT_PROJECT_RE =
-  /\b(?:lyrics|meaning|release|date|cast|trailer|price|review|reviews|store|recap|summary|ending|plot)\b|^of\b/i;
+  /\b(?:lyrics|meaning|release|date|cast|trailer|price|review|reviews|store|recap|summary|ending|plot|contents)\b/i;
+const TARGET_NOT_PROJECT_RE =
+  /\b(?:lyrics|meaning|release|date|cast|trailer|price|review|reviews|recap|summary|ending|plot)\b/i;
 
 /**
  * Return the project request details for a Slack DM text, or null when the
- * text is not a project request. The text is collapsed to one line so the
- * first reply line can start with "PROJECT REQUEST:".
+ * text is not a clear project request. The text is collapsed to one line so
+ * the first reply line can start with "PROJECT REQUEST:".
  */
 export function parseProjectRequest(text) {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim();
@@ -86,32 +198,173 @@ export function parseProjectRequest(text) {
     return null;
   }
 
+  // A clear make/create verb: "could you draw a dragon", "put together a
+  // letter to my landlord", "whip me up a song about my cat".
   const verb = value.match(PROJECT_ASK_VERB_RE);
   if (verb) {
     const rest = value.slice(verb[0].length).trim();
     if (!rest) {
       return null;
     }
-    if (verb[1].toLowerCase() === 'make' && MAKE_NOT_PROJECT_RE.test(rest)) {
+    if (
+      verb[1].toLowerCase() === 'make' &&
+      MAKE_NOT_PROJECT_RE.test(rest) &&
+      !PROJECT_MEDIA_RE.test(rest)
+    ) {
       return null;
     }
     return { details: value, explicit: false };
+  }
+
+  // "i need a document made about cats", "I want a short video of a train".
+  const need = value.match(PROJECT_NEED_RE);
+  if (need) {
+    const target = value.slice(need[0].length).trim();
+    const targetMatch = target.match(CREATABLE_TARGET_RE);
+    if (targetMatch) {
+      const after = target.slice(targetMatch[0].length).trim();
+      if (after && !TARGET_NOT_PROJECT_RE.test(after)) {
+        return { details: value, explicit: false };
+      }
+    }
   }
 
   if (value.endsWith('?')) {
     return null;
   }
 
-  const noun = value.match(PROJECT_NOUN_RE);
+  // A thing first: "song in edm style", "poster for a yard sale".
+  const noun = value.match(CREATABLE_TARGET_RE);
   if (noun) {
     const rest = value.slice(noun[0].length).trim();
-    if (!rest || NOUN_NOT_PROJECT_RE.test(rest)) {
+    if (!rest) {
+      return null;
+    }
+    const head = noun[0].toLowerCase();
+    const titleLike =
+      /^of\b/i.test(rest) &&
+      /\b(?:game|app|website|web\s+page|web\s+app)\b/.test(head);
+    if (titleLike || NOUN_NOT_PROJECT_RE.test(rest)) {
       return null;
     }
     return { details: value, explicit: false };
   }
 
   return null;
+}
+
+export const PROJECT_CLASSIFIER_TIMEOUT_MS = 1200;
+const PROJECT_CLASSIFY_SKIP_RE =
+  /^(?:what|why|how|who|when|where|which|is|are|was|were|do|does|did|should|tell\s+me|explain|define|describe)\b/i;
+const PROJECT_CLASSIFY_CUE_RE =
+  /\b(?:need|want|would\s+like|i(?:['\u2019]d|\s+would)\s+like|help\s+me|make|made|create|created|build|draw|design|generate|write|written|draft|compose|record|sketch|produce|prepare|put\s+together|whip|assemble|something|anything|thing|picture|image|drawing|gif|animation|animated|video|film|movie|cartoon|comic|meme|thumbnail|avatar|app|website|song|music|jingle|document|report|letter|story|poem|poster|logo|slideshow|chart|table|checklist|plan)\b/i;
+
+/** True when the words are unclear enough to ask the short classifier. */
+export function shouldClassifyProjectRequest(text) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!value) {
+    return false;
+  }
+  return !PROJECT_CLASSIFY_SKIP_RE.test(value) && PROJECT_CLASSIFY_CUE_RE.test(value);
+}
+
+/**
+ * Decide a project request by meaning. Clear asks match at once with no AI
+ * call. Unclear wording gets one short classifier call, then falls back to
+ * the normal chat path when the classifier says no or fails.
+ */
+export async function resolveProjectRequest(text, { classifier } = {}) {
+  const direct = parseProjectRequest(text);
+  if (direct) {
+    return direct;
+  }
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (
+    !value ||
+    typeof classifier !== 'function' ||
+    !shouldClassifyProjectRequest(value)
+  ) {
+    return null;
+  }
+  try {
+    const answer = await classifier(value);
+    if (answer === true) {
+      return { details: value, explicit: false, classified: true };
+    }
+    if (answer && typeof answer === 'object' && answer.project === true) {
+      return {
+        details: typeof answer.details === 'string' && answer.details ? answer.details : value,
+        explicit: false,
+        classified: true,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Short AI classifier for unclear project wording. It asks for YES or NO and
+ * caps the wait so a slow model never delays the reply for long.
+ */
+export function createProjectRequestClassifier({
+  ai,
+  backupAi,
+  timeoutMs = PROJECT_CLASSIFIER_TIMEOUT_MS,
+} = {}) {
+  const services = [backupAi, ai].filter(
+    (service) => service && typeof service.generateReply === 'function',
+  );
+  if (services.length === 0) {
+    return null;
+  }
+  const promptText = (value) =>
+    [
+      'Sort one Slack message for a bot.',
+      'Answer only YES or NO.',
+      'YES if the message asks the bot to make or create a thing, for example a picture, image, drawing, GIF, cartoon, animation, video, film, movie, app, website, song, music, jingle, document, report, letter, story, poem, poster, logo, slideshow, chart, table, checklist, or plan.',
+      'NO if it is a question about something, a chat line, a lookup, or a command for another tool.',
+      `Message: ${value}`,
+    ].join(' ');
+  return async function classifyProjectRequest(text) {
+    const value = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 500);
+    if (!value) {
+      return false;
+    }
+    for (const service of services) {
+      let timer;
+      try {
+        const reply = await Promise.race([
+          Promise.resolve().then(() =>
+            service.generateReply({
+              text: promptText(value),
+              history: [],
+              userId: 'project-classifier',
+            }),
+          ),
+          new Promise((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error('Project classifier timed out.')),
+              timeoutMs,
+            );
+          }),
+        ]);
+        const answer = String(reply ?? '').trim().toLowerCase();
+        if (/^(?:yes|yep|yeah|sure)\b/.test(answer)) {
+          return true;
+        }
+        if (/^(?:no|nope|nah)\b/.test(answer)) {
+          return false;
+        }
+      } catch {
+        // Try the next model or say no.
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    return false;
+  };
 }
 
 /**
@@ -134,9 +387,9 @@ export async function postProjectRequest({
   threadTs,
   blocks,
 }) {
-  // The relay payload (details) stays in the project_request log row and the
-  // internal call path. The user only sees the short seamless reply.
-  const text = PROJECT_REQUEST_REPLY;
+  // The Slack reply must include "PROJECT REQUEST:" so the assistant watcher
+  // picks it up right away.
+  const text = buildProjectRequestReply(details);
   await postMessage({
     channel,
     text,
@@ -267,6 +520,10 @@ export async function processSlackEvent(
     eventLogger,
     talkLiveUrl,
     talkLiveUserId,
+    projectClassifier,
+    urlFetch = fetch,
+    urlLookup,
+    linkCheckTimeoutMs,
     logger = console,
   },
 ) {
@@ -487,7 +744,9 @@ export async function processSlackEvent(
   // Dialogflow. Only Slack DMs use them. The relay log keeps the same
   // PROJECT REQUEST row; the user only sees the short confirmation.
   const projectRequest = message.isDm
-    ? parseProjectRequest(messageText)
+    ? await resolveProjectRequest(messageText, {
+        classifier: projectClassifier,
+      })
     : null;
   if (projectRequest) {
     const details = projectRequest.details;
@@ -583,6 +842,7 @@ export async function processSlackEvent(
 
   async function replyToSlack(replyText, comment) {
     if (voiceAnswer) {
+      // The clip reads only the answer. The echo stays in the text comment.
       const clipBlocks = talkLiveReplyBlocks(comment ?? replyText);
       await sendVoiceClip({
         speech,
@@ -605,6 +865,21 @@ export async function processSlackEvent(
       threadTs: message.threadTs,
       ...(blocks ? { blocks } : {}),
     });
+  }
+
+  // Hard check for AI replies: every http(s) URL must come from a real tool
+  // result in this turn or fetch OK. If not, the reply becomes one honest line.
+  async function verifyAiReply(reply, { sourceUrls = [] } = {}) {
+    const result = await verifyReplyLinks(reply, {
+      sourceUrls,
+      fetchImpl: urlFetch,
+      ...(urlLookup ? { lookupImpl: urlLookup } : {}),
+      ...(Number.isFinite(linkCheckTimeoutMs) && linkCheckTimeoutMs > 0
+        ? { timeoutMs: linkCheckTimeoutMs }
+        : {}),
+      logger,
+    });
+    return result.reply;
   }
 
   let fallbackReply = '';
@@ -653,86 +928,131 @@ export async function processSlackEvent(
     return { none: true };
   }
 
+  // A question about "our project" may only report the real project record
+  // (request text and sent time). It never goes to the AI, so the bot cannot
+  // invent progress.
+  const projectStatusQuestion =
+    message.isDm && isProjectStatusQuestion(inputText);
+
   try {
-    // Quick answers (time, weather, news, music, scores) win over the AI and
-    // Dialogflow because they are fastest.
-    let fastReply = '';
-    try {
-      // A sports follow-up with no team name takes the team from recent
-      // messages. If the history truly has no team, ask which team.
-      let sportsTeam = '';
-      let askTeam = false;
-      const sportsQuestion = message.isDm
-        ? parseSportsQuestion(inputText)
-        : null;
-      if (
-        sportsQuestion?.matched &&
-        !sportsQuestion.team &&
-        sportsQuestion.followUp
-      ) {
-        const resolved = await resolveSportsTeam();
-        if (resolved?.team) {
-          sportsTeam = resolved.team;
-        } else if (resolved?.none) {
-          askTeam = true;
-        }
-      }
-      if (askTeam) {
-        fastReply = WHICH_TEAM_REPLY;
-      } else if (typeof fastPath === 'function') {
+    if (projectStatusQuestion) {
+      let record = null;
+      let recordKnown = false;
+      if (typeof history?.load === 'function') {
         try {
-          const fastOutcome = await fastPath(inputText, {
-            slackLinks: true,
-            ...(sportsTeam ? { sportsTeam } : {}),
-          });
-          if (fastOutcome?.handled && fastOutcome.reply) {
-            fastReply = String(fastOutcome.reply);
+          const loaded = await history.load(message.userId);
+          if (loaded?.ok) {
+            recordKnown = true;
+            record = latestProjectRequest(loaded.rows);
           }
         } catch (error) {
-          logger.error('Slack fast path failed: %s', error?.message ?? error);
+          logger.error(
+            'Project record lookup failed: %s',
+            error?.message ?? error,
+          );
         }
       }
-    } catch (error) {
-      logger.error(
-        'Slack sports follow-up failed: %s',
-        error?.message ?? error,
-      );
-    }
-    if (fastReply) {
+      const reply = record
+        ? formatProjectRecordReply(record)
+        : recordKnown
+          ? NO_PROJECT_RECORD_REPLY
+          : PROJECT_RECORD_UNAVAILABLE_REPLY;
       outcome = {
-        reply: fastReply,
+        reply,
         handled: false,
-        intentName: 'fast_path',
-        path: 'fast_path',
+        intentName: 'project_record',
+        path: 'project_record',
       };
-      fallbackReply = fastReply;
-      // Keep fast-path answers in the session memory for follow-ups.
+      fallbackReply = reply;
       memory?.add?.(message.conversationKey, 'user', inputText);
-      memory?.add?.(message.conversationKey, 'model', fastReply);
+      memory?.add?.(message.conversationKey, 'model', reply);
     } else {
-      outcome = await answerMessage({
-        text: inputText,
-        userId: message.userId,
-        conversationKey: message.conversationKey,
-        sessionId: message.sessionId,
-        dialogflow,
-        ai,
-        backupAi,
-        memory,
-        // Slack: the stronger AI model answers first. Dialogflow set answers
-        // are the fallback. Tool requests skip Dialogflow and go to the tools.
-        aiFirst: true,
-        skipDialogflow: needsSmartAnswer(inputText),
-        ...(loadHistory ? { loadHistory } : {}),
-        ...(linkSummaries ? { linkSummaries } : {}),
-        logger,
-      });
-      fallbackReply = outcome.reply;
+      // Quick answers (time, weather, news, music, scores) win over the AI and
+      // Dialogflow because they are fastest.
+      let fastReply = '';
+      try {
+        // A sports follow-up with no team name takes the team from recent
+        // messages. If the history truly has no team, ask which team.
+        let sportsTeam = '';
+        let askTeam = false;
+        const sportsQuestion = message.isDm
+          ? parseSportsQuestion(inputText)
+          : null;
+        if (
+          sportsQuestion?.matched &&
+          !sportsQuestion.team &&
+          sportsQuestion.followUp
+        ) {
+          const resolved = await resolveSportsTeam();
+          if (resolved?.team) {
+            sportsTeam = resolved.team;
+          } else if (resolved?.none) {
+            askTeam = true;
+          }
+        }
+        if (askTeam) {
+          fastReply = WHICH_TEAM_REPLY;
+        } else if (typeof fastPath === 'function') {
+          try {
+            const fastOutcome = await fastPath(inputText, {
+              slackLinks: true,
+              conversationKey: message.conversationKey,
+              ...(sportsTeam ? { sportsTeam } : {}),
+            });
+            if (fastOutcome?.handled && fastOutcome.reply) {
+              fastReply = String(fastOutcome.reply);
+            }
+          } catch (error) {
+            logger.error('Slack fast path failed: %s', error?.message ?? error);
+          }
+        }
+      } catch (error) {
+        logger.error(
+          'Slack sports follow-up failed: %s',
+          error?.message ?? error,
+        );
+      }
+      if (fastReply) {
+        outcome = {
+          reply: fastReply,
+          handled: false,
+          intentName: 'fast_path',
+          path: 'fast_path',
+        };
+        fallbackReply = fastReply;
+        // Keep fast-path answers in the session memory for follow-ups.
+        memory?.add?.(message.conversationKey, 'user', inputText);
+        memory?.add?.(message.conversationKey, 'model', fastReply);
+      } else {
+        outcome = await answerMessage({
+          text: inputText,
+          userId: message.userId,
+          conversationKey: message.conversationKey,
+          sessionId: message.sessionId,
+          dialogflow,
+          ai,
+          backupAi,
+          memory,
+          verifyAiReply,
+          // Slack: the stronger AI model answers first. Dialogflow set answers
+          // are the fallback. Tool requests skip Dialogflow and go to the tools.
+          aiFirst: true,
+          skipDialogflow: needsSmartAnswer(inputText),
+          ...(loadHistory ? { loadHistory } : {}),
+          ...(linkSummaries ? { linkSummaries } : {}),
+          logger,
+        });
+        fallbackReply = outcome.reply;
+      }
     }
   } catch (error) {
     replyError = error;
     logger.error('Message handling failed: %s', error?.message ?? error);
   }
+
+  // Show the words the bot heard before the answer, as text only. This goes
+  // into the Slack message and the log row, never into spoken audio.
+  const heardReply = formatHeardEcho(inputText, fallbackReply);
 
   logEvent({
     kind: replyError ? 'error' : 'chat',
@@ -740,7 +1060,7 @@ export async function processSlackEvent(
     sessionId: message.sessionId,
     userId: message.userId,
     question: inputText,
-    answer: fallbackReply,
+    answer: heardReply,
     intent: outcome?.intentName || undefined,
     durationMs: Date.now() - startedAt,
     ok: !replyError,
@@ -761,7 +1081,11 @@ export async function processSlackEvent(
   });
 
   try {
-    await replyToSlack(fallbackReply);
+    if (voiceAnswer) {
+      await replyToSlack(fallbackReply, heardReply);
+    } else {
+      await replyToSlack(heardReply);
+    }
   } catch (error) {
     logger.error('Slack reply failed: %s', error?.message ?? error);
   }

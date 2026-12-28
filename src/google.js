@@ -20,6 +20,8 @@ export const GOOGLE_NOT_CONNECTED_REPLY =
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GMAIL_API = 'https://gmail.googleapis.com/gmail/v1/users/me';
+const MAX_GMAIL_SEARCH_RESULTS = 500;
+const MAX_GMAIL_SEARCH_PAGES = 20;
 const CALENDAR_API =
   'https://www.googleapis.com/calendar/v3/calendars/primary/events';
 const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
@@ -391,6 +393,19 @@ export function createGoogleClient({
       .filter((item) => item.videoId);
   }
 
+  async function trashMessageById(id) {
+    const data = await apiFetch(
+      `${GMAIL_API}/messages/${encodeURIComponent(id)}/trash`,
+      { method: 'POST' },
+    );
+    const confirmed =
+      Array.isArray(data?.labelIds) && data.labelIds.includes('TRASH');
+    if (!confirmed) {
+      throw new Error('Gmail did not confirm the move to Trash.');
+    }
+    return data;
+  }
+
   return {
     configured,
     redirectUri: redirect,
@@ -400,14 +415,64 @@ export function createGoogleClient({
       return apiFetch(`${GMAIL_API}/profile`);
     },
 
-    async listMessages({ query, maxResults = 5 }) {
+    async listMessages({ query, maxResults = 5, pageToken }) {
       return apiFetch(`${GMAIL_API}/messages`, {
         query: {
-          q: query,
+          ...(query ? { q: query } : {}),
           maxResults: String(maxResults),
-          fields: 'resultSizeEstimate,messages(id)',
+          ...(pageToken ? { pageToken } : {}),
+          fields: 'nextPageToken,resultSizeEstimate,messages(id)',
         },
       });
+    },
+
+    // List every matching message id, page by page. It skips Trash by default
+    // so emails already moved to Trash do not come back in a search or draft.
+    async searchAllMessages({
+      query = '',
+      pageSize = 100,
+      maxResults = MAX_GMAIL_SEARCH_RESULTS,
+    } = {}) {
+      const base = String(query ?? '').trim();
+      const q = /\bin:(?:anywhere|trash)\b/i.test(base)
+        ? base
+        : `${base ? `${base} ` : ''}-in:trash`;
+      const ids = [];
+      const seen = new Set();
+      let pageToken;
+      let resultSizeEstimate = 0;
+      let pages = 0;
+      do {
+        const data = await apiFetch(`${GMAIL_API}/messages`, {
+          query: {
+            q,
+            maxResults: String(Math.min(Math.max(Number(pageSize) || 100, 1), 100)),
+            ...(pageToken ? { pageToken } : {}),
+            fields: 'nextPageToken,resultSizeEstimate,messages(id)',
+          },
+        });
+        const estimate = Number(data?.resultSizeEstimate);
+        if (Number.isFinite(estimate) && estimate > resultSizeEstimate) {
+          resultSizeEstimate = estimate;
+        }
+        for (const item of data?.messages ?? []) {
+          const id = item?.id;
+          if (id && !seen.has(id)) {
+            seen.add(id);
+            ids.push(id);
+            if (ids.length >= maxResults) {
+              break;
+            }
+          }
+        }
+        pages += 1;
+        pageToken = data?.nextPageToken;
+      } while (pageToken && ids.length < maxResults && pages < MAX_GMAIL_SEARCH_PAGES);
+      return {
+        messages: ids.map((id) => ({ id })),
+        resultSizeEstimate,
+        truncated: Boolean(pageToken),
+      };
     },
 
     async getMessageMetadata(id) {
@@ -444,10 +509,36 @@ export function createGoogleClient({
     },
 
     // Move a message to Trash. It stays recoverable until Trash is emptied.
+    // A move counts as done only when Gmail returns the TRASH label.
     async trashMessage(id) {
-      return apiFetch(`${GMAIL_API}/messages/${encodeURIComponent(id)}/trash`, {
-        method: 'POST',
-      });
+      return trashMessageById(id);
+    },
+
+    // Move messages to Trash in small batches. Each API response is checked on
+    // its own, so the caller can report exact done and failed counts.
+    async trashMessages(ids, { batchSize = 25 } = {}) {
+      const list = (Array.isArray(ids) ? ids : []).filter(Boolean);
+      const size = Math.min(Math.max(Number(batchSize) || 25, 1), 50);
+      const trashed = [];
+      const failed = [];
+      for (let start = 0; start < list.length; start += size) {
+        const batch = list.slice(start, start + size);
+        const results = await Promise.allSettled(
+          batch.map(async (id) => {
+            await trashMessageById(id);
+            return id;
+          }),
+        );
+        results.forEach((result, index) => {
+          const id = batch[index];
+          if (result.status === 'fulfilled') {
+            trashed.push(id);
+          } else {
+            failed.push({ id, error: result.reason });
+          }
+        });
+      }
+      return { trashed, failed };
     },
 
     async listCalendarEvents({ timeMin, timeMax, maxResults = 25 }) {

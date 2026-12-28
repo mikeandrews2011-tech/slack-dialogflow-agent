@@ -13,9 +13,23 @@ export const STATION_SEARCH_FAILED_REPLY =
   'I could not check iHeartRadio right now. Please try again in a moment.';
 export const STATION_EMPTY_QUERY_REPLY =
   "Tell me which station to find, for example 'play z100 chicago'.";
+export const STATION_PICK_NO_LIST_REPLY =
+  "I do not have a station list from this chat yet. Tell me which station to find, for example 'play z100 chicago'.";
+export const DEFAULT_STATION_QUERY = 'minneapolis';
+export const STATION_LIST_TTL_MS = 30 * 60 * 1000;
+
+export function stationPickOutOfRangeReply(count) {
+  const total = Math.max(1, Number(count) || 1);
+  return `I only have ${total} station${total === 1 ? '' : 's'} in the last list. Pick 1${total > 1 ? ` to ${total}` : ''}.`;
+}
 
 const RADIO_TIMEOUT_MS = 12000;
 const MAX_MATCHES = 5;
+const LOCAL_STATION_RE = /minneapolis|st\.?\s*paul|twin cities|minnesota|,\s*mn\b/i;
+const DEFAULT_MUSIC_RE =
+  /^(?:please\s+)?(?:play|playing|put\s+on|stream|listen(?:\s+to)?|iheart(?:radio)?|music|radio|songs?|tunes?|anything|something)$/i;
+const DEFAULT_MUSIC_PHRASE_RE =
+  /^(?:(?:play|playing|put\s+on|stream|listen(?:\s+to)?|iheart(?:radio)?)\s+)?(?:(?:some|any|a|the|me)\s+)*(?:music|songs?|tunes?|radio|stations?|anything|something)(?:\s+(?:now|please|for me))*$/i;
 
 export class RadioError extends Error {
   constructor(message) {
@@ -53,6 +67,158 @@ export function normalizeStationQuery(input) {
   );
   text = text.replace(/[.!?]+$/, '').trim();
   return text.slice(0, 100);
+}
+
+/**
+ * True when the ask has no station name ("play", "play music", "play some
+ * songs"). These asks use local Minneapolis stations.
+ */
+export function isDefaultStationQuery(input) {
+  const value = String(input ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[.!?]+$/, '');
+  if (!value) {
+    return true;
+  }
+  return DEFAULT_MUSIC_RE.test(value) || DEFAULT_MUSIC_PHRASE_RE.test(value);
+}
+
+/** Keep only stations in the Minneapolis area. */
+export function filterLocalStations(stations) {
+  if (!Array.isArray(stations)) {
+    return [];
+  }
+  return stations.filter((station) =>
+    LOCAL_STATION_RE.test(`${station?.detail ?? ''} ${station?.name ?? ''}`),
+  );
+}
+
+/**
+ * Read a pick from the last station list: "play one", "play 1", "play number
+ * 2", "the first one", "play that one", "open link 1". Returns the 1-based
+ * index and whether the ask used "open", or null for any other text.
+ */
+export function parseStationSelection(input) {
+  const value = String(input ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!value) {
+    return null;
+  }
+  const words = {
+    one: 1,
+    first: 1,
+    '1': 1,
+    two: 2,
+    second: 2,
+    '2': 2,
+    three: 3,
+    third: 3,
+    '3': 3,
+    four: 4,
+    fourth: 4,
+    '4': 4,
+    five: 5,
+    fifth: 5,
+    '5': 5,
+  };
+  const withVerb = value.match(
+    /^(?:please\s+)?(play|put\s+on|stream|listen\s+to|open|start|select|choose|pick)\s+(.*)$/,
+  );
+  let open = false;
+  let rest = value;
+  if (withVerb) {
+    open = withVerb[1] === 'open';
+    rest = withVerb[2];
+  } else if (!/^(?:the|number|that|this)\b/.test(value)) {
+    return null;
+  }
+  rest = rest.replace(/^(?:the|that|this)\s+/, '');
+  if (/^(?:that|it)$/.test(rest)) {
+    return { index: 1, open };
+  }
+  const match = rest.match(
+    /^(?:(?:link|station)\s+)?(?:number\s+)?(one|two|three|four|five|first|second|third|fourth|fifth|[1-5])(?:\s+(?:one|link|station))?$/,
+  );
+  if (!match) {
+    return null;
+  }
+  const index = words[match[1]];
+  return index ? { index, open } : null;
+}
+
+/** Reply for one picked station: a Slack link on Slack, words on a call. */
+export function formatSelectedStation(station, { slackLinks = false } = {}) {
+  const name = clean(station?.name, 80) || 'iHeartRadio station';
+  const detail = clean(station?.detail, 160);
+  const url = String(station?.url ?? '').trim();
+  if (slackLinks && /^https?:\/\//i.test(url)) {
+    const link = `<${url}|${slackLinkLabel(name)}>`;
+    return detail ? `Playing: ${link} — ${detail}` : `Playing: ${link}`;
+  }
+  const spokenDetail = detail
+    .replace(/\s*·\s*/g, ', ')
+    .replace(/\s+,/g, ',')
+    .replace(/,\s*,/g, ',')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return spokenDetail
+    ? `Playing ${name}, ${spokenDetail}.`
+    : `Playing ${name}.`;
+}
+
+/**
+ * Remember the last station list shown in each chat, so "play one" picks from
+ * that list. This is per-process and bounded like the other chat memory.
+ */
+export function createStationListStore({
+  maxLists = 200,
+  ttlMs = STATION_LIST_TTL_MS,
+  now = () => Date.now(),
+} = {}) {
+  const lists = new Map();
+
+  function prune() {
+    const current = now();
+    for (const [key, entry] of lists) {
+      if (current - entry.updatedAt > ttlMs) {
+        lists.delete(key);
+      }
+    }
+  }
+
+  return {
+    save(key, stations) {
+      const mapKey = String(key ?? '').trim();
+      if (!mapKey || !Array.isArray(stations) || stations.length === 0) {
+        return;
+      }
+      prune();
+      lists.set(mapKey, {
+        stations: stations.slice(0, 5).map((station) => ({
+          name: clean(station?.name, 80),
+          url: String(station?.url ?? '').trim(),
+          detail: clean(station?.detail, 160),
+        })),
+        updatedAt: now(),
+      });
+      while (lists.size > maxLists) {
+        lists.delete(lists.keys().next().value);
+      }
+    },
+    get(key) {
+      const mapKey = String(key ?? '').trim();
+      if (!mapKey) {
+        return [];
+      }
+      prune();
+      const entry = lists.get(mapKey);
+      return entry ? entry.stations.map((station) => ({ ...station })) : [];
+    },
+  };
 }
 
 export function buildIheartSearchUrl(query) {
@@ -230,9 +396,14 @@ export async function lookupIheartStations(
   query,
   { fetchImpl = fetch, timeoutMs = RADIO_TIMEOUT_MS, maxMatches = MAX_MATCHES } = {},
 ) {
-  const keywords = normalizeStationQuery(query);
+  let keywords = normalizeStationQuery(query);
   if (!keywords) {
     return [];
+  }
+  let localOnly = false;
+  if (isDefaultStationQuery(keywords)) {
+    keywords = DEFAULT_STATION_QUERY;
+    localOnly = true;
   }
 
   const searchResponse = await radioFetch(
@@ -269,7 +440,8 @@ export async function lookupIheartStations(
     }),
   );
 
-  return results.filter((item) =>
+  const valid = results.filter((item) =>
     /^https:\/\/www\.iheart\.com\/live\/[a-z0-9][a-z0-9-]*\/$/i.test(item.url),
   );
+  return localOnly ? filterLocalStations(valid) : valid;
 }

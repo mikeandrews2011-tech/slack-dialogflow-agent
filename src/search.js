@@ -90,7 +90,7 @@ export function buildGoogleNewsRssUrl(query) {
 }
 
 /**
- * Read headlines from a Google News RSS feed. The feed needs no key or account.
+ * Read headlines from a news RSS feed. The feed needs no key or account.
  */
 export function parseNewsRss(xml, max = MAX_SEARCH_ITEMS) {
   const source = String(xml ?? '');
@@ -151,34 +151,57 @@ async function getText(url, fetchImpl, timeoutMs, accept) {
   return response;
 }
 
+export const NPR_NEWS_RSS_URL = 'https://feeds.npr.org/1001/rss.xml';
+export const BBC_NEWS_RSS_URL = 'https://feeds.bbci.co.uk/news/rss.xml';
+
+const NEWS_ACCEPT = 'application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.5';
+
+// News feeds in fallback order: Google News first, then NPR, then BBC. Use the
+// first feed that returns items so news does not depend on one source.
+export function buildNewsFeeds(query) {
+  return [
+    { name: 'Google News', url: buildGoogleNewsRssUrl(query) },
+    { name: 'NPR', url: NPR_NEWS_RSS_URL },
+    { name: 'BBC', url: BBC_NEWS_RSS_URL },
+  ];
+}
+
 /**
- * Free, keyless news search with Google News RSS. It returns the raw
- * headline items so callers can format them for Slack or for speech.
+ * Free, keyless news search. It tries Google News RSS first, then NPR, then
+ * BBC, and returns the items from the first feed that has any. It returns the
+ * raw headline items so callers can format them for Slack or for speech.
  */
 export async function searchNewsItems(
   query,
-  { fetchImpl = fetch, timeoutMs = SEARCH_TIMEOUT_MS } = {},
+  { fetchImpl = fetch, timeoutMs = SEARCH_TIMEOUT_MS, feeds } = {},
 ) {
   const question = String(query ?? '').trim();
   if (!question) {
     throw new SearchError('Search text must not be empty.');
   }
-  const response = await getText(
-    buildGoogleNewsRssUrl(question),
-    fetchImpl,
-    timeoutMs,
-    'application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.5',
-  );
-  const xml = await response.text();
-  const items = parseNewsRss(xml);
-  if (items.length === 0) {
-    throw new SearchError('Google News RSS returned no items.');
+  const feedList =
+    Array.isArray(feeds) && feeds.length > 0 ? feeds : buildNewsFeeds(question);
+  const errors = [];
+  for (const feed of feedList) {
+    try {
+      const response = await getText(feed.url, fetchImpl, timeoutMs, NEWS_ACCEPT);
+      const xml = await response.text();
+      const items = parseNewsRss(xml);
+      if (items.length > 0) {
+        return items;
+      }
+      errors.push(`${feed.name}: returned no items`);
+    } catch (error) {
+      errors.push(`${feed.name}: ${error?.message ?? error}`);
+    }
   }
-  return items;
+  throw new SearchError(
+    `News lookup failed on every source. ${errors.join('; ')}`,
+  );
 }
 
 /**
- * Free, keyless news search with Google News RSS.
+ * Free, keyless news search with Google News RSS, then NPR, then BBC.
  */
 export async function searchNews(query, options = {}) {
   const question = String(query ?? '').trim();
@@ -251,9 +274,9 @@ export async function searchDuckDuckGo(
 }
 
 /**
- * Keyless web search. News questions use Google News RSS first, then
- * DuckDuckGo. Other questions use DuckDuckGo first, then Google News RSS.
- * Both services are free and need no key or signup.
+ * Keyless web search. News questions use Google News RSS (then NPR and BBC),
+ * then DuckDuckGo. Other questions use DuckDuckGo first, then the news feeds.
+ * All services are free and need no key or signup.
  */
 export async function searchWeb(query, options = {}) {
   const question = String(query ?? '').trim();

@@ -10,6 +10,7 @@ import { createReminderService, formatReminderText } from './reminders.js';
 import { createStateStore } from './state-store.js';
 import { createTranslateService } from './translate.js';
 import { createWebBrowser } from './web.js';
+import { createProjectRequestClassifier } from './bot.js';
 import {
   createBigQueryLogger,
   DEFAULT_BQ_DATASET,
@@ -46,6 +47,7 @@ import {
   postSlackMessage,
   uploadSlackFile,
 } from './slack.js';
+import { createStationListStore } from './radio.js';
 import { createSpeech } from './speech.js';
 import { createToolbox, createTodoStore } from './tools.js';
 import { createTranscriptionService } from './transcribe.js';
@@ -255,10 +257,15 @@ function main() {
     logger: console,
   });
 
+  // One station list memory for the whole bot, shared by Slack, phone, voice,
+  // and the iheart_station tool, so "play one" picks from the last list.
+  const stationListStore = createStationListStore();
+
   let ai;
   if (config.geminiApiKey) {
     const toolbox = createToolbox({
       todoStore: createTodoStore(),
+      stationListStore,
       google,
       maps,
       translator,
@@ -299,6 +306,9 @@ function main() {
       'Warning: GROQ_API_KEY is not set. Plain fallback answers use Gemini only, and voice clips cannot be transcribed.',
     );
   }
+
+  // Short AI check for unclear project wording (YES or NO, capped wait).
+  const projectClassifier = createProjectRequestClassifier({ ai, backupAi });
 
   const app = createApp({
     signingSecret: config.slackSigningSecret,
@@ -353,6 +363,8 @@ function main() {
     slackHistory,
     systemCheck: runSystemCheckNow,
     linkSummaries,
+    stationLists: stationListStore,
+    projectClassifier,
   });
   systemCheckScheduler.start();
   reminderService.start();
@@ -366,14 +378,14 @@ function main() {
       `Slack Events URL: https://<your-public-host>/slack/events`,
     );
     console.log(
-      backupAi
-        ? `Plain fallback answers use Groq model first: ${backupAi.model}, then Gemini.`
-        : 'Groq backup is off. Set GROQ_API_KEY to turn it on.',
+      ai
+        ? `Slack answers use Gemini model first: ${ai.model}`
+        : 'Gemini is off. Set GEMINI_API_KEY to turn it on.',
     );
     console.log(
-      ai
-        ? `Dialogflow fallback and tool answers use Gemini model: ${ai.model}`
-        : 'Gemini fallback is off. Set GEMINI_API_KEY to turn it on.',
+      backupAi
+        ? `Groq backup model: ${backupAi.model}`
+        : 'Groq backup is off. Set GROQ_API_KEY to turn it on.',
     );
     if (ai) {
       console.log(

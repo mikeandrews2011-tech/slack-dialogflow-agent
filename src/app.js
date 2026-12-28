@@ -5,9 +5,10 @@ import express from 'express';
 import {
   createConversationMemory,
   createEventDeduplicator,
-  parseProjectRequest,
+  formatHeardEcho,
   postProjectRequest,
   processSlackEvent,
+  resolveProjectRequest,
   VOICE_PROJECT_REQUEST_FAILED_REPLY,
   VOICE_PROJECT_REQUEST_SENT_REPLY,
 } from './bot.js';
@@ -34,7 +35,7 @@ import {
   runPhoneFastPath,
   teamFromText,
 } from './phone.js';
-import { lookupIheartStations } from './radio.js';
+import { createStationListStore, lookupIheartStations } from './radio.js';
 import { searchNewsItems } from './search.js';
 import { searchSongs } from './songs.js';
 import { createPreloadCache } from './cache.js';
@@ -158,6 +159,11 @@ export function createApp({
   slackHistory,
   systemCheck,
   linkSummaries,
+  stationLists,
+  projectClassifier,
+  urlFetch,
+  urlLookup,
+  linkCheckTimeoutMs,
   downloadsDir = path.join(process.cwd(), 'downloads'),
   eventLogger,
   logger = console,
@@ -186,6 +192,7 @@ export function createApp({
 
   const app = express();
   const pending = new Set();
+  const stationListStore = stationLists ?? createStationListStore();
   const deduplicator = createEventDeduplicator();
   const memory = createConversationMemory();
   const callMemory =
@@ -262,6 +269,7 @@ export function createApp({
       songLookup: webhookSongLookup,
       newsSearch: preloadCache.getNews,
       weatherLookup: preloadCache.getWeather,
+      stationListStore,
       readSports: () => preloadCache.readSports(),
       sportsFetch: (opts) => preloadCache.getSports(opts),
       nextGameLookup: (team, opts) => preloadCache.getNextGame(team, opts),
@@ -504,7 +512,9 @@ export function createApp({
       // Project requests use the same Slack relay as Slack DMs. The bot posts
       // the "PROJECT REQUEST:" message to Mike's CASE11 DM, then reads back a
       // short confirmation here.
-      const projectRequest = parseProjectRequest(text);
+      const projectRequest = await resolveProjectRequest(text, {
+        classifier: projectClassifier,
+      });
       if (projectRequest) {
         let sent = false;
         try {
@@ -589,10 +599,10 @@ export function createApp({
         const answerOutcome = await withDeadline(
           Promise.resolve().then(async () => {
             try {
-              const fastOutcome = await runFastPath(
-                text,
-                sportsExtra(text, voiceMemory, memoryKey),
-              );
+              const fastOutcome = await runFastPath(text, {
+                ...sportsExtra(text, voiceMemory, memoryKey),
+                conversationKey: memoryKey,
+              });
               if (fastOutcome?.handled && fastOutcome.reply) {
                 return { fast: true, reply: fastOutcome.reply };
               }
@@ -909,11 +919,11 @@ export function createApp({
       if (isTelephony) {
         const fastOutcome = await withDeadline(
           Promise.resolve().then(() =>
-            runFastPath(
+            runFastPath(logQuestion, {
               // Strip the "phone:" prefix so fast lanes match by words.
-              logQuestion,
-              sportsExtra(logQuestion, callMemory, request.session),
-            ),
+              ...sportsExtra(logQuestion, callMemory, request.session),
+              conversationKey: request.session,
+            }),
           ),
           remainingMs(),
         );
@@ -939,7 +949,9 @@ export function createApp({
             source: logSource,
             sessionId: request.session,
             question: logQuestion,
-            answer: fastReply.fulfillmentText,
+            // Text only: the log shows what was heard, the phone speaks only
+            // the answer.
+            answer: formatHeardEcho(logQuestion, fastReply.fulfillmentText),
             intent: request.intentName || 'fast_path',
             durationMs: Date.now() - startedAt,
             ok: true,
@@ -989,7 +1001,9 @@ export function createApp({
         source: logSource,
         sessionId: request.session,
         question: logQuestion,
-        answer: webhookReply.fulfillmentText,
+        // Text only: the log shows what was heard, the phone speaks only the
+        // answer.
+        answer: formatHeardEcho(logQuestion, webhookReply.fulfillmentText),
         intent: outcome?.intentName || request.intentName || undefined,
         durationMs: Date.now() - startedAt,
         ok: !callError,
@@ -1275,6 +1289,10 @@ export function createApp({
         ...(slackHistory ? { history: slackHistory } : {}),
         ...(typeof systemCheck === 'function' ? { systemCheck } : {}),
         ...(linkSummaries ? { linkSummaries } : {}),
+        ...(projectClassifier ? { projectClassifier } : {}),
+        ...(urlFetch ? { urlFetch } : {}),
+        ...(urlLookup ? { urlLookup } : {}),
+        ...(linkCheckTimeoutMs ? { linkCheckTimeoutMs } : {}),
         eventLogger,
         logger,
       }).catch((error) => {
