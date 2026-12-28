@@ -2,10 +2,11 @@ import { APP_VERSIONS } from './app-versions.js';
 
 export { APP_VERSIONS, DOWNLOAD_FILES } from './app-versions.js';
 
-/** Small public page with two download buttons. No secrets or tokens. */
+/** Small public page with the download buttons. No secrets or tokens. */
 export function renderDownloadsPage() {
   const windows = APP_VERSIONS.windows;
   const android = APP_VERSIONS.android;
+  const hourlyTime = APP_VERSIONS.hourlyTime;
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -39,9 +40,11 @@ export function renderDownloadsPage() {
     <p class="line">Install the app, allow the warning or unknown apps, then tap Talk live in Slack.</p>
     <a class="button windows" href="${windows.route}" download>Download for Windows<span class="ver">v${windows.version}</span><span class="meta">${windows.filename} · about 90 MB</span></a>
     <a class="button android" href="${android.route}" download>Download for Android<span class="ver">v${android.version}</span><span class="meta">${android.filename} · about 34 KB</span></a>
+    <a class="button android" href="${hourlyTime.route}" download>Download Hourly Time<span class="ver">v${hourlyTime.version}</span><span class="meta">${hourlyTime.filename} · ${hourlyTime.sizeLabel}</span></a>
     <p class="note"><strong>PC:</strong> run the file once. It sets the Talk live link and starts listening. The version is shown at the bottom of the widget window.</p>
     <p class="note"><strong>If the widget does not open:</strong> download <a href="${windows.checkRoute}" download>${windows.checkFilename}</a>, put it in the same folder as the widget, and run it. It shows the error and the log file path.</p>
     <p class="note"><strong>Phone:</strong> tap the APK to install, allow "install unknown apps", open CASE11 Voice, and allow the mic. The version is shown at the bottom of the app screen.</p>
+    <p class="note"><strong>Hourly Time:</strong> ${hourlyTime.note} After install, open it, turn the switch on, and allow notifications and exact alarms.</p>
   </div>
 </main>
 </body>

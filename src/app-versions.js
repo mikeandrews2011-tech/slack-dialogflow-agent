@@ -16,6 +16,14 @@ export const APP_VERSIONS = {
     route: '/downloads/CASE11-Voice-Android-v1.0.0.apk',
     contentType: 'application/vnd.android.package-archive',
   },
+  hourlyTime: {
+    version: '1.0.0',
+    filename: 'HourlyTime-1.0.0.apk',
+    route: '/downloads/HourlyTime-1.0.0.apk',
+    sizeLabel: 'about 650 KB',
+    note: 'Speaks the time every hour, works with the screen off.',
+    contentType: 'application/vnd.android.package-archive',
+  },
 };
 
 export const DOWNLOAD_FILES = {
