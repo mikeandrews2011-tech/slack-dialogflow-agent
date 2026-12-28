@@ -83,6 +83,10 @@ test('generateReply runs the function-call loop and sends tool results back', as
     ],
   );
   assert.match(firstBody.systemInstruction.parts[0].text, /You can use tools/);
+  assert.match(
+    firstBody.systemInstruction.parts[0].text,
+    /Current date and time in Minneapolis: .*Use this for today, tomorrow, and calendar dates\./,
+  );
   assert.equal(firstBody.tools[0].google_search, undefined);
 
   const secondBody = requests[1].body;

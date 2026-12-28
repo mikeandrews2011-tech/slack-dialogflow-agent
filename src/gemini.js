@@ -91,6 +91,24 @@ function buildSystemPrompt(toolbox) {
     : GEMINI_SYSTEM_PROMPT;
 }
 
+function minneapolisClockLine() {
+  try {
+    const formatted = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Chicago',
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    }).format(new Date());
+    return `Current date and time in Minneapolis: ${formatted}. Use this for today, tomorrow, and calendar dates.`;
+  } catch {
+    return '';
+  }
+}
+
 function truncateReply(text) {
   if (text.length <= MAX_REPLY_CHARS) {
     return text;
@@ -381,13 +399,14 @@ export function createGeminiService({
       const notices = new Set();
 
       const contextBlock = typeof context === 'string' ? context.trim() : '';
+      const clockLine = toolbox ? minneapolisClockLine() : '';
       const baseBody = {
         systemInstruction: {
           parts: [
             {
-              text: contextBlock
-                ? `${buildSystemPrompt(toolbox)}\n\n${contextBlock}`
-                : buildSystemPrompt(toolbox),
+              text: [buildSystemPrompt(toolbox), clockLine, contextBlock]
+                .filter(Boolean)
+                .join('\n\n'),
             },
           ],
         },
