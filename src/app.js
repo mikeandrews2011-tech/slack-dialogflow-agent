@@ -1312,6 +1312,10 @@ export function createApp({
         ...(urlFetch ? { urlFetch } : {}),
         ...(urlLookup ? { urlLookup } : {}),
         ...(linkCheckTimeoutMs ? { linkCheckTimeoutMs } : {}),
+        ...(Number.isFinite(webhookOptions.slackReplyDeadlineMs) &&
+        webhookOptions.slackReplyDeadlineMs > 0
+          ? { slackReplyDeadlineMs: webhookOptions.slackReplyDeadlineMs }
+          : {}),
         eventLogger,
         logger,
       }).catch((error) => {

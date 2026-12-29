@@ -20,6 +20,53 @@ export const DIALOGFLOW_ERROR_REPLY =
 export const SMART_FALLBACK_REPLY =
   'Sorry, I could not answer that right now. Please try again.';
 
+// One Slack reply must stay under 15 seconds. Each AI call gets at most about
+// 12 seconds, and the brain leaves a little room to post the answer.
+export const SLACK_MESSAGE_DEADLINE_MS = 14000;
+export const AI_CALL_DEADLINE_MS = 12000;
+
+const TRIVIAL_RETRY_USER_RE =
+  /^(?:yes|yeah|yep|no|nope|ok(?:ay)?|sure|please|thanks|thank you|try harder|try again|that was wrong|no that was wrong)[.!?]*$/i;
+
+function withTimeLimit(task, ms) {
+  if (!(Number.isFinite(ms) && ms > 0)) {
+    return Promise.resolve(task).then(
+      (value) => ({ value }),
+      (error) => ({ error }),
+    );
+  }
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ timedOut: true }), ms);
+  });
+  const guarded = Promise.resolve(task).then(
+    (value) => ({ value }),
+    (error) => ({ error }),
+  );
+  return Promise.race([guarded, timeout]).finally(() => clearTimeout(timer));
+}
+
+// Build a plain reply from real tool data when the model fails after a tool
+// already returned a result. This avoids asking the AI for the whole answer
+// again and keeps the reply based on real data.
+function replyFromToolResults(results) {
+  const list = (Array.isArray(results) ? results : [])
+    .map((item) => String(item ?? '').trim())
+    .filter(Boolean);
+  if (list.length === 0) {
+    return '';
+  }
+  const last = list[list.length - 1];
+  const video = last.match(/^Title:\s*([^\n]+)\nVideo ID:\s*([^\s\n]+)/);
+  if (video) {
+    return `The video is "${video[1].trim()}": https://www.youtube.com/watch?v=${video[2].trim()}`;
+  }
+  const cleaned = last
+    .split(/\n\n(?:Summarize this|Use this|Tell the user)/i)[0]
+    .trim();
+  return cleaned || last;
+}
+
 export const ERROR_LOG_REQUEST_REPLY =
   'I can note this mistake in the log for Mike or pass it on. I cannot change the logs myself.';
 
@@ -68,27 +115,32 @@ export async function answerMessage({
   if (!inputText) {
     throw new Error('Message text must not be empty.');
   }
+  const answerStartedAt = Date.now();
 
   const memoryKey = conversationKey || sessionId || userId || '';
-  // "try harder" reruns the earlier question with a fresh search instead of
-  // reusing an empty or failed answer.
+  // "try harder" reruns the earlier real question with a fresh lookup instead
+  // of reusing an empty or failed answer. Skip short replies like "no".
   const retryRequest = isRetryRequest(inputText);
   let promptText = inputText;
   let retryNote = '';
+  let retryStartIndex = -1;
   if (retryRequest) {
     const entries = memory?.get(memoryKey) ?? [];
     for (let i = entries.length - 1; i >= 0; i -= 1) {
+      const entryText =
+        typeof entries[i]?.text === 'string' ? entries[i].text.trim() : '';
       if (
         entries[i]?.role === 'user' &&
-        typeof entries[i]?.text === 'string' &&
-        entries[i].text.trim()
+        entryText &&
+        !TRIVIAL_RETRY_USER_RE.test(entryText)
       ) {
-        promptText = entries[i].text.trim();
+        promptText = entryText;
+        retryStartIndex = i;
         break;
       }
     }
     retryNote =
-      'The user said "try harder". Rerun the search for the earlier question. Do not reuse an earlier empty or failed answer.';
+      'The user said "try harder" or that the answer was wrong. Use the next tool or provider for the earlier question right away. Do not reuse an earlier empty or failed answer.';
   }
   const remember = (replyText) => {
     if (memory && memoryKey) {
@@ -165,7 +217,7 @@ export async function answerMessage({
   // Gemini answers first for plain chat and tool jobs. Groq is the backup for
   // plain chat when Gemini fails or returns nothing. An empty reply counts as a
   // failure so the next step can try.
-  async function runAiChain(context = '') {
+  async function runAiChain(context = '', { deadline } = {}) {
     const combinedContext = [context, linkContext, retryNote]
       .filter(Boolean)
       .join('\n\n');
@@ -180,8 +232,8 @@ export async function answerMessage({
           break;
         }
       }
-      historyEntries =
-        lastUserIndex >= 0 ? historyEntries.slice(0, lastUserIndex) : [];
+      const cutIndex = retryStartIndex >= 0 ? retryStartIndex : lastUserIndex;
+      historyEntries = cutIndex >= 0 ? historyEntries.slice(0, cutIndex) : [];
     }
     const hasHistory = historyEntries.length > 0;
     let answered = false;
@@ -207,18 +259,36 @@ export async function answerMessage({
       errors.push(`${provider}: ${detail}`);
     };
 
+    const requestedTimeoutMs =
+      Number.isFinite(limits.timeoutMs) && limits.timeoutMs > 0
+        ? limits.timeoutMs
+        : AI_CALL_DEADLINE_MS;
+    const callTimeoutMs = () => {
+      const left = deadline ? deadline - Date.now() : requestedTimeoutMs;
+      if (!(left > 0)) {
+        return 0;
+      }
+      return deadline ? Math.min(requestedTimeoutMs, left) : requestedTimeoutMs;
+    };
+
     if (ai) {
       attempted = true;
+      const aiTimeoutMs = callTimeoutMs();
       try {
+        if (aiTimeoutMs <= 0) {
+          throw new Error('Gemini API timed out.');
+        }
         const value = await ai.generateReply({
           text: promptText,
           history: historyEntries,
           ...(combinedContext ? { context: combinedContext } : {}),
           userId,
           conversationKey: memoryKey,
+          ...(retryRequest ? { isRetry: true } : {}),
           onSourceUrls: collectSourceUrls,
           onToolResult: collectToolResult,
           ...limits,
+          timeoutMs: aiTimeoutMs,
         });
         if (typeof value === 'string' && value.trim()) {
           reply = value;
@@ -232,30 +302,42 @@ export async function answerMessage({
       }
     }
 
+    // A real tool result is enough for the answer. Do not ask the AI for the
+    // whole thing again when a model failed after the tool returned data.
+    if (!answered && toolResults.length > 0) {
+      const fromTools = replyFromToolResults(toolResults);
+      if (fromTools) {
+        reply = fromTools;
+        answered = true;
+      }
+    }
+
     // Groq has no tools, so it is the backup only for plain chat.
     if (!answered && backupAi && !needsTools(promptText)) {
-      attempted = true;
-      try {
-        const value = await backupAi.generateReply({
-          text: promptText,
-          history: historyEntries,
-          ...(combinedContext ? { context: combinedContext } : {}),
-          userId,
-          conversationKey: memoryKey,
-          onSourceUrls: collectSourceUrls,
-          ...(Number.isFinite(limits.timeoutMs) && limits.timeoutMs > 0
-            ? { timeoutMs: limits.timeoutMs }
-            : {}),
-        });
-        if (typeof value === 'string' && value.trim()) {
-          reply = value;
-          answered = true;
-        } else {
-          noteError('Groq', 'empty reply');
+      const groqTimeoutMs = callTimeoutMs();
+      if (groqTimeoutMs > 0) {
+        attempted = true;
+        try {
+          const value = await backupAi.generateReply({
+            text: promptText,
+            history: historyEntries,
+            ...(combinedContext ? { context: combinedContext } : {}),
+            userId,
+            conversationKey: memoryKey,
+            ...(retryRequest ? { isRetry: true } : {}),
+            onSourceUrls: collectSourceUrls,
+            timeoutMs: groqTimeoutMs,
+          });
+          if (typeof value === 'string' && value.trim()) {
+            reply = value;
+            answered = true;
+          } else {
+            noteError('Groq', 'empty reply');
+          }
+        } catch (error) {
+          noteError('Groq', error);
+          logger.error('Groq request failed: %s', error?.message ?? error);
         }
-      } catch (error) {
-        noteError('Groq', error);
-        logger.error('Groq request failed: %s', error?.message ?? error);
       }
     }
 
@@ -301,29 +383,54 @@ export async function answerMessage({
     return { answered, attempted, reply, errors, sourceUrls: [...sourceUrls] };
   }
 
-  async function askDialogflow() {
-    try {
-      const result =
-        typeof dialogflow?.detectIntentDetailed === 'function'
-          ? await dialogflow.detectIntentDetailed({
-              sessionId,
-              text: inputText,
-            })
-          : {
-              reply: await dialogflow.detectIntent({
+  async function askDialogflow(deadline) {
+    const run = async () => {
+      try {
+        const result =
+          typeof dialogflow?.detectIntentDetailed === 'function'
+            ? await dialogflow.detectIntentDetailed({
                 sessionId,
                 text: inputText,
-              }),
-              isFallback: false,
-            };
-      return { result, failed: false };
-    } catch (error) {
-      logger.error('Dialogflow request failed: %s', error?.message ?? error);
+              })
+            : {
+                reply: await dialogflow.detectIntent({
+                  sessionId,
+                  text: inputText,
+                }),
+                isFallback: false,
+              };
+        return { result, failed: false };
+      } catch (error) {
+        logger.error('Dialogflow request failed: %s', error?.message ?? error);
+        return {
+          result: { reply: DIALOGFLOW_ERROR_REPLY, isFallback: false },
+          failed: true,
+        };
+      }
+    };
+    if (!deadline) {
+      return run();
+    }
+    const remainingMs = deadline - Date.now() - 150;
+    if (remainingMs <= 0) {
       return {
-        result: { reply: DIALOGFLOW_ERROR_REPLY, isFallback: false },
-        failed: true,
+        result: { reply: '', isFallback: true },
+        failed: false,
+        timedOut: true,
       };
     }
+    const outcome = await withTimeLimit(run(), remainingMs);
+    if (outcome?.timedOut) {
+      return {
+        result: { reply: '', isFallback: true },
+        failed: false,
+        timedOut: true,
+      };
+    }
+    if (outcome?.error) {
+      throw outcome.error;
+    }
+    return outcome.value;
   }
 
   // Tool requests skip Dialogflow set answers and go straight to the AI.
@@ -347,6 +454,7 @@ export async function answerMessage({
   // Slack: the smart model answers first. Dialogflow set answers are the
       // fallback only when the match is strong and the AI fails or returns nothing.
   if (aiFirst) {
+    const slackDeadline = answerStartedAt + SLACK_MESSAGE_DEADLINE_MS;
     // BigQuery memory: recent DM chat rows for this user as background. A
     // slow or failed query returns no context and never blocks the reply.
     let history = null;
@@ -377,7 +485,7 @@ export async function answerMessage({
       };
     }
 
-    const aiOutcome = await runAiChain(context);
+    const aiOutcome = await runAiChain(context, { deadline: slackDeadline });
     if (aiOutcome.answered) {
       remember(aiOutcome.reply);
       return {
@@ -392,7 +500,7 @@ export async function answerMessage({
       };
     }
 
-    const dfOutcome = await askDialogflow();
+    const dfOutcome = await askDialogflow(slackDeadline);
     const aiErrors = [...(aiOutcome.errors ?? [])];
     if (dfOutcome.failed) {
       remember(DIALOGFLOW_ERROR_REPLY);
@@ -436,8 +544,8 @@ export async function answerMessage({
     // The AI already failed above. Try it once more before a plain apology so
     // a weak Dialogflow match still reaches the AI when it can answer.
     let modelFailed = aiOutcome.attempted;
-    if (ai || backupAi) {
-      const retry = await runAiChain(context);
+    if ((ai || backupAi) && slackDeadline - Date.now() > 1000) {
+      const retry = await runAiChain(context, { deadline: slackDeadline });
       aiErrors.push(...(retry.errors ?? []));
       if (retry.answered) {
         remember(retry.reply);

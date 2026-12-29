@@ -185,6 +185,75 @@ test('try harder reruns the earlier question with a fresh search instead of an e
   assert.match(retryInput.context, /try harder/i);
 });
 
+test('try harder after a short no reruns the earlier real question', async (t) => {
+  let questionCalls = 0;
+  const ctx = await startTestServer({
+    ai: async ({ text, isRetry }) => {
+      if (text === 'search the web for the best pizza in Minneapolis') {
+        questionCalls += 1;
+        return questionCalls === 1
+          ? ''
+          : `Fresh answer${isRetry ? ' retry' : ''} to: ${text}`;
+      }
+      return `Answer to: ${text}`;
+    },
+  });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'search the web for the best pizza in Minneapolis');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(ctx.calls.postMessage.at(-1).text, SMART_FALLBACK_REPLY);
+
+  await sendSlack(ctx.baseUrl, 'no');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(ctx.calls.postMessage.at(-1).text, 'Answer to: no');
+
+  await sendSlack(ctx.baseUrl, 'yes try harder');
+  await ctx.app.locals.waitForIdle();
+  assert.equal(
+    ctx.calls.postMessage.at(-1).text,
+    'Fresh answer retry to: search the web for the best pizza in Minneapolis',
+  );
+  const retryInput = ctx.calls.ai.at(-1);
+  assert.equal(retryInput.text, 'search the web for the best pizza in Minneapolis');
+  assert.equal(retryInput.isRetry, true);
+  assert.deepEqual(retryInput.history, []);
+});
+
+test('a model failure after a tool result answers from the tool data without Groq', async (t) => {
+  const ctx = await startTestServer({
+    ai: async (input) => {
+      input.onToolResult('The BBC says rain is likely today.');
+      return '   ';
+    },
+    backupAi: async () => 'Groq should not answer this.',
+  });
+  t.after(ctx.close);
+
+  await sendSlack(ctx.baseUrl, 'search the web for Minneapolis rain');
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.backupAi.length, 0);
+  assert.equal(ctx.calls.postMessage.at(-1).text, 'The BBC says rain is likely today.');
+});
+
+test('a slow Slack answer is cut off with a fallback before 15 seconds', async (t) => {
+  const ctx = await startTestServer({
+    ai: () => new Promise(() => {}),
+    webhookOptions: { slackReplyDeadlineMs: 80 },
+  });
+  t.after(ctx.close);
+
+  const started = Date.now();
+  await sendSlack(ctx.baseUrl, 'what is the capital of France?');
+  await ctx.app.locals.waitForIdle();
+
+  assert.ok(Date.now() - started < 1500);
+  assert.equal(ctx.calls.postMessage.at(-1).text, SMART_FALLBACK_REPLY);
+  assert.equal(ctx.events.at(-1).meta.path, 'timeout');
+});
+
 test('Slack uses Gemini before Groq, and Dialogflow is the fallback when both AI steps fail', async (t) => {
   const ctx = await startTestServer({
     ai: async ({ text }) => `Gemini answer to: ${text}`,

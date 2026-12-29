@@ -345,6 +345,8 @@ test('retry requests are detected and normal questions are not', () => {
     'try harder',
     'Try again!',
     'please try harder',
+    'yes try harder',
+    'no that was wrong',
     'search again',
     'look again',
   ]) {
@@ -354,6 +356,8 @@ test('retry requests are detected and normal questions are not', () => {
     'search the web for news',
     'try harder to be nice',
     'what is the weather',
+    'no',
+    'no thanks',
     '',
   ]) {
     assert.equal(isRetryRequest(text), false, text);

@@ -1,5 +1,6 @@
 import { extractHttpUrls } from './reply-links.js';
 import { searchWeb } from './search.js';
+import { extractYouTubeChannelName } from './tools.js';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const MAX_REPLY_CHARS = 3500;
@@ -13,7 +14,9 @@ const SEARCH_MAX_OUTPUT_TOKENS = 1200;
 const THINKING_LEVEL = 'low';
 const EMPTY_REPLY_RETRIES = 1;
 const RETRY_SEARCH_RULE =
-  'When the user says "try harder", "try again", or "search again", run a new search for the earlier question. Do not reuse an earlier empty or failed answer.';
+  'When the user says "try harder", "try again", "search again", "no that was wrong", or a similar line, run a new lookup or use the next tool for the earlier question right away. Do not reuse an earlier empty or failed answer.';
+const SHORT_RETRY_PROMPT =
+  'You are a helpful assistant. Use the tools when needed. Answer the user in one short plain reply. Use any tool result already in this conversation. Never invent links or facts.';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 // Quota is per model. When one model returns HTTP 429, try the next. The
@@ -63,7 +66,7 @@ const GEMINI_TOOLS_PROMPT = [
   'Use contacts_lookup for a person first name or relation such as mom or boss before texting or calling.',
   'Use reminder_add for "remind me in 20 minutes to ..." or "remind me at 6 to ...".',
   'Use maps_directions for travel time and distance; the start is Minneapolis by default. Use translate_text for "how do you say ... in Spanish" and "translate ... to French".',
-  'Use youtube_latest for "what is my latest video" and youtube_summarize for a video link or the latest video. If there is no transcript, say so plainly.',
+  'Use youtube_latest with the channel name for any question about the latest video from any YouTube channel or YouTuber, for example "latest Cleetus McFarland video". Leave channel empty only for Mike\'s own channel ("my latest video"). Always include the full watch link from the tool result. Never say "your channel" for a channel that is not Mike\'s. If the tool says the API quota is used up or YouTube is not connected, say that plainly. Use youtube_summarize for a video link or the latest video. If there is no transcript, say so plainly.',
   'Use drive_save_note to draft a Google Doc, spending_add or sheet_append to draft a sheet row, mail_summary for unread mail, mail_reply to draft a reply, and mail_mute_sender to filter a sender.',
   'Ask before anything that sends, deletes, or changes mail, calendar, or files. The tool returns a draft; tell the user to say yes before it is sent, saved, or changed. Never claim a draft was sent or saved.',
   'Before drafting a calendar event, call cal_add. If an event with the same title and time already exists, cal_add says it is already there; tell the user it is already on the calendar and do not ask for confirmation again. Never ask the same confirmation twice in a row.',
@@ -84,6 +87,29 @@ const SEARCH_PROMPT = [
   'Do not write URLs or links.',
   'If the search finds nothing useful, say so plainly.',
 ].join(' ');
+
+function isYouTubeLatestQuestion(text) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!value) {
+    return false;
+  }
+  if (/\b(?:summarize|summary|transcript)\b/i.test(value)) {
+    return false;
+  }
+  if (/https?:\/\//i.test(value)) {
+    return false;
+  }
+  if (/\b(?:latest|newest|most\s+recent)\b[^.!?\n]{0,60}\b(?:video|upload)\b/i.test(value)) {
+    return true;
+  }
+  if (/\bvideo\b[^.!?\n]{0,40}\bchannel\b/i.test(value)) {
+    return true;
+  }
+  if (/\byoutube\b/i.test(value) && /\b(?:latest|newest|video|upload|link|connected|get)\b/i.test(value)) {
+    return true;
+  }
+  return false;
+}
 
 function buildSystemPrompt(toolbox) {
   return toolbox
@@ -193,7 +219,7 @@ export function createGroundedSearch({
   apiKey,
   model = DEFAULT_GEMINI_MODEL,
   fetchImpl = fetch,
-  timeoutMs = 15000,
+  timeoutMs = 12000,
   fallback = searchWeb,
   logger = console,
 }) {
@@ -310,7 +336,7 @@ export function createGeminiService({
   apiKey,
   model = DEFAULT_GEMINI_MODEL,
   fetchImpl = fetch,
-  timeoutMs = 15000,
+  timeoutMs = 12000,
   toolbox,
   logger = console,
 }) {
@@ -341,6 +367,7 @@ export function createGeminiService({
       conversationKey,
       timeoutMs: timeoutOverride,
       maxToolRounds = MAX_TOOL_ROUNDS,
+      isRetry = false,
       onSourceUrls,
       onToolResult,
     }) {
@@ -398,6 +425,65 @@ export function createGeminiService({
       ];
       const notices = new Set();
 
+      // A real latest-video question goes to the YouTube tool first. This
+      // keeps another channel from being called "your channel" and returns a
+      // real title and full watch link even when the model fails later.
+      if (toolbox && isYouTubeLatestQuestion(message)) {
+        const ownQuestion =
+          /\bmy\s+(?:own\s+)?(?:youtube\s+)?(?:latest\s+)?(?:video|channel)\b/i.test(
+            message,
+          );
+        const candidates = [];
+        const fromMessage = extractYouTubeChannelName(message);
+        if (fromMessage) {
+          candidates.push(fromMessage);
+        }
+        if (!ownQuestion) {
+          const prior = Array.isArray(history) ? history : [];
+          for (let i = prior.length - 1; i >= 0; i -= 1) {
+            if (prior[i]?.role !== 'user') {
+              continue;
+            }
+            const name = extractYouTubeChannelName(prior[i]?.text);
+            if (name && !candidates.includes(name)) {
+              candidates.push(name);
+            }
+          }
+        }
+        if (ownQuestion) {
+          candidates.push('');
+        }
+        if (candidates.length > 0) {
+          let lastOutcome = null;
+          for (const channel of candidates) {
+            const outcome = await runTool(
+              toolbox,
+              'youtube_latest',
+              channel ? { channel } : {},
+              toolContext,
+              notices,
+              logger,
+            );
+            lastOutcome = outcome;
+            if (
+              outcome.text &&
+              !/could not find a public YouTube channel named/i.test(
+                outcome.text,
+              )
+            ) {
+              break;
+            }
+          }
+          if (lastOutcome?.text) {
+            reportSourceUrls(lastOutcome.text);
+            if (typeof onToolResult === 'function') {
+              onToolResult(lastOutcome.text);
+            }
+            return truncateReply(lastOutcome.text);
+          }
+        }
+      }
+
       const contextBlock = typeof context === 'string' ? context.trim() : '';
       const clockLine = toolbox ? minneapolisClockLine() : '';
       const baseBody = {
@@ -418,8 +504,10 @@ export function createGeminiService({
       // One deadline covers every retry, tool round, and model fallback so a
       // phone reply stays inside its 4.5 second limit.
       const deadline = Date.now() + requestTimeoutMs;
+      const startOffset =
+        (preferredIndex + (isRetry ? 1 : 0)) % modelCandidates.length;
       const order = modelCandidates.map(
-        (_, offset) => (preferredIndex + offset) % modelCandidates.length,
+        (_, offset) => (startOffset + offset) % modelCandidates.length,
       );
       const attempts = [];
       let lastStatus = null;
@@ -436,21 +524,42 @@ export function createGeminiService({
             if (remainingMs <= 0) {
               throw new Error('Gemini API timed out.');
             }
-            const response = await fetchImpl(modelUrl(candidateModel), {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-goog-api-key': key,
-              },
-              body: JSON.stringify({
-                ...baseBody,
-                contents,
-                generationConfig: buildGenerationConfig(candidateModel, {
-                  temperature: 0.4,
-                }),
+            const requestBody = {
+              ...baseBody,
+              ...(attempt > 0
+                ? {
+                    systemInstruction: {
+                      parts: [{ text: SHORT_RETRY_PROMPT }],
+                    },
+                  }
+                : {}),
+              contents,
+              generationConfig: buildGenerationConfig(candidateModel, {
+                temperature: 0.4,
               }),
-              signal: AbortSignal.timeout(remainingMs),
-            });
+            };
+            let response;
+            try {
+              response = await fetchImpl(modelUrl(candidateModel), {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-goog-api-key': key,
+                },
+                body: JSON.stringify(requestBody),
+                signal: AbortSignal.timeout(remainingMs),
+              });
+            } catch (error) {
+              if (
+                deadline - Date.now() <= 0 ||
+                /timeout|abort/i.test(
+                  `${error?.name ?? ''} ${error?.message ?? ''}`,
+                )
+              ) {
+                throw new Error('Gemini API timed out.');
+              }
+              throw error;
+            }
 
             if (!response.ok) {
               const status = response.status;
@@ -471,7 +580,7 @@ export function createGeminiService({
               break;
             }
             // An empty reply usually means thinking used all the tokens.
-            // Retry once before throwing.
+            // Retry once with a short prompt, then try the next model.
             emptyReply = attempt === EMPTY_REPLY_RETRIES;
           }
 

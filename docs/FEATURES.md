@@ -121,9 +121,23 @@ States used below:
 - **Fixed**: Gemini replies use a 1200-token output budget and the low thinking
   level for `gemini-4-hydrogen`, so thinking tokens no longer use up the reply
   and cause "Gemini API returned no text." An empty reply is retried once
-  before the next step. All retries share the phone 4.5 second deadline.
-- **Fixed**: "try harder", "try again", and "search again" rerun the earlier
-  question with a fresh search. The failed turn is not reused as the answer.
+  with a short prompt before the next step. All retries share the phone 4.5
+  second deadline.
+- **Fixed (v1.4.0)**: Each AI call (Gemini answer, Gemini web search, Groq) has
+  a 12 second total deadline. A Slack reply has a hard 14.5 second cap, so one
+  message never takes more than 15 seconds.
+- **Fixed (v1.4.0)**: When Gemini returns no text, the bot retries once with a
+  short prompt, then uses Groq for plain chat. If a tool result already exists
+  (for example YouTube or web search data), the bot builds the reply from that
+  data without asking the AI for the whole answer again.
+- **Fixed (v1.4.0)**: A Groq HTTP 400/422 body is logged with the rejected
+  fields. Groq then retries the same model without the optional fields, or
+  moves to the next free model when the model itself is rejected.
+- **Fixed**: "try harder", "try again", "yes try harder", "no that was
+  wrong", and similar lines rerun the earlier real question with a fresh
+  lookup. Short replies like "no" are skipped. The retry uses the next model,
+  tool, or provider right away and stays inside the Slack time cap. The failed
+  turn is not reused as the answer.
 - **Fixed**: The AI instructions forbid made-up URLs, image links, people, jobs,
   profiles, photos, staff pages, articles, and quotes. If there is no real
   source, the model must say so plainly. The Slack link check is a second guard
@@ -191,10 +205,22 @@ States used below:
 
 ### YouTube
 
-- **Broken** (checked live 12/27): Latest video and summarize a YouTube link
-  return HTTP 403 "missing the needed scope." The code is ready; the live
-  refresh token needs `youtube.readonly`.
-- **Needs**: Re-consent and a fresh `GOOGLE_REFRESH_TOKEN`.
+- **Fixed (v1.4.0)**: `youtube_latest` now looks up any public YouTube channel
+  by name (for example Cleetus McFarland) through the YouTube Data API. It
+  finds the channel, reads its uploads playlist, and returns the real latest
+  video title and full watch link `https://www.youtube.com/watch?v=...`. When
+  the channel is not found, or has no public videos, the reply says so plainly.
+  If the YouTube quota is used up, the API is disabled, or the Google token
+  lacks YouTube permission, the reply says that instead of "your channel has no
+  videos."
+- **Working design**: A latest-video question goes to the YouTube tool first,
+  before the AI text call, so a model failure cannot lose the real result.
+- **Partly working**: If the live `GOOGLE_REFRESH_TOKEN` still lacks
+  `youtube.readonly`, the tool now says the permission is missing. It needs a
+  fresh token from `/oauth2/start` with the YouTube scope and the YouTube Data
+  API enabled on the Google Cloud project. Live check after the v1.4.0 deploy.
+- **Needs**: Re-consent and a fresh `GOOGLE_REFRESH_TOKEN`. Summarize a YouTube
+  link still needs captions on the video.
 
 ### Maps
 

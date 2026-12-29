@@ -6,6 +6,7 @@ import {
   createGoogleClient,
   GOOGLE_NOT_CONNECTED_REPLY,
   GOOGLE_OAUTH_SCOPES,
+  YOUTUBE_QUOTA_REPLY,
 } from '../src/google.js';
 import { createToolbox } from '../src/tools.js';
 
@@ -1426,4 +1427,252 @@ test('mail_delete all says nothing changed when every move fails', async () => {
     reply:
       'I could not move any of the 2 emails to Trash. 2 failed. Nothing changed.',
   });
+});
+
+test('youtube_latest finds any public channel by name and returns the latest watch link', async () => {
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/youtube/v3/search') {
+        return jsonResponse({
+          items: [
+            {
+              id: { channelId: 'UC-cleetus' },
+              snippet: { title: 'Cleetus McFarland' },
+            },
+          ],
+        });
+      }
+      if (req.parsed.pathname === '/youtube/v3/channels') {
+        assert.equal(req.parsed.searchParams.get('id'), 'UC-cleetus');
+        return jsonResponse({
+          items: [
+            {
+              id: 'UC-cleetus',
+              snippet: { title: 'Cleetus McFarland' },
+              contentDetails: { relatedPlaylists: { uploads: 'UU-cleetus' } },
+            },
+          ],
+        });
+      }
+      if (req.parsed.pathname === '/youtube/v3/playlistItems') {
+        assert.equal(req.parsed.searchParams.get('playlistId'), 'UU-cleetus');
+        return jsonResponse({
+          items: [
+            {
+              contentDetails: {
+                videoId: 'vid123',
+                videoPublishedAt: '2026-12-28T15:00:00Z',
+              },
+              snippet: {
+                title: 'Burnout Fun',
+                channelTitle: 'Cleetus McFarland',
+                publishedAt: '2026-12-28T15:00:00Z',
+              },
+            },
+          ],
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+
+  const outcome = await toolbox.run(
+    'youtube_latest',
+    { channel: 'Cleetus McFarland' },
+    { userId: 'U1', conversationKey: 'D1', text: 'latest cleetus mcfarland video' },
+  );
+
+  assert.equal(outcome.direct, true);
+  assert.match(outcome.result, /The latest video on Cleetus McFarland is "Burnout Fun"/);
+  assert.match(outcome.result, /https:\/\/www\.youtube\.com\/watch\?v=vid123/);
+  assert.doesNotMatch(outcome.result, /your YouTube channel/i);
+  const searchRequest = requests.find(
+    (req) => req.parsed.pathname === '/youtube/v3/search',
+  );
+  assert.equal(searchRequest.parsed.searchParams.get('q'), 'Cleetus McFarland');
+  assert.equal(searchRequest.parsed.searchParams.get('type'), 'channel');
+});
+
+test('youtube_latest reads the channel from the message and reports quota plainly', async () => {
+  const missing = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/youtube/v3/search') {
+        return jsonResponse({ items: [] });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+  const notFound = await missing.toolbox.run(
+    'youtube_latest',
+    {},
+    {
+      userId: 'U1',
+      conversationKey: 'D1',
+      text: 'can you tell me the latest cleetus mcfarland video is on youtube',
+    },
+  );
+  assert.equal(notFound.direct, true);
+  assert.equal(
+    notFound.result,
+    'I could not find a public YouTube channel named "cleetus mcfarland".',
+  );
+
+  const quota = createGoogleToolbox({
+    handler: () =>
+      jsonResponse(
+        {
+          error: {
+            code: 403,
+            message: 'The request cannot be completed because you have exceeded your quota.',
+            status: 'PERMISSION_DENIED',
+            errors: [{ reason: 'quotaExceeded', message: 'quota exceeded' }],
+          },
+        },
+        403,
+      ),
+  });
+  const overQuota = await quota.toolbox.run(
+    'youtube_latest',
+    { channel: 'Cleetus McFarland' },
+    { userId: 'U1', conversationKey: 'D1' },
+  );
+  assert.equal(overQuota.direct, true);
+  assert.equal(overQuota.result, YOUTUBE_QUOTA_REPLY);
+});
+
+test('Gemini answers a latest-video question from the YouTube tool without a model call', async () => {
+  const { fetchImpl, requests } = makeGoogleFetch((req) => {
+    if (req.parsed.pathname === '/youtube/v3/search') {
+      return jsonResponse({
+        items: [
+          { id: { channelId: 'UC-cleetus' }, snippet: { title: 'Cleetus McFarland' } },
+        ],
+      });
+    }
+    if (req.parsed.pathname === '/youtube/v3/channels') {
+      return jsonResponse({
+        items: [
+          {
+            id: 'UC-cleetus',
+            snippet: { title: 'Cleetus McFarland' },
+            contentDetails: { relatedPlaylists: { uploads: 'UU-cleetus' } },
+          },
+        ],
+      });
+    }
+    if (req.parsed.pathname === '/youtube/v3/playlistItems') {
+      return jsonResponse({
+        items: [
+          {
+            contentDetails: { videoId: 'vid123', videoPublishedAt: '2026-12-28T15:00:00Z' },
+            snippet: {
+              title: 'Burnout Fun',
+              channelTitle: 'Cleetus McFarland',
+              publishedAt: '2026-12-28T15:00:00Z',
+            },
+          },
+        ],
+      });
+    }
+    return new Response('not found', { status: 404 });
+  });
+  const google = createGoogleClient({
+    clientId: 'client-id',
+    clientSecret: 'client-secret',
+    refreshToken: 'refresh-token',
+    fetchImpl,
+  });
+  const toolbox = createToolbox({ google, logger: silentLogger });
+  const service = createGeminiService({
+    apiKey: 'test-gemini-key',
+    toolbox,
+    fetchImpl,
+    logger: silentLogger,
+  });
+
+  const reply = await service.generateReply({
+    text: 'can you tell me the latest cleetus mcfarland video is on youtube',
+    userId: 'U1',
+    conversationKey: 'D1',
+  });
+
+  assert.match(reply, /The latest video on Cleetus McFarland is "Burnout Fun"/);
+  assert.match(reply, /https:\/\/www\.youtube\.com\/watch\?v=vid123/);
+  assert.equal(
+    requests.filter(
+      (req) => req.parsed.hostname === 'generativelanguage.googleapis.com',
+    ).length,
+    0,
+  );
+});
+
+test('a short channel name falls back to the channel name from earlier messages', async () => {
+  const queries = [];
+  const { fetchImpl } = makeGoogleFetch((req) => {
+    if (req.parsed.pathname === '/youtube/v3/search') {
+      const q = req.parsed.searchParams.get('q');
+      queries.push(q);
+      if (q !== 'cleetus mcfarland') {
+        return jsonResponse({ items: [] });
+      }
+      return jsonResponse({
+        items: [
+          { id: { channelId: 'UC-cleetus' }, snippet: { title: 'Cleetus McFarland' } },
+        ],
+      });
+    }
+    if (req.parsed.pathname === '/youtube/v3/channels') {
+      return jsonResponse({
+        items: [
+          {
+            id: 'UC-cleetus',
+            snippet: { title: 'Cleetus McFarland' },
+            contentDetails: { relatedPlaylists: { uploads: 'UU-cleetus' } },
+          },
+        ],
+      });
+    }
+    if (req.parsed.pathname === '/youtube/v3/playlistItems') {
+      return jsonResponse({
+        items: [
+          {
+            contentDetails: { videoId: 'vid123', videoPublishedAt: '2026-12-28T15:00:00Z' },
+            snippet: {
+              title: 'Burnout Fun',
+              channelTitle: 'Cleetus McFarland',
+              publishedAt: '2026-12-28T15:00:00Z',
+            },
+          },
+        ],
+      });
+    }
+    return new Response('not found', { status: 404 });
+  });
+  const google = createGoogleClient({
+    clientId: 'client-id',
+    clientSecret: 'client-secret',
+    refreshToken: 'refresh-token',
+    fetchImpl,
+  });
+  const toolbox = createToolbox({ google, logger: silentLogger });
+  const service = createGeminiService({
+    apiKey: 'test-gemini-key',
+    toolbox,
+    fetchImpl,
+    logger: silentLogger,
+  });
+
+  const reply = await service.generateReply({
+    text: 'can you bring me up the video from cleets channel',
+    history: [
+      { role: 'user', text: 'can you tell me the latest cleetus mcfarland video is on youtube' },
+      { role: 'model', text: 'Earlier reply.' },
+    ],
+    userId: 'U1',
+    conversationKey: 'D1',
+  });
+
+  assert.match(reply, /The latest video on Cleetus McFarland is "Burnout Fun"/);
+  assert.match(reply, /https:\/\/www\.youtube\.com\/watch\?v=vid123/);
+  assert.deepEqual(queries, ['cleets', 'cleetus mcfarland']);
 });

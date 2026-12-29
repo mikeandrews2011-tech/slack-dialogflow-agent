@@ -75,7 +75,8 @@ export function createGroqService({
   apiKey,
   model = DEFAULT_GROQ_MODEL,
   fetchImpl = fetch,
-  timeoutMs = 15000,
+  timeoutMs = 12000,
+  logger = console,
 } = {}) {
   const key = typeof apiKey === 'string' ? apiKey.trim() : '';
   if (!key) {
@@ -94,7 +95,13 @@ export function createGroqService({
   return {
     model: modelName,
 
-    async generateReply({ text, history = [], context = '', timeoutMs: timeoutOverride } = {}) {
+    async generateReply({
+      text,
+      history = [],
+      context = '',
+      timeoutMs: timeoutOverride,
+      isRetry = false,
+    } = {}) {
       const message = typeof text === 'string' ? text.trim() : '';
       if (!message) {
         throw new Error('Message text must not be empty.');
@@ -127,53 +134,111 @@ export function createGroqService({
       }
       messages.push({ role: 'user', content: message });
 
+      const deadline = Date.now() + requestTimeoutMs;
+      const startOffset =
+        (preferredIndex + (isRetry ? 1 : 0)) % modelCandidates.length;
       const order = modelCandidates.map(
-        (_, offset) => (preferredIndex + offset) % modelCandidates.length,
+        (_, offset) => (startOffset + offset) % modelCandidates.length,
       );
       const attempts = [];
       let lastStatus = null;
+      let lastRejectedBody = '';
 
       for (const index of order) {
         const candidateModel = modelCandidates[index];
-        const response = await fetchImpl(GROQ_API_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${key}`,
-          },
-          body: JSON.stringify({
-            model: candidateModel,
-            messages,
-            max_tokens: MAX_TOKENS,
-            temperature: 0.4,
-          }),
-          signal: AbortSignal.timeout(requestTimeoutMs),
-        });
+        const payload = {
+          model: candidateModel,
+          messages,
+          max_tokens: MAX_TOKENS,
+          temperature: 0.4,
+        };
 
-        if (!response.ok) {
-          const status = response.status;
-          if (status === 429 || status === 404 || status === 503) {
-            attempts.push(`${candidateModel}: ${status}`);
-            lastStatus = status;
-            continue;
+        for (let optionRetry = 0; optionRetry <= 1; optionRetry += 1) {
+          const remainingMs = deadline - Date.now();
+          if (remainingMs <= 0) {
+            throw new Error('Groq API timed out.');
           }
-          throw new Error(`Groq API returned HTTP ${status}.`);
-        }
+          let response;
+          try {
+            response = await fetchImpl(GROQ_API_URL, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${key}`,
+              },
+              body: JSON.stringify(payload),
+              signal: AbortSignal.timeout(remainingMs),
+            });
+          } catch (error) {
+            if (
+              deadline - Date.now() <= 0 ||
+              /timeout|abort/i.test(`${error?.name ?? ''} ${error?.message ?? ''}`)
+            ) {
+              throw new Error('Groq API timed out.');
+            }
+            throw error;
+          }
 
-        const data = await response.json().catch(() => null);
-        const content = data?.choices?.[0]?.message?.content;
-        const reply = cleanGroqText(typeof content === 'string' ? content : '');
-        if (!reply) {
-          throw new Error('Groq API returned no text.');
+          if (!response.ok) {
+            const status = response.status;
+            if (status === 429 || status === 404 || status === 503) {
+              attempts.push(`${candidateModel}: ${status}`);
+              lastStatus = status;
+              break;
+            }
+            if (status === 400 || status === 422) {
+              const raw = await response.text().catch(() => '');
+              const detail = raw.replace(/\s+/g, ' ').trim().slice(0, 400);
+              logger?.error?.(
+                `Groq API rejected request: HTTP ${status} ${detail || '(empty body)'}`,
+              );
+              attempts.push(`${candidateModel}: ${status}`);
+              lastStatus = status;
+              lastRejectedBody = detail;
+              const modelRejected =
+                /\bmodel\b/i.test(detail) &&
+                /(?:not\s+found|does\s+not\s+exist|invalid|unsupported|decommission|unknown)/i.test(
+                  detail,
+                );
+              if (
+                optionRetry === 0 &&
+                !modelRejected &&
+                ('max_tokens' in payload || 'temperature' in payload)
+              ) {
+                if (/temperature/i.test(detail)) {
+                  delete payload.temperature;
+                }
+                if (/max_tokens|max_completion_tokens/i.test(detail)) {
+                  delete payload.max_tokens;
+                }
+                if ('max_tokens' in payload) {
+                  delete payload.max_tokens;
+                }
+                if ('temperature' in payload) {
+                  delete payload.temperature;
+                }
+                continue;
+              }
+              break;
+            }
+            throw new Error(`Groq API returned HTTP ${status}.`);
+          }
+
+          const data = await response.json().catch(() => null);
+          const content = data?.choices?.[0]?.message?.content;
+          const reply = cleanGroqText(typeof content === 'string' ? content : '');
+          if (!reply) {
+            throw new Error('Groq API returned no text.');
+          }
+          preferredIndex = index;
+          return reply.length > MAX_REPLY_CHARS
+            ? `${reply.slice(0, MAX_REPLY_CHARS - 1)}…`
+            : reply;
         }
-        preferredIndex = index;
-        return reply.length > MAX_REPLY_CHARS
-          ? `${reply.slice(0, MAX_REPLY_CHARS - 1)}…`
-          : reply;
       }
 
       throw new Error(
-        `Groq API returned HTTP ${lastStatus} (models: ${attempts.join(', ')}).`,
+        `Groq API returned HTTP ${lastStatus}${lastRejectedBody ? ` (body: ${lastRejectedBody})` : ''} (models: ${attempts.join(', ')}).`,
       );
     },
   };

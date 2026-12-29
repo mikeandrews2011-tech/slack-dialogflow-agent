@@ -955,8 +955,16 @@ const GOOGLE_TOOL_DECLARATIONS = [
   {
     name: 'youtube_latest',
     description:
-      'Get Mike\'s latest YouTube video from his connected YouTube channel. Use for "what is my latest video".',
-    parameters: { type: 'OBJECT', properties: {} },
+      'Get the latest YouTube video title and full watch link for any public YouTube channel by name, or for Mike\'s own channel when channel is empty. Use for any question about the latest video from a channel or YouTuber.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        channel: {
+          type: 'STRING',
+          description: 'Channel name, for example Cleetus McFarland. Leave empty only for Mike\'s own channel.',
+        },
+      },
+    },
   },
   {
     name: 'youtube_summarize',
@@ -1079,6 +1087,34 @@ function rememberInMap(map, key, value, max = MAX_LIST_MEMORY) {
   while (map.size > max) {
     map.delete(map.keys().next().value);
   }
+}
+
+export function extractYouTubeChannelName(text) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!value) {
+    return '';
+  }
+  if (/\bmy\s+(?:own\s+)?(?:youtube\s+)?(?:latest\s+)?(?:video|channel)\b/i.test(value)) {
+    return '';
+  }
+  const patterns = [
+    /\blatest\s+(.+?)\s+(?:youtube\s+)?video\b/i,
+    /\bvideo\s+from\s+(.+?)(?:\s+channel)?(?:\s+on\s+youtube)?(?:[?.!,]|$)/i,
+    /\b(?:from|on|by)\s+([A-Za-z0-9][\w\s'.-]{1,40}?)(?:'s|\s+channel)\b/i,
+  ];
+  for (const pattern of patterns) {
+    const match = value.match(pattern);
+    let name = match?.[1]?.trim() ?? '';
+    name = name
+      .replace(/^(?:the|a|an)\s+/i, '')
+      .replace(/\b(?:youtube|channel)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (name && !/^(?:my|your|his|her|their)\b/i.test(name)) {
+      return name.slice(0, 80);
+    }
+  }
+  return '';
 }
 
 function parseRowValues(input) {
@@ -2535,6 +2571,30 @@ export function createToolbox({
 
       case 'youtube_latest': {
         ensureGoogle();
+        const namedChannel =
+          collapse(args?.channel ?? '', 100) ||
+          extractYouTubeChannelName(context?.text);
+        if (namedChannel) {
+          const found = await google.getLatestVideoForChannel(namedChannel);
+          if (!found) {
+            return {
+              result: `I could not find a public YouTube channel named "${namedChannel}".`,
+              direct: true,
+            };
+          }
+          if (!found.video) {
+            return {
+              result: `I did not find any public videos on the channel "${found.channelTitle || namedChannel}".`,
+              direct: true,
+            };
+          }
+          const video = found.video;
+          const date = video.publishedAt ? formatDriveDate(video.publishedAt) : '';
+          return {
+            result: `The latest video on ${found.channelTitle || namedChannel} is "${collapse(video.title, 160)}"${date ? `, published ${date}` : ''}.${video.url ? ` ${video.url}` : ''}`,
+            direct: true,
+          };
+        }
         const video = await google.getMyLatestVideo();
         if (!video) {
           return { result: 'I did not find any videos on your YouTube channel.', direct: true };

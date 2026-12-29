@@ -186,10 +186,26 @@ test('generateReply retries once when the reply has no text', async () => {
 
   assert.equal(await service.generateReply({ text: 'hello' }), 'Answer after retry.');
   assert.equal(bodies.length, 2);
+  assert.match(bodies[1].systemInstruction.parts[0].text, /Use the tools when needed/);
   assert.equal(bodies[1].generationConfig.maxOutputTokens, 1200);
   assert.deepEqual(bodies[1].generationConfig.thinkingConfig, {
     thinkingLevel: 'low',
   });
+});
+
+test('generateReply stops at the total AI deadline', async () => {
+  const service = createGeminiService({
+    apiKey: 'test-gemini-key',
+    timeoutMs: 40,
+    fetchImpl: (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+      }),
+  });
+
+  const started = Date.now();
+  await assert.rejects(service.generateReply({ text: 'hello' }), /Gemini API timed out/);
+  assert.ok(Date.now() - started < 1000);
 });
 
 test('generateReply rejects an empty reply after one retry and a missing key', async () => {

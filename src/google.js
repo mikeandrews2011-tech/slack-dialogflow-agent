@@ -30,6 +30,14 @@ const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
 const TASKS_API = 'https://tasks.googleapis.com/tasks/v1/lists/@default/tasks';
 const PEOPLE_API = 'https://people.googleapis.com/v1/people/me/connections';
 const YOUTUBE_API = 'https://www.googleapis.com/youtube/v3';
+const YOUTUBE_FETCH_TIMEOUT_MS = 4000;
+
+export const YOUTUBE_QUOTA_REPLY =
+  'The YouTube API quota is used up right now, so I cannot look up YouTube videos. Please try again later.';
+export const YOUTUBE_API_DISABLED_REPLY =
+  'The YouTube Data API is not enabled for this Google sign-in, so I cannot look up YouTube videos right now.';
+export const YOUTUBE_SCOPE_REPLY =
+  `The Google sign-in is missing YouTube permission. Open ${GOOGLE_OAUTH_START_URL} once, then try again.`;
 
 function userError(message, userMessage, status) {
   const error = new Error(message);
@@ -142,7 +150,12 @@ function apiError(status, info = {}) {
   const userMessage = reason
     ? `Google returned an error (HTTP ${status}): ${reason}. I could not do that right now.`
     : `Google returned an error (HTTP ${status}). I could not do that right now.`;
-  return userError(`Google API returned HTTP ${status}.`, userMessage, status);
+  const error = userError(`Google API returned HTTP ${status}.`, userMessage, status);
+  const detail = shortText([info.status || info.code, info.message].filter(Boolean).join(': '), 240);
+  if (detail) {
+    error.googleDetail = detail;
+  }
+  return error;
 }
 
 function networkError() {
@@ -313,10 +326,14 @@ export function createGoogleClient({
     return pendingRefresh;
   }
 
-  async function apiFetch(url, { method = 'GET', query, body } = {}) {
+  async function apiFetch(url, { method = 'GET', query, body, timeoutMs: callTimeout } = {}) {
     const token = await refreshAccessToken();
     const queryString = buildQuery(query);
     const finalUrl = queryString ? `${url}?${queryString}` : url;
+    const callTimeoutMs =
+      Number.isFinite(callTimeout) && callTimeout > 0
+        ? callTimeout
+        : timeoutMs;
 
     let response;
     try {
@@ -329,7 +346,7 @@ export function createGoogleClient({
             : {}),
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(callTimeoutMs),
       });
     } catch (error) {
       throw userError(
@@ -355,20 +372,78 @@ export function createGoogleClient({
     return response.json().catch(() => null);
   }
 
+  function youtubeUserError(error) {
+    const detail = [
+      error?.googleDetail,
+      error?.userMessage,
+      error?.message,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    let userMessage = '';
+    if (/quota|dailyLimit|rateLimit|exceeded/i.test(detail)) {
+      userMessage = YOUTUBE_QUOTA_REPLY;
+    } else if (/SERVICE_DISABLED|has not been used in project|is disabled/i.test(detail)) {
+      userMessage = YOUTUBE_API_DISABLED_REPLY;
+    } else if (
+      /SCOPE_INSUFFICIENT|insufficient authentication scopes|insufficientPermissions|insufficient permission|missing the needed scope/i.test(
+        detail,
+      )
+    ) {
+      userMessage = YOUTUBE_SCOPE_REPLY;
+    }
+    if (!userMessage) {
+      return error;
+    }
+    const wrapped = userError(
+      error?.message ?? 'YouTube lookup failed.',
+      userMessage,
+      error?.status,
+    );
+    if (error?.googleDetail) {
+      wrapped.googleDetail = error.googleDetail;
+    }
+    return wrapped;
+  }
+
+  async function youtubeFetch(url, options) {
+    try {
+      return await apiFetch(url, {
+        ...options,
+        timeoutMs: YOUTUBE_FETCH_TIMEOUT_MS,
+      });
+    } catch (error) {
+      throw youtubeUserError(error);
+    }
+  }
+
+  function normalizeYouTubeVideo(item) {
+    const videoId =
+      item?.contentDetails?.videoId ?? item?.snippet?.resourceId?.videoId ?? item?.id?.videoId ?? '';
+    return {
+      videoId,
+      title: String(item?.snippet?.title ?? '').trim(),
+      publishedAt:
+        item?.contentDetails?.videoPublishedAt ??
+        item?.snippet?.publishedAt ??
+        '',
+      channelTitle: String(item?.snippet?.channelTitle ?? '').trim(),
+      url: videoId ? `https://www.youtube.com/watch?v=${videoId}` : '',
+    };
+  }
+
   async function getMyYouTubeChannel() {
-    const data = await apiFetch(`${YOUTUBE_API}/channels`, {
+    const data = await youtubeFetch(`${YOUTUBE_API}/channels`, {
       query: { part: 'contentDetails,snippet', mine: 'true' },
     });
     return Array.isArray(data?.items) ? data.items[0] ?? null : null;
   }
 
-  async function listMyYouTubeVideos({ maxResults = 10 } = {}) {
-    const channel = await getMyYouTubeChannel();
-    const playlistId = channel?.contentDetails?.relatedPlaylists?.uploads;
+  async function listPlaylistVideos(playlistId, maxResults = 10) {
     if (!playlistId) {
       return [];
     }
-    const data = await apiFetch(`${YOUTUBE_API}/playlistItems`, {
+    const data = await youtubeFetch(`${YOUTUBE_API}/playlistItems`, {
       query: {
         part: 'snippet,contentDetails',
         playlistId,
@@ -376,21 +451,60 @@ export function createGoogleClient({
       },
     });
     return (data?.items ?? [])
-      .map((item) => {
-        const videoId =
-          item?.contentDetails?.videoId ?? item?.snippet?.resourceId?.videoId ?? '';
-        return {
-          videoId,
-          title: String(item?.snippet?.title ?? '').trim(),
-          publishedAt:
-            item?.contentDetails?.videoPublishedAt ??
-            item?.snippet?.publishedAt ??
-            '',
-          channelTitle: String(item?.snippet?.channelTitle ?? '').trim(),
-          url: videoId ? `https://youtu.be/${videoId}` : '',
-        };
-      })
+      .map(normalizeYouTubeVideo)
       .filter((item) => item.videoId);
+  }
+
+  async function listMyYouTubeVideos({ maxResults = 10 } = {}) {
+    const channel = await getMyYouTubeChannel();
+    const playlistId = channel?.contentDetails?.relatedPlaylists?.uploads;
+    return listPlaylistVideos(playlistId, maxResults);
+  }
+
+  async function searchYouTubeChannel(channelName) {
+    const name = String(channelName ?? '').trim();
+    if (!name) {
+      return null;
+    }
+    const search = await youtubeFetch(`${YOUTUBE_API}/search`, {
+      query: {
+        part: 'snippet',
+        type: 'channel',
+        q: name,
+        maxResults: '1',
+      },
+    });
+    const match = search?.items?.[0] ?? null;
+    const channelId =
+      match?.id?.channelId ?? match?.snippet?.channelId ?? '';
+    if (!channelId) {
+      return null;
+    }
+    const data = await youtubeFetch(`${YOUTUBE_API}/channels`, {
+      query: { part: 'contentDetails,snippet', id: channelId },
+    });
+    const channel = data?.items?.[0] ?? null;
+    if (!channel) {
+      return null;
+    }
+    return {
+      channelId,
+      title: String(channel?.snippet?.title ?? match?.snippet?.title ?? name).trim(),
+      uploadsPlaylistId:
+        channel?.contentDetails?.relatedPlaylists?.uploads ?? '',
+    };
+  }
+
+  async function getLatestVideoForChannel(channelName) {
+    const channel = await searchYouTubeChannel(channelName);
+    if (!channel) {
+      return null;
+    }
+    const videos = await listPlaylistVideos(channel.uploadsPlaylistId, 1);
+    return {
+      channelTitle: channel.title,
+      video: videos[0] ?? null,
+    };
   }
 
   async function trashMessageById(id) {
@@ -845,12 +959,14 @@ export function createGoogleClient({
 
     getMyYouTubeChannel,
     listMyYouTubeVideos,
+    searchYouTubeChannel,
+    getLatestVideoForChannel,
     async getMyLatestVideo() {
       const videos = await listMyYouTubeVideos({ maxResults: 1 });
       return videos[0] ?? null;
     },
     async getYouTubeVideo(videoId) {
-      const data = await apiFetch(`${YOUTUBE_API}/videos`, {
+      const data = await youtubeFetch(`${YOUTUBE_API}/videos`, {
         query: { part: 'snippet,contentDetails', id: String(videoId) },
       });
       return Array.isArray(data?.items) ? data.items[0] ?? null : null;

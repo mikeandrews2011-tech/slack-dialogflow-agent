@@ -196,7 +196,7 @@ Dialogflow still answers first. Gemini is used only when Dialogflow returns the 
 
 If `GEMINI_API_KEY` is empty, the bot starts normally and uses the Dialogflow fallback reply, exactly as before. If the Gemini call fails, the bot also posts the Dialogflow fallback reply. The free tier has rate limits, and Google may use free-tier prompts to improve its products. Do not send sensitive data on the free tier.
 
-Gemini replies use an output budget of 1200 tokens. For `gemini-4-hydrogen` the thinking level is set to `low`, so thinking tokens do not use up the reply. An empty reply is retried once before the bot moves to the next step. Retries share the phone 4.5 second deadline. If the user says `try harder`, `try again`, or `search again`, the bot reruns the earlier question with a fresh search instead of reusing an empty answer.
+Gemini replies use an output budget of 1200 tokens. For `gemini-4-hydrogen` the thinking level is set to `low`, so thinking tokens do not use up the reply. An empty reply is retried once with a short prompt before the bot moves to the next step. Each AI call has a 12 second total deadline (phone keeps its 4.5 second deadline), and one Slack message has a hard 14.5 second cap. If the user says `try harder`, `try again`, `yes try harder`, `no that was wrong`, or a similar line, the bot reruns the earlier real question right away with the next model, tool, or provider instead of reusing an empty answer. Groq HTTP 400/422 bodies are logged, and Groq retries without the failing optional field or uses the next free model.
 
 The same key turns on the built-in tools. No extra key is needed:
 

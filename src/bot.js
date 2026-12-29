@@ -4,6 +4,7 @@ import {
   answerMessage,
   DIALOGFLOW_ERROR_REPLY,
   needsSmartAnswer,
+  SMART_FALLBACK_REPLY,
 } from './brain.js';
 import { MAX_MEMORY_MESSAGES } from './conversation-flow.js';
 import { HELP_REPLY } from './help.js';
@@ -71,6 +72,21 @@ export function formatHeardEcho(heardText, replyText) {
 
 const MAX_SEEN_EVENTS = 1000;
 const DEFAULT_MEMORY_TTL_MS = 30 * 60 * 1000;
+// Hard cap for one Slack message so a slow model or tool cannot take longer
+// than 15 seconds before the user sees a reply.
+export const SLACK_REPLY_DEADLINE_MS = 14500;
+
+async function withSlackDeadline(task, ms) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ timedOut: true }), ms);
+  });
+  const guarded = Promise.resolve(task).then(
+    (value) => ({ value }),
+    (error) => ({ error }),
+  );
+  return Promise.race([guarded, timeout]).finally(() => clearTimeout(timer));
+}
 
 // Project requests are relay commands for the Freebuff agent. They go to the
 // relay, not the AI or Dialogflow. Any clear ask to make or create something
@@ -675,6 +691,7 @@ export async function processSlackEvent(
     urlFetch = fetch,
     urlLookup,
     linkCheckTimeoutMs,
+    slackReplyDeadlineMs,
     logger = console,
   },
 ) {
@@ -1187,24 +1204,44 @@ export async function processSlackEvent(
         memory?.add?.(message.conversationKey, 'user', inputText);
         memory?.add?.(message.conversationKey, 'model', fastReply);
       } else {
-        outcome = await answerMessage({
-          text: mixedToolJob ? mixedToolJob.toolText : inputText,
-          userId: message.userId,
-          conversationKey: message.conversationKey,
-          sessionId: message.sessionId,
-          dialogflow,
-          ai,
-          backupAi,
-          memory,
-          verifyAiReply,
-          // Slack: the stronger AI model answers first. Dialogflow set answers
-          // are the fallback. Tool requests skip Dialogflow and go to the tools.
-          aiFirst: true,
-          skipDialogflow: needsSmartAnswer(inputText) || toolJobRequest,
-          ...(loadHistory ? { loadHistory } : {}),
-          ...(linkSummaries ? { linkSummaries } : {}),
-          logger,
-        });
+        const replyDeadlineMs =
+          Number.isFinite(slackReplyDeadlineMs) && slackReplyDeadlineMs > 0
+            ? slackReplyDeadlineMs
+            : SLACK_REPLY_DEADLINE_MS;
+        const answerResult = await withSlackDeadline(
+          answerMessage({
+            text: mixedToolJob ? mixedToolJob.toolText : inputText,
+            userId: message.userId,
+            conversationKey: message.conversationKey,
+            sessionId: message.sessionId,
+            dialogflow,
+            ai,
+            backupAi,
+            memory,
+            verifyAiReply,
+            // Slack: the stronger AI model answers first. Dialogflow set answers
+            // are the fallback. Tool requests skip Dialogflow and go to the tools.
+            aiFirst: true,
+            skipDialogflow: needsSmartAnswer(inputText) || toolJobRequest,
+            ...(loadHistory ? { loadHistory } : {}),
+            ...(linkSummaries ? { linkSummaries } : {}),
+            logger,
+          }),
+          replyDeadlineMs,
+        );
+        if (answerResult?.timedOut) {
+          outcome = {
+            reply: SMART_FALLBACK_REPLY,
+            handled: false,
+            intentName: '',
+            path: 'timeout',
+            aiErrors: [`Deadline: Slack message took over ${replyDeadlineMs} ms.`],
+          };
+        } else if (answerResult?.error) {
+          throw answerResult.error;
+        } else {
+          outcome = answerResult.value;
+        }
         if (
           mixedToolJob &&
           outcome?.path === 'ai' &&

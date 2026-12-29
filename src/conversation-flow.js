@@ -7,7 +7,7 @@ export const MAX_MEMORY_MESSAGES = 16;
 export const REPEATED_GREETING_ONLY_REPLY = 'Go ahead.';
 
 const RETRY_REQUEST_RE =
-  /^(?:(?:please|ok(?:ay)?|come on|hey)\s+)*(?:try\s+harder|try\s+again|search\s+again|look\s+again|look\s+harder|do\s+it\s+again|give\s+it\s+another\s+try)(?:\s+please)?[.!?]*$/i;
+  /^(?:(?:please|ok(?:ay)?|come on|hey|yes|yeah|no|nope|well)\s+)*(?:try\s+harder|try\s+again|search\s+again|look\s+again|look\s+harder|do\s+it\s+again|give\s+it\s+another\s+try|that(?:'s|\s+was)?\s+wrong|that\s+is\s+wrong|that(?:'s|\s+was)?\s+not\s+right|you(?:'re|\s+are)?\s+wrong|wrong\s+answer)(?:\s+please)?[.!?]*$/i;
 
 /** True when the user asks the bot to run the search or answer again. */
 export function isRetryRequest(text) {

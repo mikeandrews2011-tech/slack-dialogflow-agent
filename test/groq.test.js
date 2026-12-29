@@ -153,3 +153,75 @@ test('needsTools keeps tool questions on the Gemini path', () => {
   assert.equal(needsTools('what time is it?'), true);
   assert.equal(needsTools('find a file in Google Drive'), true);
 });
+
+test('Groq logs the HTTP 400 body and retries without the failing option', async () => {
+  const bodies = [];
+  const logs = [];
+  const service = createGroqService({
+    apiKey: 'test-groq-key',
+    logger: { error: (...args) => logs.push(args.join(' ')) },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      if (body.max_tokens !== undefined) {
+        return jsonResponse(
+          { error: { message: 'max_tokens is too large for this model' } },
+          400,
+        );
+      }
+      return jsonResponse({
+        choices: [{ message: { content: 'Short answer.' } }],
+      });
+    },
+  });
+
+  assert.equal(await service.generateReply({ text: 'hello' }), 'Short answer.');
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].model, DEFAULT_GROQ_MODEL);
+  assert.equal(bodies[1].model, DEFAULT_GROQ_MODEL);
+  assert.equal('max_tokens' in bodies[1], false);
+  assert.equal('temperature' in bodies[1], false);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /Groq API rejected request: HTTP 400/);
+  assert.match(logs[0], /max_tokens is too large/);
+});
+
+test('Groq moves to the next model when the first model is rejected', async () => {
+  const models = [];
+  const service = createGroqService({
+    apiKey: 'test-groq-key',
+    logger: { error() {} },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      models.push(body.model);
+      if (body.model === DEFAULT_GROQ_MODEL) {
+        return jsonResponse(
+          { error: { message: 'The model does not exist.' } },
+          400,
+        );
+      }
+      return jsonResponse({
+        choices: [{ message: { content: 'Next model.' } }],
+      });
+    },
+  });
+
+  assert.equal(await service.generateReply({ text: 'hello' }), 'Next model.');
+  assert.deepEqual(models, [DEFAULT_GROQ_MODEL, DEFAULT_GROQ_MODELS[1]]);
+});
+
+test('Groq stops at the total AI deadline', async () => {
+  const service = createGroqService({
+    apiKey: 'test-groq-key',
+    timeoutMs: 40,
+    logger: { error() {} },
+    fetchImpl: (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+      }),
+  });
+
+  const started = Date.now();
+  await assert.rejects(service.generateReply({ text: 'hello' }), /Groq API timed out/);
+  assert.ok(Date.now() - started < 1000);
+});
