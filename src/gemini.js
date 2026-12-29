@@ -433,11 +433,10 @@ export function createGeminiService({
           /\bmy\s+(?:own\s+)?(?:youtube\s+)?(?:latest\s+)?(?:video|channel)\b/i.test(
             message,
           );
-        const candidates = [];
-        const fromMessage = extractYouTubeChannelName(message);
-        if (fromMessage) {
-          candidates.push(fromMessage);
-        }
+        const fromMessage = ownQuestion
+          ? ''
+          : extractYouTubeChannelName(message);
+        const historyChannels = [];
         if (!ownQuestion) {
           const prior = Array.isArray(history) ? history : [];
           for (let i = prior.length - 1; i >= 0; i -= 1) {
@@ -445,9 +444,35 @@ export function createGeminiService({
               continue;
             }
             const name = extractYouTubeChannelName(prior[i]?.text);
-            if (name && !candidates.includes(name)) {
-              candidates.push(name);
+            if (name && !historyChannels.includes(name)) {
+              historyChannels.push(name);
             }
+          }
+        }
+        const normName = (value) =>
+          String(value ?? '')
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '');
+        const candidates = [];
+        if (fromMessage) {
+          const fromNorm = normName(fromMessage);
+          const similar = historyChannels.find((name) => {
+            const n = normName(name);
+            if (!n || !fromNorm) {
+              return false;
+            }
+            const a = n.slice(0, Math.min(4, n.length));
+            const b = fromNorm.slice(0, Math.min(4, fromNorm.length));
+            return a.startsWith(b) || b.startsWith(a);
+          });
+          if (similar) {
+            candidates.push(similar);
+          }
+          candidates.push(fromMessage);
+        }
+        for (const name of historyChannels) {
+          if (!candidates.includes(name)) {
+            candidates.push(name);
           }
         }
         if (ownQuestion) {

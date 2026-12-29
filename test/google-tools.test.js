@@ -1606,7 +1606,7 @@ test('Gemini answers a latest-video question from the YouTube tool without a mod
   );
 });
 
-test('a short channel name falls back to the channel name from earlier messages', async () => {
+test('a short similar channel name uses the channel name from earlier messages', async () => {
   const queries = [];
   const { fetchImpl } = makeGoogleFetch((req) => {
     if (req.parsed.pathname === '/youtube/v3/search') {
@@ -1674,5 +1674,5 @@ test('a short channel name falls back to the channel name from earlier messages'
 
   assert.match(reply, /The latest video on Cleetus McFarland is "Burnout Fun"/);
   assert.match(reply, /https:\/\/www\.youtube\.com\/watch\?v=vid123/);
-  assert.deepEqual(queries, ['cleets', 'cleetus mcfarland']);
+  assert.deepEqual(queries, ['cleetus mcfarland']);
 });
