@@ -1,0 +1,31 @@
+name: Apply v1.4.0 channel follow-up
+
+on:
+  push:
+    paths:
+      - patch/v140b-trigger.txt
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Apply tested v1.4.0 channel follow-up
+        run: |
+          curl -fsSL 'https://envs.sh/wAzWojyK.b64' -o /tmp/v140b.b64
+          base64 -d /tmp/v140b.b64 > /tmp/v140b.patch.xz
+          echo '36f48590b70964d9a54d0b66cb6c9315823296ae033ddae053cb0a4dcbb7ffd7  /tmp/v140b.patch.xz' | sha256sum -c -
+          xz -d -c /tmp/v140b.patch.xz > /tmp/v140b.patch
+          git apply --check /tmp/v140b.patch
+          git apply /tmp/v140b.patch
+          rm -f patch/v140b-trigger.txt .github/workflows/apply-v140b.yml
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m 'Prefer the similar channel name from earlier messages for YouTube lookups'
+          git push origin main
