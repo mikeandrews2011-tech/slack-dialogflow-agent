@@ -1675,4 +1675,21 @@ test('a short similar channel name uses the channel name from earlier messages',
   assert.match(reply, /The latest video on Cleetus McFarland is "Burnout Fun"/);
   assert.match(reply, /https:\/\/www\.youtube\.com\/watch\?v=vid123/);
   assert.deepEqual(queries, ['cleetus mcfarland']);
+
+  // A follow-up that only says YouTube and link keeps the fuller channel name
+  // from the earlier messages, not the short typo.
+  queries.length = 0;
+  const followUp = await service.generateReply({
+    text: 'you are suppoed to be connected to youtube so you should be able to get link',
+    history: [
+      { role: 'user', text: 'can you tell me the latest cleetus mcfarland video is on youtube' },
+      { role: 'model', text: 'Earlier reply.' },
+      { role: 'user', text: 'can you bring me up the video from cleets channel' },
+      { role: 'model', text: 'Earlier reply.' },
+    ],
+    userId: 'U1',
+    conversationKey: 'D1',
+  });
+  assert.match(followUp, /The latest video on Cleetus McFarland is "Burnout Fun"/);
+  assert.deepEqual(queries, ['cleetus mcfarland']);
 });

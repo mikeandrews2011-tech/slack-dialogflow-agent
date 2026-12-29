@@ -453,24 +453,42 @@ export function createGeminiService({
           String(value ?? '')
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, '');
+        const similarName = (left, right) => {
+          const a = normName(left);
+          const b = normName(right);
+          if (!a || !b) {
+            return false;
+          }
+          const x = a.slice(0, Math.min(4, a.length));
+          const y = b.slice(0, Math.min(4, b.length));
+          return x.startsWith(y) || y.startsWith(x);
+        };
+        const dedupeSimilar = (names) => {
+          const out = [];
+          for (const name of names) {
+            const index = out.findIndex((existing) =>
+              similarName(existing, name),
+            );
+            if (index < 0) {
+              out.push(name);
+            } else if (normName(name).length > normName(out[index]).length) {
+              out[index] = name;
+            }
+          }
+          return out;
+        };
+        const historyNames = dedupeSimilar(historyChannels);
         const candidates = [];
         if (fromMessage) {
-          const fromNorm = normName(fromMessage);
-          const similar = historyChannels.find((name) => {
-            const n = normName(name);
-            if (!n || !fromNorm) {
-              return false;
-            }
-            const a = n.slice(0, Math.min(4, n.length));
-            const b = fromNorm.slice(0, Math.min(4, fromNorm.length));
-            return a.startsWith(b) || b.startsWith(a);
-          });
+          const similar = historyNames.find((name) =>
+            similarName(name, fromMessage),
+          );
           if (similar) {
             candidates.push(similar);
           }
           candidates.push(fromMessage);
         }
-        for (const name of historyChannels) {
+        for (const name of historyNames) {
           if (!candidates.includes(name)) {
             candidates.push(name);
           }

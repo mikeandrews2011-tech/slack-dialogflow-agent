@@ -273,7 +273,16 @@ export async function answerMessage({
 
     if (ai) {
       attempted = true;
-      const aiTimeoutMs = callTimeoutMs();
+      // When Groq is a backup, keep about 3 seconds free for it. A Gemini
+      // timeout then falls back to Groq and still answers before 15 seconds.
+      const leftMs = deadline ? deadline - Date.now() : requestedTimeoutMs;
+      const fallbackReserve =
+        deadline && backupAi && !needsTools(promptText)
+          ? Math.min(3000, Math.max(0, leftMs - 1000))
+          : 0;
+      const aiTimeoutMs = deadline
+        ? Math.min(requestedTimeoutMs, Math.max(0, leftMs - fallbackReserve))
+        : requestedTimeoutMs;
       try {
         if (aiTimeoutMs <= 0) {
           throw new Error('Gemini API timed out.');
