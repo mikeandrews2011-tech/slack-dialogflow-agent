@@ -38,6 +38,9 @@ async function startSlackServer({
     },
     async detectIntentDetailed(input) {
       calls.detectIntentDetailed.push(input);
+      if (typeof dialogflowResult === 'function') {
+        return dialogflowResult(input);
+      }
       return (
         dialogflowResult ?? {
           reply: 'Fallback.',
@@ -179,6 +182,8 @@ test('Slack fresh cache answers weather, news, and sports under 1 second with no
     },
   });
   const ctx = await startSlackServer({
+    // Dialogflow is slow here: the quick cap must keep cache answers under 1 s.
+    dialogflowResult: () => new Promise(() => {}),
     webhookOptions: { cache, now: () => new Date(now.value) },
   });
   t.after(ctx.close);

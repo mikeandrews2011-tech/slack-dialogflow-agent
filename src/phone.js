@@ -26,6 +26,7 @@ import {
   SPORTS_STALE_REPLY,
 } from './sports.js';
 import { parseArithmeticQuestion } from './arithmetic.js';
+import { parseCalendarQuickQuestion } from './calendar-quick.js';
 import { CHICAGO_TIME_ZONE, isYouTubeLatestQuestion } from './tools.js';
 import {
   DEFAULT_WEATHER_CITY,
@@ -216,6 +217,26 @@ const SPORTS_FOLLOW_UP_RE =
   /^(?:so |and |ok(?:ay)? |hey |please )*(?:when(?:'s| is) (?:there |the |their )?next (?:game|match|one)|when (?:is|are) (?:there|the|their) next (?:game|match)|when do they play(?: next)?|when do (?:they|we) play next|who do they play(?: next)?|what about (?:them|their next game|next game|that)|next game|and next game|when did they (?:last )?play(?: last)?|how did they do(?: last game)?|who did they play last|last game|previous game)\b/;
 
 /** Find a Minnesota team key in any text, or '' when none is named. */
+/** True for a message a model-free Slack fast path can answer. */
+export function isSlackQuickQuestion(text) {
+  const raw = String(text ?? '').trim();
+  if (!raw) {
+    return false;
+  }
+  const normalized = normalizeText(raw);
+  return (
+    isTimeQuestion(normalized) ||
+    isDateQuestion(normalized) ||
+    isMorningQuestion(normalized) ||
+    parseWeatherQuestion(normalized).matched ||
+    isNewsQuestion(normalized) ||
+    parseSportsQuestion(normalized).matched ||
+    isYouTubeLatestQuestion(raw) ||
+    parseCalendarQuickQuestion(raw).matched ||
+    parseArithmeticQuestion(raw).matched
+  );
+}
+
 export function teamFromText(text) {
   const value = normalizeText(text);
   if (!value) {

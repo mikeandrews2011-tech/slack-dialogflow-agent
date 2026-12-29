@@ -22,8 +22,9 @@ States used below:
   plain arithmetic), then the AI. Fresh weather, news, and sports caches answer
   in under 1 second. A stale cache says so plainly at once. An empty cache
   refreshes once with a short 1.2 second limit, then answers and never falls
-  through to the AI just because the cache is empty. The phone path is
-  unchanged.
+  through to the AI just because the cache is empty. Quick questions cap the
+  Dialogflow-first check at 650 ms, so a fresh cache still answers in under 1
+  second when Dialogflow is slow. The phone path is unchanged.
 - **Working**: Quick answers (time, date, morning, weather, news, music, sports
   scores, next game, last game).
 - **Working**: AI answers with tools, Dialogflow set answers as fallback.

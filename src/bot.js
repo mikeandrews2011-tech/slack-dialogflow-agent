@@ -20,6 +20,7 @@ import { parseCalendarQuickQuestion } from './calendar-quick.js';
 import { talkLiveBlocks } from './talk-live.js';
 import { isYouTubeLatestQuestion } from './tools.js';
 import {
+  isSlackQuickQuestion,
   parseSportsQuestion,
   teamFromText,
   WHICH_TEAM_REPLY,
@@ -1219,6 +1220,7 @@ export async function processSlackEvent(
           // Slack: strong Dialogflow set answer first, then fast paths, then
           // the AI. Tool requests skip Dialogflow and go to the tools.
           aiFirst: true,
+          quickAnswer: isSlackQuickQuestion(inputText),
           skipDialogflow:
             (needsSmartAnswer(inputText) || toolJobRequest) &&
             !quickDialogflowFirst,

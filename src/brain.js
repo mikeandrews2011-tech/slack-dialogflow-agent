@@ -26,6 +26,9 @@ export const SLACK_MESSAGE_DEADLINE_MS = 14000;
 export const AI_CALL_DEADLINE_MS = 12000;
 // Dialogflow gets a short first chance on Slack so fast paths never wait on it.
 export const SLACK_DIALOGFLOW_FIRST_TIMEOUT_MS = 2500;
+// Quick fast-path questions cap the Dialogflow check even shorter, so a fresh
+// cache still answers in under 1 second when Dialogflow is slow.
+export const SLACK_QUICK_DIALOGFLOW_TIMEOUT_MS = 650;
 // A one-line question with no tools gets this short AI budget, so the Gemini
 // try plus the Groq backup stay well under 5 seconds.
 export const SLACK_PLAIN_AI_DEADLINE_MS = 4500;
@@ -111,6 +114,7 @@ export async function answerMessage({
   skipDialogflow = false,
   skipHelp = false,
   aiFirst = false,
+  quickAnswer = false,
   fastPath,
   loadHistory,
   linkSummaries,
@@ -520,7 +524,13 @@ export async function answerMessage({
 
     // 1. Dialogflow set answer, only on a strong match and never a fallback.
     const dfFirst = await askDialogflow(
-      Math.min(slackDeadline, Date.now() + SLACK_DIALOGFLOW_FIRST_TIMEOUT_MS),
+      Math.min(
+        slackDeadline,
+        Date.now() +
+          (quickAnswer
+            ? SLACK_QUICK_DIALOGFLOW_TIMEOUT_MS
+            : SLACK_DIALOGFLOW_FIRST_TIMEOUT_MS),
+      ),
     );
     const dfResult = dfFirst.result ?? {};
     const dfFirstReply =
