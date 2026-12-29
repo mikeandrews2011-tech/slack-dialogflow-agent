@@ -16,7 +16,9 @@ import {
   PROJECT_RECORD_UNAVAILABLE_REPLY,
 } from './project-record.js';
 import { verifyReplyLinks } from './reply-links.js';
+import { parseCalendarQuickQuestion } from './calendar-quick.js';
 import { talkLiveBlocks } from './talk-live.js';
+import { isYouTubeLatestQuestion } from './tools.js';
 import {
   parseSportsQuestion,
   teamFromText,
@@ -1147,111 +1149,107 @@ export async function processSlackEvent(
       memory?.add?.(message.conversationKey, 'user', inputText);
       memory?.add?.(message.conversationKey, 'model', reply);
     } else {
-      // Quick answers (time, weather, news, music, scores) win over the AI and
-      // Dialogflow because they are fastest.
-      let fastReply = '';
-      try {
-        // A sports follow-up with no team name takes the team from recent
-        // messages. If the history truly has no team, ask which team.
+      // The shared brain runs the Slack order: strong Dialogflow answer, then
+      // these fast paths, then the AI. Sports follow-ups find their team from
+      // recent messages before the fast path runs.
+      const runSlackFastPath = async (text, options = {}) => {
+        const job = isToolJobRequest(text);
+        if (job && !parseCalendarQuickQuestion(text).matched) {
+          return { handled: false, reply: '' };
+        }
         let sportsTeam = '';
         let askTeam = false;
-        const sportsQuestion = message.isDm
-          ? parseSportsQuestion(inputText)
-          : null;
-        if (
-          sportsQuestion?.matched &&
-          !sportsQuestion.team &&
-          sportsQuestion.followUp
-        ) {
-          const resolved = await resolveSportsTeam();
-          if (resolved?.team) {
-            sportsTeam = resolved.team;
-          } else if (resolved?.none) {
-            askTeam = true;
+        try {
+          const sportsQuestion = message.isDm
+            ? parseSportsQuestion(text)
+            : null;
+          if (
+            sportsQuestion?.matched &&
+            !sportsQuestion.team &&
+            sportsQuestion.followUp
+          ) {
+            const resolved = await resolveSportsTeam();
+            if (resolved?.team) {
+              sportsTeam = resolved.team;
+            } else if (resolved?.none) {
+              askTeam = true;
+            }
           }
+        } catch (error) {
+          logger.error(
+            'Slack sports follow-up failed: %s',
+            error?.message ?? error,
+          );
         }
         if (askTeam) {
-          fastReply = WHICH_TEAM_REPLY;
-        } else if (typeof fastPath === 'function' && !toolJobRequest) {
-          try {
-            const fastOutcome = await fastPath(inputText, {
-              slackLinks: true,
-              conversationKey: message.conversationKey,
-              ...(sportsTeam ? { sportsTeam } : {}),
-            });
-            if (fastOutcome?.handled && fastOutcome.reply) {
-              fastReply = String(fastOutcome.reply);
-            }
-          } catch (error) {
-            logger.error('Slack fast path failed: %s', error?.message ?? error);
-          }
+          return { handled: true, reply: WHICH_TEAM_REPLY };
         }
-      } catch (error) {
-        logger.error(
-          'Slack sports follow-up failed: %s',
-          error?.message ?? error,
-        );
-      }
-      if (fastReply) {
+        if (typeof fastPath !== 'function') {
+          return { handled: false, reply: '' };
+        }
+        return fastPath(text, {
+          ...options,
+          slackLinks: true,
+          slackPriority: true,
+          conversationKey: message.conversationKey,
+          ...(sportsTeam ? { sportsTeam } : {}),
+        });
+      };
+      const replyDeadlineMs =
+        Number.isFinite(slackReplyDeadlineMs) && slackReplyDeadlineMs > 0
+          ? slackReplyDeadlineMs
+          : SLACK_REPLY_DEADLINE_MS;
+      // YouTube latest and quick calendar reads still ask Dialogflow first,
+      // then use their fast path; other tool actions skip Dialogflow.
+      const quickDialogflowFirst =
+        parseCalendarQuickQuestion(inputText).matched ||
+        isYouTubeLatestQuestion(inputText);
+      const answerResult = await withSlackDeadline(
+        answerMessage({
+          text: mixedToolJob ? mixedToolJob.toolText : inputText,
+          userId: message.userId,
+          conversationKey: message.conversationKey,
+          sessionId: message.sessionId,
+          dialogflow,
+          ai,
+          backupAi,
+          memory,
+          verifyAiReply,
+          fastPath: runSlackFastPath,
+          // Slack: strong Dialogflow set answer first, then fast paths, then
+          // the AI. Tool requests skip Dialogflow and go to the tools.
+          aiFirst: true,
+          skipDialogflow:
+            (needsSmartAnswer(inputText) || toolJobRequest) &&
+            !quickDialogflowFirst,
+          ...(loadHistory ? { loadHistory } : {}),
+          ...(linkSummaries ? { linkSummaries } : {}),
+          logger,
+        }),
+        replyDeadlineMs,
+      );
+      if (answerResult?.timedOut) {
         outcome = {
-          reply: fastReply,
+          reply: SMART_FALLBACK_REPLY,
           handled: false,
-          intentName: 'fast_path',
-          path: 'fast_path',
+          intentName: '',
+          path: 'timeout',
+          aiErrors: [`Deadline: Slack message took over ${replyDeadlineMs} ms.`],
         };
-        fallbackReply = fastReply;
-        // Keep fast-path answers in the session memory for follow-ups.
-        memory?.add?.(message.conversationKey, 'user', inputText);
-        memory?.add?.(message.conversationKey, 'model', fastReply);
+      } else if (answerResult?.error) {
+        throw answerResult.error;
       } else {
-        const replyDeadlineMs =
-          Number.isFinite(slackReplyDeadlineMs) && slackReplyDeadlineMs > 0
-            ? slackReplyDeadlineMs
-            : SLACK_REPLY_DEADLINE_MS;
-        const answerResult = await withSlackDeadline(
-          answerMessage({
-            text: mixedToolJob ? mixedToolJob.toolText : inputText,
-            userId: message.userId,
-            conversationKey: message.conversationKey,
-            sessionId: message.sessionId,
-            dialogflow,
-            ai,
-            backupAi,
-            memory,
-            verifyAiReply,
-            // Slack: the stronger AI model answers first. Dialogflow set answers
-            // are the fallback. Tool requests skip Dialogflow and go to the tools.
-            aiFirst: true,
-            skipDialogflow: needsSmartAnswer(inputText) || toolJobRequest,
-            ...(loadHistory ? { loadHistory } : {}),
-            ...(linkSummaries ? { linkSummaries } : {}),
-            logger,
-          }),
-          replyDeadlineMs,
-        );
-        if (answerResult?.timedOut) {
-          outcome = {
-            reply: SMART_FALLBACK_REPLY,
-            handled: false,
-            intentName: '',
-            path: 'timeout',
-            aiErrors: [`Deadline: Slack message took over ${replyDeadlineMs} ms.`],
-          };
-        } else if (answerResult?.error) {
-          throw answerResult.error;
-        } else {
-          outcome = answerResult.value;
-        }
-        if (
-          mixedToolJob &&
-          outcome?.path === 'ai' &&
-          outcome.reply &&
-          !outcome.reply.includes(songExtraNote)
-        ) {
-          outcome = { ...outcome, reply: `${outcome.reply}\n${songExtraNote}` };
-        }
-        fallbackReply = outcome.reply;
+        outcome = answerResult.value;
       }
+      if (
+        mixedToolJob &&
+        outcome?.path === 'ai' &&
+        outcome.reply &&
+        !outcome.reply.includes(songExtraNote)
+      ) {
+        outcome = { ...outcome, reply: `${outcome.reply}\n${songExtraNote}` };
+      }
+      fallbackReply = outcome.reply;
     }
   } catch (error) {
     replyError = error;

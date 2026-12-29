@@ -4,6 +4,7 @@ import test from 'node:test';
 import { createGeminiService } from '../src/gemini.js';
 import {
   createGoogleClient,
+  DRIVE_SCOPE_REPLY,
   GOOGLE_NOT_CONNECTED_REPLY,
   GOOGLE_OAUTH_SCOPES,
   YOUTUBE_QUOTA_REPLY,
@@ -74,7 +75,7 @@ test('all Google tools answer with the setup line when Google is not connected',
     logger: silentLogger,
   });
 
-  assert.equal(toolbox.declarations.length, 31);
+  assert.equal(toolbox.declarations.length, 32);
   assert.deepEqual(
     toolbox.declarations.slice(9).map((item) => item.name),
     [
@@ -87,6 +88,7 @@ test('all Google tools answer with the setup line when Google is not connected',
       'cal_upcoming',
       'cal_add',
       'drive_search',
+      'drive_list_folder',
       'sheet_read',
       'sheet_append',
       'mail_summary',
@@ -113,6 +115,7 @@ test('all Google tools answer with the setup line when Google is not connected',
     ['cal_upcoming', {}],
     ['cal_add', { title: 'Dentist', start: '2026-12-28T14:00' }],
     ['drive_search', { query: 'budget' }],
+    ['drive_list_folder', { folder: 'Hailey' }],
     ['sheet_read', {}],
     ['sheet_append', { row: ['Milk', '2'] }],
     ['mail_summary', {}],
@@ -883,7 +886,7 @@ test('drive_search returns up to 5 files with type and date', async () => {
   assert.equal(driveRequest.parsed.searchParams.get('pageSize'), '5');
   assert.equal(
     driveRequest.parsed.searchParams.get('fields'),
-    'files(id,name,mimeType,modifiedTime)',
+    'files(id,name,mimeType,modifiedTime,webViewLink)',
   );
   assert.equal(driveRequest.parsed.searchParams.get('orderBy'), 'modifiedTime desc');
 });
@@ -1145,7 +1148,7 @@ test('Gemini returns the Google setup line as a direct reply', async () => {
   assert.equal(geminiRequests.length, 1);
   assert.equal(
     geminiRequests[0].body.tools[0].functionDeclarations.length,
-    9 + 22,
+    9 + 23,
   );
   assert.deepEqual(
     geminiRequests[0].body.tools[0].functionDeclarations.slice(9).map((item) => item.name),
@@ -1159,6 +1162,7 @@ test('Gemini returns the Google setup line as a direct reply', async () => {
       'cal_upcoming',
       'cal_add',
       'drive_search',
+      'drive_list_folder',
       'sheet_read',
       'sheet_append',
       'mail_summary',
@@ -1692,4 +1696,109 @@ test('a short similar channel name uses the channel name from earlier messages',
   });
   assert.match(followUp, /The latest video on Cleetus McFarland is "Burnout Fun"/);
   assert.deepEqual(queries, ['cleetus mcfarland']);
+});
+
+test('drive_list_folder lists files with type and links, then filters by name and type', async () => {
+  const folderUrl = 'https://drive.google.com/drive/folders/folder-hailey';
+  const files = [
+    { id: 'f1', name: 'Hailey beach.jpg', mimeType: 'image/jpeg', webViewLink: 'https://drive.google.com/file/d/f1/view' },
+    { id: 'f2', name: 'Hailey notes', mimeType: 'application/vnd.google-apps.document', webViewLink: 'https://docs.google.com/document/d/f2/edit' },
+    { id: 'f3', name: 'Other.pdf', mimeType: 'application/pdf', webViewLink: 'https://drive.google.com/file/d/f3/view' },
+    { id: 'f4', name: 'Hailey video.mp4', mimeType: 'video/mp4', webViewLink: 'https://drive.google.com/file/d/f4/view' },
+    { id: 'f5', name: 'Hailey sheet', mimeType: 'application/vnd.google-apps.spreadsheet', webViewLink: 'https://docs.google.com/spreadsheets/d/f5/edit' },
+    { id: 'f6', name: 'Hailey drawing.png', mimeType: 'image/png', webViewLink: 'https://drive.google.com/file/d/f6/view' },
+  ];
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname !== '/drive/v3/files') {
+        return new Response('not found', { status: 404 });
+      }
+      const q = req.parsed.searchParams.get('q') ?? '';
+      if (q.includes("mimeType = 'application/vnd.google-apps.folder'")) {
+        return jsonResponse({
+          files: [
+            { id: 'folder-hailey', name: 'Hailey', mimeType: 'application/vnd.google-apps.folder', webViewLink: folderUrl },
+          ],
+        });
+      }
+      if (q.includes("'folder-hailey' in parents")) {
+        return jsonResponse({ files });
+      }
+      return jsonResponse({ files: [] });
+    },
+  });
+
+  const first = await toolbox.run(
+    'drive_list_folder',
+    { folder: 'Hailey', limit: 5 },
+    { userId: 'U1', conversationKey: 'D1' },
+  );
+  const lines = first.result.split('\n');
+  assert.equal(lines[0], 'Showing 5 of 6 matching files in folder "Hailey".');
+  assert.equal(lines.length, 6);
+  assert.match(lines[1], /^1\. Hailey beach\.jpg — Image — https:\/\/drive\.google\.com\/file\/d\/f1\/view$/);
+  assert.match(lines[2], /Hailey notes — Google Doc — https:\/\/docs\.google\.com\/document\/d\/f2\/edit/);
+  assert.match(lines[3], /Other\.pdf — PDF — https:\/\/drive\.google\.com\/file\/d\/f3\/view/);
+  assert.equal(first.direct, true);
+  const driveRequests = () =>
+    requests.filter((req) => req.parsed.pathname === '/drive/v3/files');
+  assert.equal(driveRequests().length, 2);
+  assert.equal(driveRequests().every((req) => req.method === 'GET'), true);
+  assert.match(driveRequests()[0].parsed.searchParams.get('q'), /name = 'Hailey'/);
+  assert.equal(driveRequests()[1].parsed.searchParams.get('q'), "'folder-hailey' in parents and trashed = false");
+  assert.match(driveRequests()[1].parsed.searchParams.get('fields'), /webViewLink/);
+
+  // "that folder" reuses the last folder, then filters by name and type.
+  const filtered = await toolbox.run(
+    'drive_list_folder',
+    { type: 'image', filter: 'Hailey' },
+    { userId: 'U1', conversationKey: 'D1' },
+  );
+  assert.equal(filtered.result.split('\n')[0], 'Folder "Hailey": 2 files.');
+  assert.match(filtered.result, /Hailey beach\.jpg — Image/);
+  assert.match(filtered.result, /Hailey drawing\.png — Image/);
+  assert.doesNotMatch(filtered.result, /Other\.pdf|Hailey notes|Hailey video/);
+  assert.equal(driveRequests().length, 3, 'the remembered folder needs no second folder search');
+  assert.equal(driveRequests().every((req) => req.method === 'GET'), true);
+});
+
+test('drive_list_folder says plainly when the folder is missing or Drive scope is missing', async () => {
+  const missing = createGoogleToolbox({
+    handler: (req) =>
+      req.parsed.pathname === '/drive/v3/files'
+        ? jsonResponse({ files: [] })
+        : new Response('not found', { status: 404 }),
+  });
+  const absent = await missing.toolbox.run(
+    'drive_list_folder',
+    { folder: 'Hailey' },
+    { userId: 'U1', conversationKey: 'D1' },
+  );
+  assert.equal(absent.result, 'I could not find a Google Drive folder named "Hailey".');
+  assert.equal(absent.direct, true);
+
+  const noScope = createGoogleToolbox({
+    handler: (req) =>
+      req.parsed.pathname === '/drive/v3/files'
+        ? jsonResponse(
+            {
+              error: {
+                code: 403,
+                message: 'Request had insufficient authentication scopes.',
+                status: 'PERMISSION_DENIED',
+                errors: [{ reason: 'insufficientPermissions', message: 'Insufficient Permission' }],
+              },
+            },
+            403,
+          )
+        : new Response('not found', { status: 404 }),
+  });
+  const blocked = await noScope.toolbox.run(
+    'drive_list_folder',
+    { folder: 'Hailey' },
+    { userId: 'U1', conversationKey: 'D1' },
+  );
+  assert.equal(blocked.result, DRIVE_SCOPE_REPLY);
+  assert.equal(blocked.direct, true);
+  assert.match(blocked.result, /https:\/\/slack-bot-luu5\.onrender\.com\/oauth2\/start/);
 });

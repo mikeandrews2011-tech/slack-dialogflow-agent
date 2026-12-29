@@ -389,14 +389,16 @@ podman build --isolation=chroot -t case11-test -f Dockerfile.test .
 podman run --rm --network none --cgroups=disabled --user 0 --group-add keep-groups case11-test
 ```
 
-The last direct Node test run (Slack plain replies with no echo, link check for made-up URLs, phone text echo log, project routing by meaning, short classifier, radio picks, Minneapolis default stations, weather with no city, and PROJECT REQUEST tag) was: 342 server tests pass, 0 fail; 5 widget tests pass, 0 fail.
+The last direct Node test run (Slack fast-answer order, cache-first weather/news/sports, plain-chat 4.5 second budget, YouTube typo lookup, calendar quick reads, arithmetic, Drive folder listing and filters, plus the earlier regression checks) was: 373 server tests pass, 0 fail; 5 widget tests pass, 0 fail.
 
 > [!WARNING]
 > **⚠️ Needs testing on your PC — these checks cannot run in the test container:**
 > - Run the Docker test container on your PC (`docker compose -f docker-compose.test.yml run --rm test`). Docker is not available in the cloud sandbox, so the server and widget tests above ran directly with Node, not in the container. Confirm the same counts in the container.
 > - Real Gmail search and delete-all with Cash App mail: search count across all pages, Trash skipped, `yes` moves every match in batches, and the reply matches what Gmail confirms. The tests use a mocked Gmail API and no real mailbox or credentials.
 > - Live phone webhook after the change: call the phone or run `tools/phone-sim.mjs` against the deployed server and check the search count and the yes/no delete reply. The container only covers the mocked phone webhook tests.
-> - Live Slack plain reply: write a DM such as "helo" and confirm the reply has no `You said:` line and no repeated greeting or sign-off. Confirm the BigQuery row stores the question and the answer separately. Tests use a mocked Slack post and mocked logger.
+> - Live Slack fast answers and plain chat: write "what's the weather in Minneapolis?", "minnesota sports", "what is 12 times 7?", and "what is the capital of France?". The first three must answer under 1 second from cache or the fast path; the capital question must answer well under 5 seconds through the AI path. Tests use mocked cache, AI, and Slack.
+- Live Drive folder listing: ask "what is inside my Hailey folder", then "show me the first 5 in that folder", then "find a picture of Hailey in my Drive". The bot must list names, types, and links, then filter, and never delete or move files. The container uses a mocked Drive API and no real credentials.
+- Live Slack plain reply: write a DM such as "helo" and confirm the reply has no `You said:` line and no repeated greeting or sign-off. Confirm the BigQuery row stores the question and the answer separately. Tests use a mocked Slack post and mocked logger.
 > - Live link check: ask in Slack for "a picture of Jeff Andrews in Minnesota" and for a staff profile. The reply must not show a guessed or dead URL. It must say plainly when it has no real source. Check that a real news, radio, or song tool link still shows. The container tests use mocked fetches and a mocked AI.
 > - Live phone spoken text: call +1 816-281-7974 and confirm the bot speaks only the answer. It must not say "You said". The container tests check the webhook text only, not real phone audio or the 4.5 second limit.
 > - Live Slack radio pick: write "Play 106.7", then "Play one" and "play 2". The second reply must pick from that same list with no new search. Then write "play music" and check that the stations are local to Minneapolis. Tests use a mocked iHeart API.
@@ -422,7 +424,7 @@ The tests start the real Express app on a local port and use a mocked Dialogflow
 - Invalid signatures and stale timestamps get `401`.
 - Bot messages are ignored, and the same Slack event ID is answered only once.
 - A Dialogflow failure gets a short error reply in Slack.
-- Slack plain chat and tool requests call Gemini first. A Gemini failure or empty reply moves to the Groq backup for plain chat, then to Dialogflow set answers. Tool requests do not use Groq.
+- Slack asks Dialogflow first, then uses model-free fast paths (time/date, cached weather/news/sports, YouTube latest, quick calendar, arithmetic), then Gemini for plain chat and tool jobs. A Gemini failure or empty reply moves to the Groq backup for plain chat. Tool actions skip Dialogflow set answers and do not use Groq.
 - A phone fallback intent calls Gemini first with the phone timeout, then Groq as the backup, inside the 4.5 second deadline. A missing key keeps the Dialogflow-only behavior.
 - Recent messages in the same DM or thread are sent to the AI as history.
 - The Dialogflow service builds the correct `detectIntent` request, reads text replies, and marks fallback or low-confidence matches.

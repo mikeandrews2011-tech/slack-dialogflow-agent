@@ -205,7 +205,7 @@ async function startTestServer({
         return 'Agent reply.';
       },
       async detectIntentDetailed() {
-        return { reply: 'Agent reply.', isFallback: false, intentName: 'Greeting', confidence: 1 };
+        return { reply: 'Fallback.', isFallback: true, intentName: 'Default Fallback Intent', confidence: 0.5 };
       },
     },
     ai: ai

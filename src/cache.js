@@ -83,6 +83,25 @@ export function createPreloadCache({
     });
   }
 
+  /** Read the weather cache only. Never waits on a live lookup. */
+  function readWeather(
+    city = DEFAULT_WEATHER_CITY,
+    { maxStaleMs = WEATHER_STALE_MAX_AGE_MS } = {},
+  ) {
+    const key = cityKey(String(city ?? '').trim() || DEFAULT_WEATHER_CITY);
+    const entry = weather.get(key);
+    const age = ageOf(entry);
+    const fresh = Boolean(entry) && age < WEATHER_CACHE_TTL_MS;
+    const hasData = Boolean(entry) && age <= maxStaleMs;
+    return {
+      fresh,
+      hasData,
+      ageMs: Number.isFinite(age) ? age : null,
+      updatedAt: isoTime(entry?.updatedAt),
+      data: entry?.data ?? null,
+    };
+  }
+
   async function getWeather(
     city = DEFAULT_WEATHER_CITY,
     {
@@ -128,6 +147,21 @@ export function createPreloadCache({
     }
   }
 
+  /** Read the news cache only. Never waits on a live lookup. */
+  function readNews({ maxAgeMs = NEWS_CACHE_TTL_MS } = {}) {
+    const age = ageOf(news);
+    const fresh = Boolean(news) && age < maxAgeMs;
+    const hasData =
+      Boolean(news) && Array.isArray(news.data) && news.data.length > 0;
+    return {
+      fresh,
+      hasData,
+      ageMs: Number.isFinite(age) ? age : null,
+      updatedAt: isoTime(news?.updatedAt),
+      items: hasData ? news.data : [],
+    };
+  }
+
   async function getNews(query = 'current news', { timeoutMs } = {}) {
     if (news && ageOf(news) < NEWS_CACHE_TTL_MS) {
       return news.data;
@@ -164,6 +198,7 @@ export function createPreloadCache({
     const fresh = Boolean(sports) && ageMs <= maxAgeMs;
     return {
       fresh,
+      hasData: Boolean(sports) && Array.isArray(sports.data) && sports.data.length > 0,
       ageMs: Number.isFinite(ageMs) ? ageMs : null,
       updatedAt: isoTime(sports?.updatedAt),
       items: fresh ? sports.data : [],
@@ -399,6 +434,8 @@ export function createPreloadCache({
   }
 
   return {
+    readWeather,
+    readNews,
     getWeather,
     getNews,
     getSports,

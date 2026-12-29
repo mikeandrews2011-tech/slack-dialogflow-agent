@@ -16,6 +16,14 @@ States used below:
 
 - **Working**: Direct messages to CASE11 and channel mentions. `POST /slack/events`
   checks the Slack signature and timestamp, and replies go to the DM or thread.
+- **Working (v1.5.0)**: Slack fast-answer order: a strong Dialogflow intent
+  answer first, then model-free fast paths (time and date, cached weather,
+  cached news, cached sports, YouTube latest lookup, calendar today/next, and
+  plain arithmetic), then the AI. Fresh weather, news, and sports caches answer
+  in under 1 second. A stale cache says so plainly at once. An empty cache
+  refreshes once with a short 1.2 second limit, then answers and never falls
+  through to the AI just because the cache is empty. The phone path is
+  unchanged.
 - **Working**: Quick answers (time, date, morning, weather, news, music, sports
   scores, next game, last game).
 - **Working**: AI answers with tools, Dialogflow set answers as fallback.
@@ -96,9 +104,10 @@ States used below:
   intents. 71 greeting and "how are you" intents have many short reply
   variants. Time-of-day phrases ("good morning", etc.) go to matching intents.
 - **Working**: Answering order:
-  - Slack: project request, system check, fast lanes, then AI first (Gemini
-    for plain chat and tool jobs, then Groq `openai/gpt-oss-120b` as the
-    backup for plain chat), then Dialogflow as fallback.
+  - Slack: project request, system check, then a strong Dialogflow intent
+    answer, then model-free fast paths, then AI (Gemini for plain chat and tool
+    jobs, then Groq `openai/gpt-oss-120b` as the backup for plain chat). Tool
+    actions such as email or Drive still skip Dialogflow set answers.
   - Phone: Dialogflow intent first, then fast lanes, then the Dialogflow answer
     if it is not a fallback, then AI on a fallback. This order did not change.
   - Voice apps: project request, then Dialogflow first (tool requests and help
@@ -123,6 +132,12 @@ States used below:
   and cause "Gemini API returned no text." An empty reply is retried once
   with a short prompt before the next step. All retries share the phone 4.5
   second deadline.
+- **Fixed (v1.5.0)**: A one-line Slack factual question with no tools gets a
+  total 4.5 second budget, including the short 2.5 second Dialogflow-first
+  check. Gemini gets about 1.5 seconds, then Groq gets the rest, so a simple
+  question such as "what is the capital of France?" answers well under 5
+  seconds instead of reaching the 14.5 second cutoff. Tool requests keep the
+  full Slack time cap.
 - **Fixed (v1.4.0)**: Each AI call (Gemini answer, Gemini web search, Groq) has
   a 12 second total deadline. A Slack reply has a hard 14.5 second cap, so one
   message never takes more than 15 seconds.
@@ -174,10 +189,18 @@ States used below:
 
 ### Drive
 
+- **Working (v1.5.0)**: `drive_list_folder` lists the files inside a Drive
+  folder by folder name: file names, type, and links. Ask "what is in my Hailey
+  folder", "show me the first 5 in that folder", or "find a picture of Hailey
+  in my Drive". The bot lists the folder first, then filters by name or type.
+  It remembers the last folder for "that folder". Read only: it never deletes
+  or moves files.
 - **Working** (with a valid token, checked live 12/27): file search.
-- **Partly working**: Save a note to Drive and add to the spending sheet need
-  the `drive.file` scope. The current live token does not have it yet, so these
-  return a scope error until Mike re-consents at `/oauth2/start`.
+- **Working scope check (12/29)**: The live Google token already has
+  `drive.readonly` and `drive.file`, so no reconnect is needed right now. If a
+  later token lacks Drive read access, the bot says plainly to reconnect at
+  `https://slack-bot-luu5.onrender.com/oauth2/start`. Save a note to Drive and
+  add to the spending sheet still need `drive.file`.
 - **Needs**: same Google OAuth setup, Drive API enabled.
 
 ### Sheets
@@ -213,8 +236,11 @@ States used below:
   If the YouTube quota is used up, the API is disabled, or the Google token
   lacks YouTube permission, the reply says that instead of "your channel has no
   videos."
-- **Working design**: A latest-video question goes to the YouTube tool first,
-  before the AI text call, so a model failure cannot lose the real result.
+- **Fixed (v1.5.0)**: On Slack, a latest-video question uses the deterministic
+  YouTube lookup in the fast path (after Dialogflow falls back) before any AI
+  text call. A misspelled or short channel name such as "cleets" prefers the
+  fuller channel name from earlier messages in the same conversation (for
+  example Cleetus McFarland), not a different fuzzy match.
 - **Partly working**: If the live `GOOGLE_REFRESH_TOKEN` still lacks
   `youtube.readonly`, the tool now says the permission is missing. It needs a
   fresh token from `/oauth2/start` with the YouTube scope and the YouTube Data

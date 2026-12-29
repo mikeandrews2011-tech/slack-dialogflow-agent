@@ -10,7 +10,7 @@ const SIGNING_SECRET = 'test-signing-secret';
 const AGENT_REPLY = 'Hello from the mocked Dialogflow agent.';
 const silentLogger = { error() {}, warn() {} };
 
-async function startTestServer({ ai, backupAi, webhookOptions } = {}) {
+async function startTestServer({ ai, backupAi, webhookOptions, dialogflowResult } = {}) {
   const calls = { detectIntentDetailed: [], ai: [], backupAi: [], postMessage: [] };
   const events = [];
   const dialogflow = {
@@ -19,7 +19,12 @@ async function startTestServer({ ai, backupAi, webhookOptions } = {}) {
     },
     async detectIntentDetailed(input) {
       calls.detectIntentDetailed.push(input);
-      return { reply: AGENT_REPLY, isFallback: false, confidence: 1 };
+      return dialogflowResult ?? {
+        reply: 'Fallback.',
+        isFallback: true,
+        intentName: 'Default Fallback Intent',
+        confidence: 0.5,
+      };
     },
   };
   const app = createApp({
@@ -133,7 +138,7 @@ test('Slack email requests skip Dialogflow set answers and reach the smart brain
   ]);
 });
 
-test('Slack normal messages go to the smart model first', async (t) => {
+test('Slack asks Dialogflow first, then the smart model when Dialogflow falls back', async (t) => {
   const ctx = await startTestServer({
     ai: async ({ text }) => `Smart answer to: ${text}`,
   });
@@ -144,7 +149,7 @@ test('Slack normal messages go to the smart model first', async (t) => {
 
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].text, 'hello');
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
@@ -254,7 +259,7 @@ test('a slow Slack answer is cut off with a fallback before 15 seconds', async (
   assert.equal(ctx.events.at(-1).meta.path, 'timeout');
 });
 
-test('Slack uses Gemini before Groq, and Dialogflow is the fallback when both AI steps fail', async (t) => {
+test('Slack uses Gemini before Groq, and a plain fallback when both AI steps fail', async (t) => {
   const ctx = await startTestServer({
     ai: async ({ text }) => `Gemini answer to: ${text}`,
     backupAi: async () => 'Groq should not answer this.',
@@ -267,7 +272,7 @@ test('Slack uses Gemini before Groq, and Dialogflow is the fallback when both AI
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].text, 'what is the capital of France?');
   assert.equal(ctx.calls.backupAi.length, 0);
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.equal(
     ctx.calls.postMessage[0].text,
     'Gemini answer to: what is the capital of France?',
@@ -288,7 +293,7 @@ test('Slack uses Gemini before Groq, and Dialogflow is the fallback when both AI
 
   assert.equal(groqBackup.calls.ai.length, 1);
   assert.equal(groqBackup.calls.backupAi.length, 1);
-  assert.equal(groqBackup.calls.detectIntentDetailed.length, 0);
+  assert.equal(groqBackup.calls.detectIntentDetailed.length, 1);
   assert.equal(
     groqBackup.calls.postMessage[0].text,
     'Groq answer to: what is the capital of France?',
@@ -313,7 +318,7 @@ test('Slack uses Gemini before Groq, and Dialogflow is the fallback when both AI
   );
   assert.equal(emptyGemini.events[0].meta.path, 'ai');
 
-  // Both AI steps fail: Dialogflow set answers are the fallback.
+  // Both AI steps fail: the weak Dialogflow fallback text is not posted.
   const failing = await startTestServer({
     ai: async () => {
       throw new Error('mock AI outage');
@@ -327,34 +332,37 @@ test('Slack uses Gemini before Groq, and Dialogflow is the fallback when both AI
   await sendSlack(failing.baseUrl, 'how do I reset my password?');
   await failing.app.locals.waitForIdle();
 
-  assert.equal(failing.calls.ai.length, 1);
-  assert.equal(failing.calls.backupAi.length, 1);
+  assert.equal(failing.calls.ai.length, 2);
+  assert.equal(failing.calls.backupAi.length, 2);
   assert.equal(failing.calls.detectIntentDetailed.length, 1);
   assert.equal(failing.calls.detectIntentDetailed[0].text, 'how do I reset my password?');
   assert.deepEqual(failing.calls.postMessage, [
     {
       channel: 'D1',
-      text: `${AGENT_REPLY}`,
+      text: `${SMART_FALLBACK_REPLY}`,
       threadTs: undefined,
     },
   ]);
-  assert.equal(failing.events[0].meta.path, 'dialogflow');
-  assert.equal(
-    failing.events[0].answer,
-    `${AGENT_REPLY}`,
-  );
+  assert.equal(failing.events[0].meta.path, 'fallback');
+  assert.equal(failing.events[0].answer, SMART_FALLBACK_REPLY);
 });
 
-test('an empty AI reply falls back to Dialogflow', async (t) => {
+test('a strong Dialogflow answer wins on Slack before the AI', async (t) => {
   const ctx = await startTestServer({
-    ai: async () => '   ',
+    dialogflowResult: {
+      reply: AGENT_REPLY,
+      isFallback: false,
+      intentName: 'Greeting',
+      confidence: 1,
+    },
+    ai: async () => 'AI should not answer.',
   });
   t.after(ctx.close);
 
   await sendSlack(ctx.baseUrl, 'tell me something');
   await ctx.app.locals.waitForIdle();
 
-  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.ai.length, 0);
   assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.deepEqual(ctx.calls.postMessage, [
     {
@@ -415,7 +423,7 @@ test('Slack song requests return clickable song links before iHeartRadio station
   assert.equal(ctx.events[0].meta.path, 'fast_path');
 });
 
-test('Slack fast paths still win over the AI and Dialogflow', async (t) => {
+test('Slack fast paths still win over the AI after Dialogflow falls back', async (t) => {
   const ctx = await startTestServer({
     ai: async () => 'AI answer should not be used.',
     backupAi: async () => 'Groq answer should not be used.',
@@ -428,7 +436,7 @@ test('Slack fast paths still win over the AI and Dialogflow', async (t) => {
 
   assert.equal(ctx.calls.ai.length, 0);
   assert.equal(ctx.calls.backupAi.length, 0);
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.match(ctx.calls.postMessage[0].text, /2:05 PM/);
   assert.match(ctx.calls.postMessage[0].text, /Minneapolis/);
   assert.equal(ctx.events[0].meta.path, 'fast_path');

@@ -25,7 +25,8 @@ import {
   SPORTS_SERVICE_FAILED_REPLY,
   SPORTS_STALE_REPLY,
 } from './sports.js';
-import { CHICAGO_TIME_ZONE } from './tools.js';
+import { parseArithmeticQuestion } from './arithmetic.js';
+import { CHICAGO_TIME_ZONE, isYouTubeLatestQuestion } from './tools.js';
 import {
   DEFAULT_WEATHER_CITY,
   formatWeatherReply,
@@ -62,6 +63,10 @@ export const PHONE_NEWS_FAILED_REPLY =
 
 // Slack on-demand sports lookups stay short so a reply is not delayed.
 export const SPORTS_LOOKUP_TIMEOUT_MS = 2500;
+// Slack cache-first reads refresh an empty cache once for only this long.
+export const SLACK_CACHE_REFRESH_TIMEOUT_MS = 1200;
+export const NEWS_STALE_REPLY =
+  'I do not have fresh news right now. Please try again in a few minutes.';
 
 export const WHICH_TEAM_REPLY =
   'Which Minnesota team do you mean? I can check the Vikings, Timberwolves, Twins, Wild, Lynx, or Minnesota United.';
@@ -444,9 +449,16 @@ export async function runPhoneFastPath({
   radioLookup = lookupIheartStations,
   songLookup = searchSongs,
   slackLinks = false,
+  slackPriority = false,
   newsSearch = searchNewsItems,
   weatherLookup = lookupPhoneWeather,
-  readSports = () => ({ fresh: false, ageMs: null, items: [] }),
+  readWeather,
+  readNews,
+  youtubeLatestLookup,
+  calendarLookup,
+  history = [],
+  userId = '',
+  readSports = () => ({ fresh: false, hasData: false, ageMs: null, items: [] }),
   sportsFetch,
   nextGameLookup,
   lastGameLookup = lookupLastGame,
@@ -495,6 +507,38 @@ export async function runPhoneFastPath({
 
   const weather = parseWeatherQuestion(normalized);
   if (weather.matched) {
+    if (slackPriority) {
+      const cached = typeof readWeather === 'function' ? readWeather(weather.city) : null;
+      if (cached?.fresh && cached.data) {
+        return { handled: true, reply: formatWeatherReply(cached.data) };
+      }
+      if (cached?.hasData && cached.data) {
+        return {
+          handled: true,
+          reply: formatWeatherReply({ ...cached.data, stale: true }),
+        };
+      }
+      // Empty cache: refresh once with a short limit, then answer.
+      try {
+        const current = await withTimeout(
+          () =>
+            weatherLookup(weather.city, {
+              timeoutMs: SLACK_CACHE_REFRESH_TIMEOUT_MS,
+            }),
+          SLACK_CACHE_REFRESH_TIMEOUT_MS + 300,
+        );
+        if (!current || !Number.isFinite(Number(current.temperature))) {
+          throw new Error('Weather lookup returned no temperature.');
+        }
+        return { handled: true, reply: formatWeatherReply(current) };
+      } catch (error) {
+        logger?.error?.(
+          'Slack weather lookup failed: %s',
+          error?.message ?? error,
+        );
+        return { handled: true, reply: PHONE_WEATHER_FAILED_REPLY };
+      }
+    }
     try {
       const current = await withTimeout(
         () =>
@@ -516,9 +560,40 @@ export async function runPhoneFastPath({
     }
   }
 
+  // Slack answers news from cache before sports. A stale copy gets a plain
+  // stale line with no slow lookup. An empty cache refreshes once, briefly.
+  if (slackPriority && isNewsQuestion(normalized)) {
+    const cached = typeof readNews === 'function' ? readNews() : null;
+    if (cached?.fresh && Array.isArray(cached.items) && cached.items.length > 0) {
+      return { handled: true, reply: formatNewsSpeech(cached.items) };
+    }
+    if (cached?.hasData) {
+      return { handled: true, reply: NEWS_STALE_REPLY };
+    }
+    try {
+      const items = await withTimeout(
+        () =>
+          newsSearch('current news', {
+            timeoutMs: SLACK_CACHE_REFRESH_TIMEOUT_MS,
+          }),
+        SLACK_CACHE_REFRESH_TIMEOUT_MS + 300,
+      );
+      if (!Array.isArray(items) || items.length === 0) {
+        throw new Error('News lookup returned no items.');
+      }
+      return { handled: true, reply: formatNewsSpeech(items) };
+    } catch (error) {
+      logger?.error?.('Slack news lookup failed: %s', error?.message ?? error);
+      return { handled: true, reply: NEWS_STALE_REPLY };
+    }
+  }
+
   const sports = parseSportsQuestion(normalized);
   if (sports.matched) {
     const team = sports.team || sportsTeam || '';
+    const gameTimeoutMs = slackPriority
+      ? SLACK_CACHE_REFRESH_TIMEOUT_MS
+      : SPORTS_LOOKUP_TIMEOUT_MS;
     // A follow-up with no team and no known recent team goes to the AI.
     if (!team && sports.followUp) {
       return { handled: false, reply: '' };
@@ -533,7 +608,7 @@ export async function runPhoneFastPath({
     if (team && gameLookup && typeof gameLookup === 'function') {
       try {
         const summary = await gameLookup(team, {
-          timeoutMs: SPORTS_LOOKUP_TIMEOUT_MS,
+          timeoutMs: gameTimeoutMs,
         });
         if (summary) {
           return { handled: true, reply: summary };
@@ -546,18 +621,50 @@ export async function runPhoneFastPath({
         return { handled: true, reply: SPORTS_SERVICE_FAILED_REPLY };
       }
     }
-    let cache = { fresh: false, items: [] };
+    let cache = { fresh: false, hasData: false, items: [] };
     try {
       cache = await readSports();
     } catch (error) {
       logger?.error?.(
-        'Phone sports cache read failed: %s',
+        'Sports cache read failed: %s',
         error?.message ?? error,
       );
     }
     let items =
       cache?.fresh && Array.isArray(cache.items) ? cache.items : [];
-    // Empty or stale cache: ask ESPN once for fresh summaries.
+    if (slackPriority) {
+      // Slack: a stale copy gets a plain stale line at once. An empty cache
+      // refreshes once with a short limit, then answers.
+      if (items.length > 0) {
+        return { handled: true, reply: formatSportsReply(items, team) };
+      }
+      if (cache?.hasData) {
+        return { handled: true, reply: SPORTS_STALE_REPLY };
+      }
+      if (typeof sportsFetch === 'function') {
+        try {
+          const fetched = await withTimeout(
+            () =>
+              sportsFetch({ timeoutMs: SLACK_CACHE_REFRESH_TIMEOUT_MS }),
+            SLACK_CACHE_REFRESH_TIMEOUT_MS + 300,
+          );
+          if (Array.isArray(fetched) && fetched.length > 0) {
+            items = fetched;
+          }
+        } catch (error) {
+          logger?.error?.(
+            'Slack sports on-demand lookup failed: %s',
+            error?.message ?? error,
+          );
+          return { handled: true, reply: SPORTS_SERVICE_FAILED_REPLY };
+        }
+      }
+      if (items.length === 0) {
+        return { handled: true, reply: SPORTS_STALE_REPLY };
+      }
+      return { handled: true, reply: formatSportsReply(items, team) };
+    }
+    // Phone: empty or stale cache asks ESPN once for fresh summaries.
     if (items.length === 0 && typeof sportsFetch === 'function') {
       try {
         const fetched = await sportsFetch({
@@ -581,6 +688,44 @@ export async function runPhoneFastPath({
       handled: true,
       reply: formatSportsReply(items, team),
     };
+  }
+
+  // Slack quick answers that need no model: YouTube latest lookup, calendar
+  // today or next, and plain arithmetic. None of these fall through to the AI
+  // when the tool answers or plainly fails.
+  if (slackPriority) {
+    if (
+      isYouTubeLatestQuestion(raw) &&
+      typeof youtubeLatestLookup === 'function'
+    ) {
+      try {
+        const youtubeReply = await youtubeLatestLookup({
+          text: raw,
+          history,
+          userId,
+          conversationKey,
+        });
+        if (typeof youtubeReply === 'string' && youtubeReply.trim()) {
+          return { handled: true, reply: youtubeReply.trim() };
+        }
+      } catch (error) {
+        logger?.error?.('Slack YouTube lookup failed: %s', error?.message ?? error);
+      }
+    }
+    if (typeof calendarLookup === 'function') {
+      try {
+        const calendar = await calendarLookup(raw);
+        if (calendar?.matched && calendar.reply) {
+          return { handled: true, reply: String(calendar.reply) };
+        }
+      } catch (error) {
+        logger?.error?.('Slack calendar lookup failed: %s', error?.message ?? error);
+      }
+    }
+    const arithmetic = parseArithmeticQuestion(raw);
+    if (arithmetic.matched) {
+      return { handled: true, reply: arithmetic.reply };
+    }
   }
 
   const songRequest = isSongRequest(raw);

@@ -316,6 +316,7 @@ function main() {
     ai,
     backupAi,
     eventLogger,
+    google,
     googleAuth: {
       clientId: config.googleClientId,
       clientSecret: config.googleClientSecret,

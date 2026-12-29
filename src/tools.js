@@ -827,6 +827,32 @@ const GOOGLE_TOOL_DECLARATIONS = [
     },
   },
   {
+    name: 'drive_list_folder',
+    description:
+      'List the files inside a Google Drive folder by folder name. Returns file names, type, and links. Read only. Use for "what is inside folder Hailey", "show me the first 5 in that folder", and "find a picture of Hailey in my Drive". Pass folder when named; leave folder empty to reuse the last folder. It lists the folder first, then filters by filter or type.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        folder: {
+          type: 'STRING',
+          description: 'Drive folder name. Leave empty for "that folder" from the earlier message.',
+        },
+        filter: {
+          type: 'STRING',
+          description: 'Optional word or words in the file name.',
+        },
+        type: {
+          type: 'STRING',
+          description: 'Optional file type: image, document, spreadsheet, presentation, pdf, video, audio, or folder.',
+        },
+        limit: {
+          type: 'NUMBER',
+          description: 'How many files to show, from 1 to 50. Use 5 for "first 5".',
+        },
+      },
+    },
+  },
+  {
     name: 'sheet_read',
     description:
       'Read the first rows of a Google Sheet. Pass a spreadsheet name or ID if the user names one.',
@@ -1089,6 +1115,30 @@ function rememberInMap(map, key, value, max = MAX_LIST_MEMORY) {
   }
 }
 
+/** True when the text asks for the latest video from a YouTube channel. */
+export function isYouTubeLatestQuestion(text) {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!value) {
+    return false;
+  }
+  if (/\b(?:summarize|summary|transcript)\b/i.test(value)) {
+    return false;
+  }
+  if (/https?:\/\//i.test(value)) {
+    return false;
+  }
+  if (/\b(?:latest|newest|most\s+recent)\b[^.!?\n]{0,60}\b(?:video|upload)\b/i.test(value)) {
+    return true;
+  }
+  if (/\bvideo\b[^.!?\n]{0,40}\bchannel\b/i.test(value)) {
+    return true;
+  }
+  if (/\byoutube\b/i.test(value) && /\b(?:latest|newest|video|upload|link|connected|get)\b/i.test(value)) {
+    return true;
+  }
+  return false;
+}
+
 export function extractYouTubeChannelName(text) {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (!value) {
@@ -1160,6 +1210,69 @@ export function createToolbox({
   const lastMailIds = new Map();
   const calDrafts = new Map();
   const spreadsheets = new Map();
+  const driveFolders = new Map();
+
+  function driveTypeMatches(mimeType, wantedType) {
+    const type = String(wantedType ?? '').trim().toLowerCase();
+    if (!type || type === 'any' || type === 'all' || type === 'file' || type === 'files') {
+      return true;
+    }
+    const mime = String(mimeType ?? '').toLowerCase();
+    if (type === 'image' || type === 'picture' || type === 'photo') {
+      return (
+        mime.startsWith('image/') ||
+        mime === 'application/vnd.google-apps.drawing'
+      );
+    }
+    if (type === 'document' || type === 'doc' || type === 'google doc') {
+      return (
+        mime === 'application/vnd.google-apps.document' ||
+        mime === 'application/msword' ||
+        mime.includes('wordprocessingml') ||
+        mime === 'text/plain'
+      );
+    }
+    if (type === 'spreadsheet' || type === 'sheet' || type === 'excel') {
+      return (
+        mime === 'application/vnd.google-apps.spreadsheet' ||
+        mime.includes('spreadsheetml') ||
+        mime === 'application/vnd.ms-excel' ||
+        mime === 'text/csv'
+      );
+    }
+    if (type === 'presentation' || type === 'slides' || type === 'slide') {
+      return (
+        mime === 'application/vnd.google-apps.presentation' ||
+        mime.includes('presentationml') ||
+        mime === 'application/vnd.ms-powerpoint'
+      );
+    }
+    if (type === 'pdf') {
+      return mime === 'application/pdf';
+    }
+    if (type === 'video') {
+      return mime.startsWith('video/');
+    }
+    if (type === 'audio') {
+      return mime.startsWith('audio/');
+    }
+    if (type === 'folder') {
+      return mime === 'application/vnd.google-apps.folder';
+    }
+    return fileTypeLabel(mime).toLowerCase().includes(type) || mime.includes(type);
+  }
+
+  function driveNameMatches(name, filter) {
+    const tokens = String(filter ?? '')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((token) => token.length > 1);
+    if (tokens.length === 0) {
+      return true;
+    }
+    const lower = String(name ?? '').toLowerCase();
+    return tokens.every((token) => lower.includes(token));
+  }
   const store = stateStore && typeof stateStore.get === 'function' ? stateStore : createStateStore();
 
   function activeMutedSenders() {
@@ -2198,9 +2311,85 @@ export function createToolbox({
             .slice(0, 5)
             .map(
               (file, index) =>
-                `${index + 1}. ${collapse(file.name, 80)} — ${fileTypeLabel(file.mimeType)} — modified ${formatDriveDate(file.modifiedTime)} — id: ${file.id}`,
+                `${index + 1}. ${collapse(file.name, 80)} — ${fileTypeLabel(file.mimeType)} — modified ${formatDriveDate(file.modifiedTime)} — id: ${file.id}${file.webViewLink ? ` — ${file.webViewLink}` : ''}`,
             )
             .join('\n')}`,
+        };
+      }
+
+      case 'drive_list_folder': {
+        ensureGoogle();
+        const rawFolder = collapse(args?.folder ?? args?.folder_name ?? args?.name, 100);
+        const folderName = /^(?:that|this|the|same) folder$/i.test(rawFolder)
+          ? ''
+          : rawFolder;
+        const remembered = driveFolders.get(key);
+        const wantedFolder = folderName || remembered?.name || '';
+        if (!wantedFolder) {
+          return {
+            result:
+              'Tell me which Google Drive folder to list, for example "list the files in my Hailey folder".',
+            direct: true,
+          };
+        }
+        const listing = await google.listDriveFolder({
+          folder: wantedFolder,
+          ...(folderName ? {} : { folderId: remembered?.id }),
+          maxResults: 100,
+        });
+        if (!listing) {
+          return {
+            result: `I could not find a Google Drive folder named "${collapse(wantedFolder, 80)}".`,
+            direct: true,
+          };
+        }
+        if (key) {
+          driveFolders.set(key, {
+            id: listing.folder.id,
+            name: listing.folder.name || wantedFolder,
+          });
+        }
+        const allFiles = Array.isArray(listing.files) ? listing.files : [];
+        const typeWanted = collapse(args?.type ?? '', 30);
+        const filterText = collapse(args?.filter ?? args?.query ?? '', 80);
+        const filtered = allFiles.filter(
+          (file) =>
+            driveTypeMatches(file?.mimeType, typeWanted) &&
+            driveNameMatches(file?.name, filterText),
+        );
+        if (allFiles.length === 0) {
+          return {
+            result: `The Google Drive folder "${listing.folder.name || wantedFolder}" is empty.`,
+            direct: true,
+          };
+        }
+        if (filtered.length === 0) {
+          const what = [filterText ? `"${filterText}"` : '', typeWanted ? `type ${typeWanted}` : '']
+            .filter(Boolean)
+            .join(' and ');
+          return {
+            result: `The folder "${listing.folder.name || wantedFolder}" has ${allFiles.length} files, but none match ${what || 'that filter'}.`,
+            direct: true,
+          };
+        }
+        const requestedLimit = Number(args?.limit ?? args?.max_results ?? args?.count);
+        const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+          ? Math.min(Math.floor(requestedLimit), 50)
+          : 15;
+        const shown = filtered.slice(0, limit);
+        const lines = shown.map((file, index) => {
+          const link = file?.webViewLink
+            ? ` — ${file.webViewLink}`
+            : ` — id: ${file.id}`;
+          return `${index + 1}. ${collapse(file.name, 120)} — ${fileTypeLabel(file.mimeType)}${link}`;
+        });
+        const countLine =
+          filtered.length > shown.length
+            ? `Showing ${shown.length} of ${filtered.length} matching files in folder "${listing.folder.name || wantedFolder}".`
+            : `Folder "${listing.folder.name || wantedFolder}": ${filtered.length} file${filtered.length === 1 ? '' : 's'}.`;
+        return {
+          result: `${countLine}\n${lines.join('\n')}${listing.hasMore ? '\nMore files are in this folder than were checked.' : ''}`,
+          direct: true,
         };
       }
 

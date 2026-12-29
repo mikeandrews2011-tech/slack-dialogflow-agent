@@ -1,0 +1,408 @@
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { once } from 'node:events';
+import test from 'node:test';
+
+import { createApp } from '../src/app.js';
+import { createPreloadCache } from '../src/cache.js';
+import { NEWS_STALE_REPLY } from '../src/phone.js';
+import {
+  SPORTS_SERVICE_FAILED_REPLY,
+  SPORTS_STALE_REPLY,
+} from '../src/sports.js';
+import { PHONE_WEATHER_FAILED_REPLY } from '../src/weather.js';
+import { SMART_FALLBACK_REPLY } from '../src/brain.js';
+
+const SIGNING_SECRET = 'test-signing-secret';
+const AGENT_REPLY = 'Hello from the mocked Dialogflow agent.';
+const silentLogger = { error() {}, warn() {}, log() {} };
+
+async function startSlackServer({
+  ai,
+  backupAi,
+  webhookOptions = {},
+  dialogflowResult,
+  google,
+} = {}) {
+  const calls = {
+    detectIntentDetailed: [],
+    ai: [],
+    backupAi: [],
+    youtube: [],
+    postMessage: [],
+  };
+  const events = [];
+  const dialogflow = {
+    async detectIntent() {
+      return AGENT_REPLY;
+    },
+    async detectIntentDetailed(input) {
+      calls.detectIntentDetailed.push(input);
+      return (
+        dialogflowResult ?? {
+          reply: 'Fallback.',
+          isFallback: true,
+          intentName: 'Default Fallback Intent',
+          confidence: 0.5,
+        }
+      );
+    },
+  };
+  const aiService = {
+    async generateReply(input) {
+      calls.ai.push(input);
+      return ai ? ai(input) : 'AI answer.';
+    },
+  };
+  if (webhookOptions.youtubeLatest) {
+    aiService.lookupYouTubeLatest = async (input) => {
+      calls.youtube.push(input);
+      return webhookOptions.youtubeLatest(input);
+    };
+  }
+  let backupService;
+  if (backupAi) {
+    backupService = {
+      async generateReply(input) {
+        calls.backupAi.push(input);
+        return backupAi(input);
+      },
+    };
+  }
+  const app = createApp({
+    signingSecret: SIGNING_SECRET,
+    dialogflow,
+    ai: aiService,
+    backupAi: backupService,
+    ...(google ? { google } : {}),
+    webhookOptions,
+    eventLogger: { logEvent: (event) => events.push(event) },
+    postMessage: async (message) => {
+      calls.postMessage.push(message);
+    },
+    logger: silentLogger,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const close = () =>
+    new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  return { app, calls, events, baseUrl, close };
+}
+
+async function sendSlack(baseUrl, text) {
+  const timestamp = Math.floor(Date.now() / 1000);
+  const rawBody = JSON.stringify({
+    type: 'event_callback',
+    team_id: 'T1',
+    event_id: `Ev-${Math.random().toString(36).slice(2)}`,
+    event: {
+      type: 'message',
+      channel_type: 'im',
+      channel: 'D1',
+      user: 'U1',
+      text,
+      ts: '1700000000.000100',
+    },
+  });
+  const signature =
+    'v0=' +
+    createHmac('sha256', SIGNING_SECRET)
+      .update(`v0:${timestamp}:${rawBody}`)
+      .digest('hex');
+  return fetch(`${baseUrl}/slack/events`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-slack-request-timestamp': String(timestamp),
+      'x-slack-signature': signature,
+    },
+    body: rawBody,
+  });
+}
+
+async function timedSlack(ctx, text) {
+  const started = Date.now();
+  await sendSlack(ctx.baseUrl, text);
+  await ctx.app.locals.waitForIdle();
+  return { elapsed: Date.now() - started, reply: ctx.calls.postMessage.at(-1)?.text };
+}
+
+function makeCache({ now, weatherLookup, newsSearch, sportsFetcher }) {
+  return createPreloadCache({
+    now: () => now.value,
+    weatherLookup:
+      weatherLookup ??
+      (async (city) => ({ temperature: 34, phrase: 'cloudy', place: city })),
+    newsSearch:
+      newsSearch ??
+      (async () => [{ title: 'Storm hits Minneapolis', source: '', published: '' }]),
+    sportsFetcher:
+      sportsFetcher ??
+      (async () => [
+        {
+          key: 'vikings',
+          team: 'Vikings',
+          summary: 'The Vikings last played the Bears and won 24 to 17.',
+        },
+      ]),
+    logger: silentLogger,
+  });
+}
+
+test('Slack fresh cache answers weather, news, and sports under 1 second with no AI', async (t) => {
+  const now = { value: Date.parse('2026-12-29T15:00:00Z') };
+  let weatherCalls = 0;
+  let newsCalls = 0;
+  let sportsCalls = 0;
+  const cache = makeCache({
+    now,
+    weatherLookup: async (city) => {
+      weatherCalls += 1;
+      return { temperature: 34, phrase: 'cloudy', place: city };
+    },
+    newsSearch: async () => {
+      newsCalls += 1;
+      return [{ title: 'Storm hits Minneapolis', source: '', published: '' }];
+    },
+    sportsFetcher: async () => {
+      sportsCalls += 1;
+      return [
+        {
+          key: 'vikings',
+          team: 'Vikings',
+          summary: 'The Vikings last played the Bears and won 24 to 17.',
+        },
+      ];
+    },
+  });
+  const ctx = await startSlackServer({
+    webhookOptions: { cache, now: () => new Date(now.value) },
+  });
+  t.after(ctx.close);
+  await ctx.app.locals.preloadCache.refreshAll();
+
+  const weather = await timedSlack(ctx, 'what is the weather in Minneapolis?');
+  assert.match(weather.reply, /It is 34 degrees and cloudy in Minneapolis right now\./);
+  assert.ok(weather.elapsed < 1000, `weather took ${weather.elapsed} ms`);
+
+  const news = await timedSlack(ctx, "what's the news?");
+  assert.match(news.reply, /Headlines: Storm hits Minneapolis\./);
+  assert.ok(news.elapsed < 1000, `news took ${news.elapsed} ms`);
+
+  const sports = await timedSlack(ctx, 'minnesota sports');
+  assert.match(sports.reply, /The Vikings last played the Bears/);
+  assert.ok(sports.elapsed < 1000, `sports took ${sports.elapsed} ms`);
+
+  assert.equal(weatherCalls, 1);
+  assert.equal(newsCalls, 1);
+  assert.equal(sportsCalls, 1);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 3);
+  assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
+});
+
+test('Slack stale weather, news, and sports say so plainly without a slow lookup', async (t) => {
+  const now = { value: Date.parse('2026-12-29T15:00:00Z') };
+  let weatherCalls = 0;
+  let newsCalls = 0;
+  let sportsCalls = 0;
+  const cache = makeCache({
+    now,
+    weatherLookup: async (city) => {
+      weatherCalls += 1;
+      return { temperature: 34, phrase: 'cloudy', place: city };
+    },
+    newsSearch: async () => {
+      newsCalls += 1;
+      return [{ title: 'Storm hits Minneapolis', source: '', published: '' }];
+    },
+    sportsFetcher: async () => {
+      sportsCalls += 1;
+      return [
+        {
+          key: 'vikings',
+          team: 'Vikings',
+          summary: 'The Vikings last played the Bears and won 24 to 17.',
+        },
+      ];
+    },
+  });
+  const ctx = await startSlackServer({
+    webhookOptions: { cache, now: () => new Date(now.value) },
+  });
+  t.after(ctx.close);
+  await ctx.app.locals.preloadCache.refreshAll();
+
+  // Weather is stale after 30 minutes, still inside the 2 hour stale limit.
+  now.value += 31 * 60 * 1000;
+  const weather = await timedSlack(ctx, 'what is the weather in Minneapolis?');
+  assert.match(weather.reply, /^As of my last check, it is 34 degrees and cloudy in Minneapolis\./);
+  assert.ok(weather.elapsed < 1000, `weather took ${weather.elapsed} ms`);
+
+  // News is stale after 60 minutes.
+  now.value += 30 * 60 * 1000;
+  const news = await timedSlack(ctx, "what's the news?");
+  assert.equal(news.reply, NEWS_STALE_REPLY);
+  assert.ok(news.elapsed < 1000, `news took ${news.elapsed} ms`);
+
+  // Sports goes stale after 2 hours.
+  now.value += 60 * 60 * 1000;
+  const sports = await timedSlack(ctx, 'minnesota sports');
+  assert.equal(sports.reply, SPORTS_STALE_REPLY);
+  assert.ok(sports.elapsed < 1000, `sports took ${sports.elapsed} ms`);
+
+  assert.equal(weatherCalls, 1);
+  assert.equal(newsCalls, 1);
+  assert.equal(sportsCalls, 1);
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('Slack empty caches refresh once with a short limit and never fall through to AI', async (t) => {
+  const now = { value: Date.parse('2026-12-29T15:00:00Z') };
+  let weatherCalls = 0;
+  let newsCalls = 0;
+  let sportsCalls = 0;
+  const cache = makeCache({
+    now,
+    weatherLookup: async () => {
+      weatherCalls += 1;
+      return new Promise(() => {});
+    },
+    newsSearch: async () => {
+      newsCalls += 1;
+      return new Promise(() => {});
+    },
+    sportsFetcher: async () => {
+      sportsCalls += 1;
+      return new Promise(() => {});
+    },
+  });
+  const ctx = await startSlackServer({
+    webhookOptions: { cache, now: () => new Date(now.value) },
+  });
+  t.after(ctx.close);
+
+  const weather = await timedSlack(ctx, 'what is the weather in Minneapolis?');
+  assert.equal(weather.reply, PHONE_WEATHER_FAILED_REPLY);
+  assert.ok(weather.elapsed < 2000, `weather took ${weather.elapsed} ms`);
+  assert.equal(weatherCalls, 1);
+
+  const news = await timedSlack(ctx, "what's the news?");
+  assert.equal(news.reply, NEWS_STALE_REPLY);
+  assert.ok(news.elapsed < 2000, `news took ${news.elapsed} ms`);
+  assert.equal(newsCalls, 1);
+
+  const sports = await timedSlack(ctx, 'minnesota sports');
+  assert.equal(sports.reply, SPORTS_SERVICE_FAILED_REPLY);
+  assert.ok(sports.elapsed < 2000, `sports took ${sports.elapsed} ms`);
+  assert.equal(sportsCalls, 1);
+
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.events.every((event) => event.meta.path === 'fast_path'), true);
+});
+
+test('Slack arithmetic and YouTube latest answer in the fast path before any AI call', async (t) => {
+  const ctx = await startSlackServer({
+    ai: async () => 'AI answer should not be used.',
+    webhookOptions: {
+      youtubeLatest: async () =>
+        'The latest video on Cleetus McFarland is "Chainsaw!" https://www.youtube.com/watch?v=abc123',
+    },
+  });
+  t.after(ctx.close);
+
+  const math = await timedSlack(ctx, 'what is 12 times 7?');
+  assert.equal(math.reply, 'The answer is 84.');
+  assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
+
+  const youtube = await timedSlack(
+    ctx,
+    'can you tell me the latest cleetus mcfarland video is on youtube',
+  );
+  assert.match(youtube.reply, /Cleetus McFarland/);
+  assert.match(youtube.reply, /https:\/\/www\.youtube\.com\/watch\?v=abc123/);
+  assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
+  assert.equal(ctx.calls.ai.length, 0);
+  // Dialogflow is asked first for both quick questions.
+  assert.equal(ctx.calls.detectIntentDetailed.length, 2);
+});
+
+test('Slack calendar today and next answers in the fast path with Google Calendar', async (t) => {
+  const now = new Date('2026-12-26T20:05:00Z');
+  const calendarCalls = [];
+  const google = {
+    configured: true,
+    async listCalendarEvents(range) {
+      calendarCalls.push(range);
+      return {
+        items: [
+          {
+            summary: 'Dentist',
+            start: { dateTime: '2026-12-26T21:00:00Z' },
+            end: { dateTime: '2026-12-26T22:00:00Z' },
+          },
+        ],
+      };
+    },
+  };
+  const ctx = await startSlackServer({
+    ai: async () => 'AI answer should not be used.',
+    google,
+    webhookOptions: { now: () => now },
+  });
+  t.after(ctx.close);
+
+  const today = await timedSlack(ctx, "what's on my calendar today?");
+  assert.match(today.reply, /^Today in Minneapolis:/);
+  assert.match(today.reply, /Dentist/);
+  assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
+  assert.ok(today.elapsed < 1000, `calendar took ${today.elapsed} ms`);
+
+  const upcoming = await timedSlack(ctx, 'what is my next event?');
+  assert.match(upcoming.reply, /^Next 7 days in Minneapolis:/);
+  assert.match(upcoming.reply, /Dentist/);
+  assert.equal(calendarCalls.length, 2);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 2);
+});
+
+test('Slack strong Dialogflow answer still comes before the fast paths', async (t) => {
+  const ctx = await startSlackServer({
+    dialogflowResult: {
+      reply: AGENT_REPLY,
+      isFallback: false,
+      intentName: 'Greeting',
+      confidence: 1,
+    },
+    ai: async () => 'AI answer should not be used.',
+    webhookOptions: { now: () => new Date('2026-12-26T20:05:00Z') },
+  });
+  t.after(ctx.close);
+
+  const time = await timedSlack(ctx, 'what time is it?');
+  assert.equal(time.reply, AGENT_REPLY);
+  assert.equal(ctx.events.at(-1).meta.path, 'dialogflow');
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+});
+
+test('Slack plain chat AI stays under 5 seconds and falls back when both AI steps time out', async (t) => {
+  // The real AI services stop at the timeoutMs they are given.
+  const slowAi = ({ timeoutMs }) =>
+    new Promise((_, reject) => {
+      setTimeout(() => reject(new Error('mock timeout')), timeoutMs);
+    });
+  const ctx = await startSlackServer({ ai: slowAi, backupAi: slowAi });
+  t.after(ctx.close);
+
+  const started = Date.now();
+  const result = await timedSlack(ctx, 'what is the capital of France?');
+  const elapsed = Date.now() - started;
+  assert.equal(result.reply, SMART_FALLBACK_REPLY);
+  assert.ok(elapsed < 5200, `plain chat took ${elapsed} ms`);
+  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.backupAi.length, 1);
+});

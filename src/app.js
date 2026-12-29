@@ -14,6 +14,7 @@ import {
   VOICE_PROJECT_REQUEST_SENT_REPLY,
 } from './bot.js';
 import { answerMessage, needsSmartAnswer } from './brain.js';
+import { answerCalendarQuick } from './calendar-quick.js';
 import { MAX_MEMORY_MESSAGES } from './conversation-flow.js';
 import { isHelpRequest } from './help.js';
 import { DOWNLOAD_FILES, renderDownloadsPage } from './downloads.js';
@@ -157,6 +158,7 @@ export function createApp({
   webhookMemory,
   webhookOptions = {},
   googleAuth = {},
+  google,
   toolsCheckDeps = {},
   slackHistory,
   systemCheck,
@@ -260,9 +262,11 @@ export function createApp({
       logger,
     });
   app.locals.preloadCache = preloadCache;
+  const googleClient = google ?? toolsCheckDeps.google;
 
   // One fast-path setup for Slack, phone, and voice. ESPN is the fallback when
-  // the sports cache is empty or stale.
+  // the sports cache is empty or stale. Slack uses the cache-first branch;
+  // phone and voice keep their existing limits and order.
   const runFastPath = (text, extra = {}) =>
     runPhoneFastPath({
       text,
@@ -271,6 +275,38 @@ export function createApp({
       songLookup: webhookSongLookup,
       newsSearch: preloadCache.getNews,
       weatherLookup: preloadCache.getWeather,
+      ...(typeof preloadCache.readWeather === 'function'
+        ? { readWeather: (city) => preloadCache.readWeather(city) }
+        : {}),
+      ...(typeof preloadCache.readNews === 'function'
+        ? { readNews: () => preloadCache.readNews() }
+        : {}),
+      youtubeLatestLookup: async ({ text: question, history, userId, conversationKey }) => {
+        if (typeof ai?.lookupYouTubeLatest !== 'function') {
+          return '';
+        }
+        try {
+          return await ai.lookupYouTubeLatest({
+            text: question,
+            history,
+            userId,
+            conversationKey,
+          });
+        } catch (error) {
+          logger.error('YouTube fast lookup failed: %s', error?.message ?? error);
+          return '';
+        }
+      },
+      ...(googleClient
+        ? {
+            calendarLookup: (question) =>
+              answerCalendarQuick({
+                text: question,
+                google: googleClient,
+                now: webhookNow,
+              }),
+          }
+        : {}),
       stationListStore,
       readSports: () => preloadCache.readSports(),
       sportsFetch: (opts) => preloadCache.getSports(opts),
@@ -1214,6 +1250,7 @@ export function createApp({
             ['tasks', 'https://www.googleapis.com/auth/tasks'],
             ['contacts', 'https://www.googleapis.com/auth/contacts.readonly'],
             ['youtube', 'https://www.googleapis.com/auth/youtube.readonly'],
+            ['drive', 'https://www.googleapis.com/auth/drive.readonly'],
           ];
           lines.push(
             `Token scopes: ${checks

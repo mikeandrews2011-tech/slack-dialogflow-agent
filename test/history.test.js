@@ -245,7 +245,7 @@ async function startTestServer({
     async detectIntentDetailed() {
       return (
         dialogflowResult ??
-        { reply: 'Agent reply.', isFallback: false, intentName: 'Greeting', confidence: 1 }
+        { reply: 'Fallback.', isFallback: true, intentName: 'Default Fallback Intent', confidence: 0.5 }
       );
     },
   };

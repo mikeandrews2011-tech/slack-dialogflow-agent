@@ -393,11 +393,13 @@ test('posts a short error reply when Dialogflow fails', async (t) => {
   ]);
 });
 
-test('Slack uses the smart model first even when Dialogflow has a set answer', async (t) => {
+test('Slack uses a strong Dialogflow set answer before the AI', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({
       reply: AGENT_REPLY,
       isFallback: false,
+      intentName: 'Greeting',
+      confidence: 1,
     }),
     ai: async () => MODEL_REPLY,
   });
@@ -407,18 +409,18 @@ test('Slack uses the smart model first even when Dialogflow has a set answer', a
   assert.equal(response.status, 200);
   await ctx.app.locals.waitForIdle();
 
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
-  assert.equal(ctx.calls.ai.length, 1);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
+  assert.equal(ctx.calls.ai.length, 0);
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
-      text: `${MODEL_REPLY}`,
+      text: `${AGENT_REPLY}`,
       threadTs: undefined,
     },
   ]);
 });
 
-test('Slack asks the smart model first for a normal question', async (t) => {
+test('Slack asks Dialogflow first, then the AI for a normal question', async (t) => {
   const ctx = await startTestServer({
     detectIntentDetailed: async () => ({
       reply: FALLBACK_REPLY,
@@ -435,7 +437,7 @@ test('Slack asks the smart model first for a normal question', async (t) => {
   assert.equal(response.status, 200);
   await ctx.app.locals.waitForIdle();
 
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].text, 'how do I reset my password?');
   assert.equal(ctx.calls.ai[0].userId, 'U1');
@@ -541,7 +543,7 @@ test('a pending draft is handled before Dialogflow even when an intent matches',
   );
   await ctx.app.locals.waitForIdle();
 
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.handleConfirmation.length, 2);
 });
@@ -564,7 +566,7 @@ test('a reply that is not yes or no drops the draft and goes to the smart model'
   await ctx.app.locals.waitForIdle();
 
   assert.equal(ctx.calls.handleConfirmation.length, 1);
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.equal(ctx.calls.ai.length, 1);
   assert.deepEqual(ctx.calls.postMessage, [
     {
@@ -644,7 +646,7 @@ test('plain fallback questions use Gemini first and skip Groq', async (t) => {
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].text, 'what is the capital of France?');
   assert.equal(ctx.calls.backupAi.length, 0);
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
@@ -677,7 +679,7 @@ test('Gemini failures fall back to Groq', async (t) => {
   assert.equal(ctx.calls.ai[0].text, 'explain gravity in simple words');
   assert.equal(ctx.calls.backupAi.length, 1);
   assert.equal(ctx.calls.backupAi[0].text, 'explain gravity in simple words');
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.deepEqual(ctx.calls.postMessage, [
     {
       channel: 'D1',
@@ -776,7 +778,7 @@ test('a DM voice clip is transcribed and answered through the normal brain', asy
   );
   assert.equal(ctx.calls.transcribe[0].mimeType, 'audio/webm');
   assert.equal(ctx.calls.transcribe[0].filename, 'audio-clip.webm');
-  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 1);
   assert.equal(ctx.calls.ai.length, 1);
   assert.equal(ctx.calls.ai[0].text, 'what is the capital of France?');
   assert.equal(ctx.calls.backupAi.length, 0);

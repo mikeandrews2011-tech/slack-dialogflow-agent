@@ -30,7 +30,7 @@ async function startTestServer({ ai, backupAi } = {}) {
         return 'Agent reply.';
       },
       async detectIntentDetailed() {
-        return { reply: 'Agent reply.', isFallback: false, intentName: 'Greeting', confidence: 1 };
+        return { reply: 'Fallback.', isFallback: true, intentName: 'Default Fallback Intent', confidence: 0.5 };
       },
     },
     dialogflowWebhookToken: WEBHOOK_TOKEN,

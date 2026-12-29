@@ -1,6 +1,9 @@
 import { extractHttpUrls } from './reply-links.js';
 import { searchWeb } from './search.js';
-import { extractYouTubeChannelName } from './tools.js';
+import {
+  extractYouTubeChannelName,
+  isYouTubeLatestQuestion,
+} from './tools.js';
 
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const MAX_REPLY_CHARS = 3500;
@@ -67,6 +70,7 @@ const GEMINI_TOOLS_PROMPT = [
   'Use reminder_add for "remind me in 20 minutes to ..." or "remind me at 6 to ...".',
   'Use maps_directions for travel time and distance; the start is Minneapolis by default. Use translate_text for "how do you say ... in Spanish" and "translate ... to French".',
   'Use youtube_latest with the channel name for any question about the latest video from any YouTube channel or YouTuber, for example "latest Cleetus McFarland video". Leave channel empty only for Mike\'s own channel ("my latest video"). Always include the full watch link from the tool result. Never say "your channel" for a channel that is not Mike\'s. If the tool says the API quota is used up or YouTube is not connected, say that plainly. Use youtube_summarize for a video link or the latest video. If there is no transcript, say so plainly.',
+  'Use drive_list_folder to list the files inside a Google Drive folder by name: file names, type, and links. Use it for "what is in my Hailey folder", "show me the first 5 in that folder", and "find a picture of Hailey in my Drive". For "that folder", call drive_list_folder with no folder name; it reuses the last folder. It lists the folder first, then pass filter or type to narrow by name or type. Never say you cannot list folder contents when this tool can. If Google is not connected or the Drive scope is missing, tell the user to open https://slack-bot-luu5.onrender.com/oauth2/start once and try again. Drive reading is read only: never delete or move files.',
   'Use drive_save_note to draft a Google Doc, spending_add or sheet_append to draft a sheet row, mail_summary for unread mail, mail_reply to draft a reply, and mail_mute_sender to filter a sender.',
   'Ask before anything that sends, deletes, or changes mail, calendar, or files. The tool returns a draft; tell the user to say yes before it is sent, saved, or changed. Never claim a draft was sent or saved.',
   'Before drafting a calendar event, call cal_add. If an event with the same title and time already exists, cal_add says it is already there; tell the user it is already on the calendar and do not ask for confirmation again. Never ask the same confirmation twice in a row.',
@@ -87,29 +91,6 @@ const SEARCH_PROMPT = [
   'Do not write URLs or links.',
   'If the search finds nothing useful, say so plainly.',
 ].join(' ');
-
-function isYouTubeLatestQuestion(text) {
-  const value = String(text ?? '').replace(/\s+/g, ' ').trim();
-  if (!value) {
-    return false;
-  }
-  if (/\b(?:summarize|summary|transcript)\b/i.test(value)) {
-    return false;
-  }
-  if (/https?:\/\//i.test(value)) {
-    return false;
-  }
-  if (/\b(?:latest|newest|most\s+recent)\b[^.!?\n]{0,60}\b(?:video|upload)\b/i.test(value)) {
-    return true;
-  }
-  if (/\bvideo\b[^.!?\n]{0,40}\bchannel\b/i.test(value)) {
-    return true;
-  }
-  if (/\byoutube\b/i.test(value) && /\b(?:latest|newest|video|upload|link|connected|get)\b/i.test(value)) {
-    return true;
-  }
-  return false;
-}
 
 function buildSystemPrompt(toolbox) {
   return toolbox
@@ -349,8 +330,111 @@ export function createGeminiService({
   // every later call while the exhausted model waits for its quota reset.
   let preferredIndex = 0;
 
+  /**
+   * Real latest-video lookup for a YouTube channel. Prefers a fuller similar
+   * channel name from earlier messages, so "cleets" keeps Cleetus McFarland.
+   * Returns plain text from the tool, or '' when there is nothing to answer.
+   */
+  async function lookupYouTubeLatest({
+    text,
+    history = [],
+    userId,
+    conversationKey,
+  } = {}) {
+    const message = typeof text === 'string' ? text.trim() : '';
+    if (!message || !toolbox) {
+      return '';
+    }
+    const ownQuestion =
+      /\bmy\s+(?:own\s+)?(?:youtube\s+)?(?:latest\s+)?(?:video|channel)\b/i.test(
+        message,
+      );
+    const fromMessage = ownQuestion ? '' : extractYouTubeChannelName(message);
+    const historyChannels = [];
+    if (!ownQuestion) {
+      const prior = Array.isArray(history) ? history : [];
+      for (let i = prior.length - 1; i >= 0; i -= 1) {
+        if (prior[i]?.role !== 'user') {
+          continue;
+        }
+        const name = extractYouTubeChannelName(prior[i]?.text);
+        if (name && !historyChannels.includes(name)) {
+          historyChannels.push(name);
+        }
+      }
+    }
+    const normName = (value) =>
+      String(value ?? '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '');
+    const similarName = (left, right) => {
+      const a = normName(left);
+      const b = normName(right);
+      if (!a || !b) {
+        return false;
+      }
+      const x = a.slice(0, Math.min(4, a.length));
+      const y = b.slice(0, Math.min(4, b.length));
+      return x.startsWith(y) || y.startsWith(x);
+    };
+    const dedupeSimilar = (names) => {
+      const out = [];
+      for (const name of names) {
+        const index = out.findIndex((existing) => similarName(existing, name));
+        if (index < 0) {
+          out.push(name);
+        } else if (normName(name).length > normName(out[index]).length) {
+          out[index] = name;
+        }
+      }
+      return out;
+    };
+    const historyNames = dedupeSimilar(historyChannels);
+    const candidates = [];
+    if (fromMessage) {
+      const similar = historyNames.find((name) => similarName(name, fromMessage));
+      if (similar) {
+        candidates.push(similar);
+      }
+      candidates.push(fromMessage);
+    }
+    for (const name of historyNames) {
+      if (!candidates.includes(name)) {
+        candidates.push(name);
+      }
+    }
+    if (ownQuestion) {
+      candidates.push('');
+    }
+    if (candidates.length === 0) {
+      return '';
+    }
+    const notices = new Set();
+    const toolContext = { userId, conversationKey, text: message };
+    let lastOutcome = null;
+    for (const channel of candidates) {
+      const outcome = await runTool(
+        toolbox,
+        'youtube_latest',
+        channel ? { channel } : {},
+        toolContext,
+        notices,
+        logger,
+      );
+      lastOutcome = outcome;
+      if (
+        outcome.text &&
+        !/could not find a public YouTube channel named/i.test(outcome.text)
+      ) {
+        break;
+      }
+    }
+    return lastOutcome?.text ? String(lastOutcome.text).trim() : '';
+  }
+
   return {
     model: modelName,
+    lookupYouTubeLatest,
 
     handleConfirmation({ conversationKey, userId, text } = {}) {
       if (typeof toolbox?.handleConfirmation !== 'function') {
@@ -429,101 +513,18 @@ export function createGeminiService({
       // keeps another channel from being called "your channel" and returns a
       // real title and full watch link even when the model fails later.
       if (toolbox && isYouTubeLatestQuestion(message)) {
-        const ownQuestion =
-          /\bmy\s+(?:own\s+)?(?:youtube\s+)?(?:latest\s+)?(?:video|channel)\b/i.test(
-            message,
-          );
-        const fromMessage = ownQuestion
-          ? ''
-          : extractYouTubeChannelName(message);
-        const historyChannels = [];
-        if (!ownQuestion) {
-          const prior = Array.isArray(history) ? history : [];
-          for (let i = prior.length - 1; i >= 0; i -= 1) {
-            if (prior[i]?.role !== 'user') {
-              continue;
-            }
-            const name = extractYouTubeChannelName(prior[i]?.text);
-            if (name && !historyChannels.includes(name)) {
-              historyChannels.push(name);
-            }
+        const latest = await lookupYouTubeLatest({
+          text: message,
+          history,
+          userId,
+          conversationKey,
+        });
+        if (latest) {
+          reportSourceUrls(latest);
+          if (typeof onToolResult === 'function') {
+            onToolResult(latest);
           }
-        }
-        const normName = (value) =>
-          String(value ?? '')
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '');
-        const similarName = (left, right) => {
-          const a = normName(left);
-          const b = normName(right);
-          if (!a || !b) {
-            return false;
-          }
-          const x = a.slice(0, Math.min(4, a.length));
-          const y = b.slice(0, Math.min(4, b.length));
-          return x.startsWith(y) || y.startsWith(x);
-        };
-        const dedupeSimilar = (names) => {
-          const out = [];
-          for (const name of names) {
-            const index = out.findIndex((existing) =>
-              similarName(existing, name),
-            );
-            if (index < 0) {
-              out.push(name);
-            } else if (normName(name).length > normName(out[index]).length) {
-              out[index] = name;
-            }
-          }
-          return out;
-        };
-        const historyNames = dedupeSimilar(historyChannels);
-        const candidates = [];
-        if (fromMessage) {
-          const similar = historyNames.find((name) =>
-            similarName(name, fromMessage),
-          );
-          if (similar) {
-            candidates.push(similar);
-          }
-          candidates.push(fromMessage);
-        }
-        for (const name of historyNames) {
-          if (!candidates.includes(name)) {
-            candidates.push(name);
-          }
-        }
-        if (ownQuestion) {
-          candidates.push('');
-        }
-        if (candidates.length > 0) {
-          let lastOutcome = null;
-          for (const channel of candidates) {
-            const outcome = await runTool(
-              toolbox,
-              'youtube_latest',
-              channel ? { channel } : {},
-              toolContext,
-              notices,
-              logger,
-            );
-            lastOutcome = outcome;
-            if (
-              outcome.text &&
-              !/could not find a public YouTube channel named/i.test(
-                outcome.text,
-              )
-            ) {
-              break;
-            }
-          }
-          if (lastOutcome?.text) {
-            reportSourceUrls(lastOutcome.text);
-            if (typeof onToolResult === 'function') {
-              onToolResult(lastOutcome.text);
-            }
-            return truncateReply(lastOutcome.text);
-          }
+          return truncateReply(latest);
         }
       }
 

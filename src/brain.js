@@ -24,6 +24,11 @@ export const SMART_FALLBACK_REPLY =
 // 12 seconds, and the brain leaves a little room to post the answer.
 export const SLACK_MESSAGE_DEADLINE_MS = 14000;
 export const AI_CALL_DEADLINE_MS = 12000;
+// Dialogflow gets a short first chance on Slack so fast paths never wait on it.
+export const SLACK_DIALOGFLOW_FIRST_TIMEOUT_MS = 2500;
+// A one-line question with no tools gets this short AI budget, so the Gemini
+// try plus the Groq backup stay well under 5 seconds.
+export const SLACK_PLAIN_AI_DEADLINE_MS = 4500;
 
 const TRIVIAL_RETRY_USER_RE =
   /^(?:yes|yeah|yep|no|nope|ok(?:ay)?|sure|please|thanks|thank you|try harder|try again|that was wrong|no that was wrong)[.!?]*$/i;
@@ -106,6 +111,7 @@ export async function answerMessage({
   skipDialogflow = false,
   skipHelp = false,
   aiFirst = false,
+  fastPath,
   loadHistory,
   linkSummaries,
   verifyAiReply,
@@ -442,9 +448,50 @@ export async function answerMessage({
     return outcome.value;
   }
 
+  async function tryFastAnswer() {
+    if (typeof fastPath !== 'function') {
+      return '';
+    }
+    const entries = memory?.get(memoryKey) ?? [];
+    try {
+      const fastOutcome = await fastPath(promptText, {
+        slackPriority: true,
+        slackLinks: true,
+        history: entries,
+        userId,
+        conversationKey: memoryKey,
+      });
+      if (fastOutcome?.handled && fastOutcome.reply) {
+        return String(fastOutcome.reply);
+      }
+    } catch (error) {
+      logger.error('Slack fast path failed: %s', error?.message ?? error);
+    }
+    return '';
+  }
+
   // Tool requests skip Dialogflow set answers and go straight to the AI.
   if (skipDialogflow) {
-    const aiOutcome = await runAiChain();
+    const slackDeadline = answerStartedAt + SLACK_MESSAGE_DEADLINE_MS;
+    // A quick calendar read can still use the fast path even when the tool
+    // classifier marked the message as a tool job.
+    if (aiFirst) {
+      const fastReply = await tryFastAnswer();
+      if (fastReply) {
+        remember(fastReply);
+        return {
+          reply: fastReply,
+          handled: false,
+          dialogflowFailed: false,
+          modelFailed: false,
+          intentName: 'fast_path',
+          path: 'fast_path',
+          memoryUsed: false,
+          memoryRows: 0,
+        };
+      }
+    }
+    const aiOutcome = await runAiChain('', aiFirst ? { deadline: slackDeadline } : {});
     const reply = aiOutcome.answered ? aiOutcome.reply : SMART_FALLBACK_REPLY;
     remember(reply);
     return {
@@ -460,12 +507,65 @@ export async function answerMessage({
     };
   }
 
-  // Slack: the smart model answers first. Dialogflow set answers are the
-      // fallback only when the match is strong and the AI fails or returns nothing.
+  // Slack order: a strong Dialogflow answer first, then fast paths that need
+  // no model, and only then the AI. The phone order is unchanged below.
   if (aiFirst) {
     const slackDeadline = answerStartedAt + SLACK_MESSAGE_DEADLINE_MS;
-    // BigQuery memory: recent DM chat rows for this user as background. A
-    // slow or failed query returns no context and never blocks the reply.
+    // A one-line factual question with no tools gets a total budget under
+    // 5 seconds, including the short Dialogflow-first check.
+    const plainChat =
+      !needsTools(promptText) && !needsSmartAnswer(promptText);
+    const memoryEntries = memory?.get(memoryKey) ?? [];
+    const hasHistory = memoryEntries.length > 0;
+
+    // 1. Dialogflow set answer, only on a strong match and never a fallback.
+    const dfFirst = await askDialogflow(
+      Math.min(slackDeadline, Date.now() + SLACK_DIALOGFLOW_FIRST_TIMEOUT_MS),
+    );
+    const dfResult = dfFirst.result ?? {};
+    const dfFirstReply =
+      typeof dfResult.reply === 'string' ? dfResult.reply.trim() : '';
+    const dfStrong =
+      !dfFirst.failed &&
+      !dfFirst.timedOut &&
+      dfResult.isFallback !== true &&
+      typeof dfResult.confidence === 'number' &&
+      dfResult.confidence >= DIALOGFLOW_SET_ANSWER_MIN_CONFIDENCE &&
+      Boolean(dfFirstReply);
+    if (dfStrong) {
+      const replyText = cleanFlowReply(dfResult.reply, { hasHistory });
+      remember(replyText);
+      return {
+        reply: replyText,
+        handled: false,
+        dialogflowFailed: false,
+        modelFailed: false,
+        intentName: dfResult.intentName ?? '',
+        path: 'dialogflow',
+        memoryUsed: false,
+        memoryRows: 0,
+      };
+    }
+
+    // 2. Fast paths: time/date, cached weather, cached news, cached sports,
+    // YouTube latest, calendar today/next, and plain arithmetic.
+    const fastReply = await tryFastAnswer();
+    if (fastReply) {
+      remember(fastReply);
+      return {
+        reply: fastReply,
+        handled: false,
+        dialogflowFailed: false,
+        modelFailed: false,
+        intentName: 'fast_path',
+        path: 'fast_path',
+        memoryUsed: false,
+        memoryRows: 0,
+      };
+    }
+
+    // 3. Only if none of those fit, use the AI. BigQuery history is loaded
+    // here so quick paths never wait on it.
     let history = null;
     if (typeof loadHistory === 'function') {
       try {
@@ -477,7 +577,6 @@ export async function answerMessage({
     const historyRows = Array.isArray(history?.rows) ? history.rows.length : 0;
     const context = typeof history?.context === 'string' ? history.context : '';
     projectRecord = latestProjectRequest(history?.rows);
-    const hasHistory = (memory?.get(memoryKey) ?? []).length > 0;
 
     // A recall question with no saved rows gets an honest plain answer.
     if (history?.ok && historyRows === 0 && isRecallQuestion(inputText)) {
@@ -494,7 +593,10 @@ export async function answerMessage({
       };
     }
 
-    const aiOutcome = await runAiChain(context, { deadline: slackDeadline });
+    const aiDeadline = plainChat
+      ? Math.min(slackDeadline, answerStartedAt + SLACK_PLAIN_AI_DEADLINE_MS)
+      : slackDeadline;
+    const aiOutcome = await runAiChain(context, { deadline: aiDeadline });
     if (aiOutcome.answered) {
       remember(aiOutcome.reply);
       return {
@@ -509,52 +611,11 @@ export async function answerMessage({
       };
     }
 
-    const dfOutcome = await askDialogflow(slackDeadline);
+    // Try once more only when there is still time inside the same deadline.
     const aiErrors = [...(aiOutcome.errors ?? [])];
-    if (dfOutcome.failed) {
-      remember(DIALOGFLOW_ERROR_REPLY);
-      return {
-        reply: DIALOGFLOW_ERROR_REPLY,
-        handled: false,
-        dialogflowFailed: true,
-        modelFailed: aiOutcome.attempted,
-        intentName: '',
-        path: 'error',
-        memoryUsed: false,
-        memoryRows: historyRows,
-        aiErrors,
-      };
-    }
-
-    // A set answer needs a strong match and must not be a fallback. Weak
-    // matches and the Default Fallback Intent go to the AI instead of a
-    // wrong set answer or the fallback text.
-    const result = dfOutcome.result;
-    const dfReply = typeof result?.reply === 'string' ? result.reply.trim() : '';
-    const strongMatch =
-      typeof result?.confidence === 'number' &&
-      result.confidence >= DIALOGFLOW_SET_ANSWER_MIN_CONFIDENCE;
-    if (result?.isFallback !== true && strongMatch && dfReply) {
-      const replyText = cleanFlowReply(result.reply, { hasHistory });
-      remember(replyText);
-      return {
-        reply: replyText,
-        handled: false,
-        dialogflowFailed: false,
-        modelFailed: aiOutcome.attempted,
-        intentName: result?.intentName ?? '',
-        path: 'dialogflow',
-        memoryUsed: false,
-        memoryRows: historyRows,
-        aiErrors,
-      };
-    }
-
-    // The AI already failed above. Try it once more before a plain apology so
-    // a weak Dialogflow match still reaches the AI when it can answer.
     let modelFailed = aiOutcome.attempted;
-    if ((ai || backupAi) && slackDeadline - Date.now() > 1000) {
-      const retry = await runAiChain(context, { deadline: slackDeadline });
+    if ((ai || backupAi) && aiDeadline - Date.now() > 1000) {
+      const retry = await runAiChain(context, { deadline: aiDeadline });
       aiErrors.push(...(retry.errors ?? []));
       if (retry.answered) {
         remember(retry.reply);
@@ -571,6 +632,23 @@ export async function answerMessage({
         };
       }
       modelFailed = modelFailed || retry.attempted;
+    }
+    // If there is no AI at all and Dialogflow failed, keep the old honest
+    // Dialogflow error line. With an AI, a failed Dialogflow step falls
+    // through to the AI and then to the plain fallback.
+    if (!ai && !backupAi && dfFirst.failed) {
+      remember(DIALOGFLOW_ERROR_REPLY);
+      return {
+        reply: DIALOGFLOW_ERROR_REPLY,
+        handled: false,
+        dialogflowFailed: true,
+        modelFailed: false,
+        intentName: '',
+        path: 'error',
+        memoryUsed: false,
+        memoryRows: historyRows,
+        aiErrors,
+      };
     }
     // Keep the failed turn so a later "try harder" can rerun the question.
     remember(SMART_FALLBACK_REPLY);

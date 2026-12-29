@@ -38,7 +38,7 @@ async function startTestServer({ ai, backupAi, dialogflowExtra, webhookOptions =
       return 'Agent reply.';
     },
     async detectIntentDetailed() {
-      return { reply: 'Agent reply.', isFallback: false, intentName: 'Greeting', confidence: 1 };
+      return { reply: 'Fallback.', isFallback: true, intentName: 'Default Fallback Intent', confidence: 0.5 };
     },
     ...(dialogflowExtra ?? {}),
   };
@@ -169,7 +169,13 @@ test('Slack reply text is plain with no You said echo prefix', async (t) => {
 });
 
 test('Slack chat logs a chat row with kind, source, user, intent, and meta', async (t) => {
-  const ctx = await startTestServer();
+  const ctx = await startTestServer({
+    dialogflowExtra: {
+      async detectIntentDetailed() {
+        return { reply: 'Agent reply.', isFallback: false, intentName: 'Greeting', confidence: 1 };
+      },
+    },
+  });
   t.after(ctx.close);
 
   await sendSlack(ctx.baseUrl, 'hello', 'Ev-log-chat-1');
@@ -189,7 +195,7 @@ test('Slack chat logs a chat row with kind, source, user, intent, and meta', asy
   assert.equal(row.meta.path, 'dialogflow');
 });
 
-test('Slack AI first logs path ai, and an AI failure logs the Dialogflow fallback path', async (t) => {
+test('Slack logs path ai when Dialogflow falls back, and a strong Dialogflow match logs path dialogflow', async (t) => {
   const ctx = await startTestServer({
     ai: async () => 'Smart reply.',
   });
@@ -201,18 +207,22 @@ test('Slack AI first logs path ai, and an AI failure logs the Dialogflow fallbac
   assert.equal(ctx.events[0].meta.path, 'ai');
   assert.equal(ctx.events[0].ok, true);
 
-  const failing = await startTestServer({
-    ai: async () => {
-      throw new Error('mock model down');
+  const strong = await startTestServer({
+    ai: async () => 'AI should not answer.',
+    dialogflowExtra: {
+      async detectIntentDetailed() {
+        return { reply: 'Set reply.', isFallback: false, intentName: 'Greeting', confidence: 1 };
+      },
     },
   });
-  t.after(failing.close);
-  await sendSlack(failing.baseUrl, 'hello', 'Ev-log-chat-2');
-  await failing.app.locals.waitForIdle();
-  assert.equal(failing.events[0].kind, 'chat');
-  assert.equal(failing.events[0].ok, true);
-  assert.equal(failing.events[0].answer, 'Agent reply.');
-  assert.equal(failing.events[0].meta.path, 'dialogflow');
+  t.after(strong.close);
+  await sendSlack(strong.baseUrl, 'hello', 'Ev-log-chat-2');
+  await strong.app.locals.waitForIdle();
+  assert.equal(strong.events[0].kind, 'chat');
+  assert.equal(strong.events[0].ok, true);
+  assert.equal(strong.events[0].answer, 'Set reply.');
+  assert.equal(strong.events[0].meta.path, 'dialogflow');
+  assert.equal(strong.calls.ai.length, 0);
 });
 
 test('Slack keeps genuine Dialogflow set answers at confidence 1.0', async (t) => {

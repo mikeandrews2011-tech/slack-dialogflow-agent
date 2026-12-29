@@ -31,6 +31,7 @@ const TASKS_API = 'https://tasks.googleapis.com/tasks/v1/lists/@default/tasks';
 const PEOPLE_API = 'https://people.googleapis.com/v1/people/me/connections';
 const YOUTUBE_API = 'https://www.googleapis.com/youtube/v3';
 const YOUTUBE_FETCH_TIMEOUT_MS = 4000;
+const DRIVE_FETCH_TIMEOUT_MS = 6000;
 
 export const YOUTUBE_QUOTA_REPLY =
   'The YouTube API quota is used up right now, so I cannot look up YouTube videos. Please try again later.';
@@ -38,6 +39,8 @@ export const YOUTUBE_API_DISABLED_REPLY =
   'The YouTube Data API is not enabled for this Google sign-in, so I cannot look up YouTube videos right now.';
 export const YOUTUBE_SCOPE_REPLY =
   `The Google sign-in is missing YouTube permission. Open ${GOOGLE_OAUTH_START_URL} once, then try again.`;
+export const DRIVE_SCOPE_REPLY =
+  `The Google sign-in is missing Drive permission. Open ${GOOGLE_OAUTH_START_URL} once, then try again.`;
 
 function userError(message, userMessage, status) {
   const error = new Error(message);
@@ -417,6 +420,69 @@ export function createGoogleClient({
     }
   }
 
+  function driveUserError(error) {
+    const detail = [
+      error?.googleDetail,
+      error?.userMessage,
+      error?.message,
+    ]
+      .filter(Boolean)
+      .join(' ');
+    let userMessage = '';
+    if (
+      /SCOPE_INSUFFICIENT|insufficient authentication scopes|insufficientPermissions|insufficient permission|missing the needed scope/i.test(
+        detail,
+      )
+    ) {
+      userMessage = DRIVE_SCOPE_REPLY;
+    } else if (
+      /SERVICE_DISABLED|has not been used in project|is disabled/i.test(detail)
+    ) {
+      userMessage =
+        'The Google Drive API is not enabled for this Google sign-in, so I cannot read Drive right now.';
+    }
+    if (!userMessage) {
+      return error;
+    }
+    const wrapped = userError(
+      error?.message ?? 'Google Drive lookup failed.',
+      userMessage,
+      error?.status,
+    );
+    if (error?.googleDetail) {
+      wrapped.googleDetail = error.googleDetail;
+    }
+    return wrapped;
+  }
+
+  async function driveFetch(url, options) {
+    try {
+      return await apiFetch(url, {
+        ...options,
+        timeoutMs: DRIVE_FETCH_TIMEOUT_MS,
+      });
+    } catch (error) {
+      throw driveUserError(error);
+    }
+  }
+
+  async function listDriveFolderFiles(folderId, { maxResults = 100 } = {}) {
+    const id = String(folderId ?? '').trim();
+    if (!id) {
+      return { files: [], nextPageToken: null };
+    }
+    const escapedId = id.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const limit = Math.min(Math.max(Number(maxResults) || 100, 1), 100);
+    return driveFetch(DRIVE_API, {
+      query: {
+        q: `'${escapedId}' in parents and trashed = false`,
+        pageSize: String(limit),
+        fields: 'nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink)',
+        orderBy: 'name',
+      },
+    });
+  }
+
   function normalizeYouTubeVideo(item) {
     const videoId =
       item?.contentDetails?.videoId ?? item?.snippet?.resourceId?.videoId ?? item?.id?.videoId ?? '';
@@ -693,14 +759,59 @@ export function createGoogleClient({
         `trashed = false and (name contains '${escaped}' ` +
         `or fullText contains '${escaped}')`;
 
-      return apiFetch(DRIVE_API, {
+      return driveFetch(DRIVE_API, {
         query: {
           q,
           pageSize: String(maxResults),
-          fields: 'files(id,name,mimeType,modifiedTime)',
+          fields: 'files(id,name,mimeType,modifiedTime,webViewLink)',
           orderBy: 'modifiedTime desc',
         },
       });
+    },
+
+    /** Find a Drive folder by name and list the files inside it. Read only. */
+    async listDriveFolder({ folder, folderId, maxResults = 100 } = {}) {
+      const name = String(folder ?? '').replace(/\s+/g, ' ').trim();
+      const knownId = String(folderId ?? '').trim();
+      let selected = null;
+      if (knownId) {
+        selected = { id: knownId, name: name || 'folder', webViewLink: '' };
+      } else {
+        if (!name) {
+          return null;
+        }
+        const escaped = name.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const q =
+          "trashed = false and mimeType = 'application/vnd.google-apps.folder' " +
+          `and (name = '${escaped}' or name contains '${escaped}')`;
+        const found = await driveFetch(DRIVE_API, {
+          query: {
+            q,
+            pageSize: '20',
+            fields: 'files(id,name,mimeType,modifiedTime,webViewLink)',
+            orderBy: 'modifiedTime desc',
+          },
+        });
+        const folders = Array.isArray(found?.files) ? found.files : [];
+        const exact = folders.find(
+          (item) =>
+            String(item?.name ?? '').trim().toLowerCase() === name.toLowerCase(),
+        );
+        selected = exact ?? folders.find((item) => item?.id) ?? null;
+        if (!selected?.id) {
+          return null;
+        }
+      }
+      const data = await listDriveFolderFiles(selected.id, { maxResults });
+      return {
+        folder: {
+          id: selected.id,
+          name: selected.name ?? name,
+          webViewLink: selected.webViewLink ?? '',
+        },
+        files: Array.isArray(data?.files) ? data.files : [],
+        hasMore: Boolean(data?.nextPageToken),
+      };
     },
 
     async findSpreadsheet({ name }) {
@@ -719,7 +830,7 @@ export function createGoogleClient({
         `trashed = false and mimeType = 'application/vnd.google-apps.spreadsheet' ` +
         `and (name contains '${escaped}' or name = '${escaped}')`;
 
-      const data = await apiFetch(DRIVE_API, {
+      const data = await driveFetch(DRIVE_API, {
         query: {
           q,
           pageSize: '5',
