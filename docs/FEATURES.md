@@ -139,6 +139,21 @@ States used below:
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
 
+### v1.15.0 fixes
+
+- **Fixed (needs live check on Mike's PC)**: A Messenger chat link pasted in
+  Slack is now saved for the waiting contact instead of being sent to the web
+  page reader. Links such as `https://www.messenger.com/e2ee/t/<id>`,
+  `https://www.messenger.com/t/<id>`, and `https://m.me/<name>` count,
+  including Slack's `<url|label>` wrapping. The bot replies that the link is
+  saved, then asks before sending.
+- **Fixed**: After a Messenger link is saved, `message Jeff on Messenger saying
+  ...` (or `yes` / `send it`) uses the PC bridge `/send` with channel
+  `messenger` and that chat link. The TextNow path is unchanged.
+- **Fixed**: The bot says `Sent to <name> on Messenger.` only when the bridge
+  answers `sent: true`. Otherwise it says plainly that the message was not
+  sent and gives the reason.
+
 ### v1.14.0 fixes
 
 - **Working**: The PC bridge TextNow driver now looks for the current "New

@@ -4,6 +4,7 @@ import {
   resolveContacts,
 } from './contacts.js';
 import { GOOGLE_NOT_CONNECTED_REPLY } from './google.js';
+import { hasMessengerChatLink } from './messaging.js';
 import { isMutedSender, normalizeMuteEntry, senderEmail } from './mail.js';
 import { formatDirectionsReply, MAPS_SETUP_REPLY } from './maps.js';
 import {
@@ -2782,6 +2783,13 @@ export function createToolbox({
         const url = String(args?.url ?? args?.link ?? '').trim();
         if (!url) {
           return { result: 'Give me a web address to summarize.', direct: true };
+        }
+        if (hasMessengerChatLink(url)) {
+          return {
+            result:
+              'That is a Messenger chat link, not a web page. Use it to message the contact on Messenger.',
+            direct: true,
+          };
         }
         if (!linkSummaries) {
           return { result: 'Link summaries are not set up right now.', direct: true };

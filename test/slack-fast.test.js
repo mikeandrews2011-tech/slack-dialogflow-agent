@@ -26,6 +26,7 @@ async function startSlackServer({
   dialogflowResult,
   google,
   messaging,
+  linkSummaries,
 } = {}) {
   const calls = {
     detectIntentDetailed: [],
@@ -82,6 +83,7 @@ async function startSlackServer({
     backupAi: backupService,
     ...(google ? { google } : {}),
     ...(messaging ? { messaging } : {}),
+    ...(linkSummaries ? { linkSummaries } : {}),
     webhookOptions,
     eventLogger: { logEvent: (event) => events.push(event) },
     postMessage: async (message) => {
@@ -545,6 +547,97 @@ test('Slack send waits past the short reply deadline and posts a working note fi
     /about 90 seconds/,
   );
   assert.equal(ctx.calls.postMessage.at(-1).text, sent.reply);
+});
+
+test('Slack Messenger link paste is saved for Jeff and sent through the bridge, not summarized', async (t) => {
+  const bridgeCalls = [];
+  const bridge = {
+    configured: true,
+    async send(payload) {
+      bridgeCalls.push(payload);
+      return { ok: true, sent: true, duplicate: false };
+    },
+    async status() {
+      return { found: true, status: 'sent', sent: true };
+    },
+  };
+  const messaging = createMessagingService({
+    google: {
+      configured: true,
+      async listContactDirectory() {
+        return [
+          {
+            resourceName: 'people/c123456',
+            names: [{ displayName: 'Jeff', givenName: 'Jeff' }],
+            phoneNumbers: [{ value: '+16306963304' }],
+          },
+        ];
+      },
+    },
+    contactAliases: async () => [
+      { value: 'Jeff Andrews', synonyms: ['Jeff Andrews', 'Jeff', 'brother'] },
+    ],
+    store: createStateStore(),
+    bridge,
+    logger: silentLogger,
+  });
+  let linkSummaryCalls = 0;
+  const linkSummaries = {
+    async summarize() {
+      linkSummaryCalls += 1;
+      return { ok: false, reply: 'Link summary should not run for a Messenger link.' };
+    },
+    contextText() {
+      return '';
+    },
+  };
+  const ctx = await startSlackServer({
+    ai: async () => {
+      throw new Error('AI should not answer Messenger link replies.');
+    },
+    messaging,
+    linkSummaries,
+  });
+  t.after(ctx.close);
+
+  const asked = await timedSlack(
+    ctx,
+    'message Jeff Andrews on Messenger saying happy birthday',
+  );
+  assert.match(asked.reply, /I do not have a Messenger chat link saved for Jeff Andrews/);
+  assert.equal(bridgeCalls.length, 0);
+
+  const saved = await timedSlack(
+    ctx,
+    '<https://www.messenger.com/e2ee/t/7895966793757937|Messenger>',
+  );
+  assert.match(saved.reply, /Saved the Messenger link for Jeff Andrews/);
+  assert.match(saved.reply, /Send this Messenger message to Jeff Andrews on Messenger/);
+  assert.equal(linkSummaryCalls, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(bridgeCalls.length, 0);
+  assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
+
+  const sent = await timedSlack(ctx, 'yes');
+  assert.equal(sent.reply, 'Sent to Jeff Andrews on Messenger.');
+  assert.equal(bridgeCalls.length, 1);
+  assert.equal(bridgeCalls[0].channel, 'messenger');
+  assert.equal(
+    bridgeCalls[0].to.chatUrl,
+    'https://www.messenger.com/e2ee/t/7895966793757937',
+  );
+  assert.equal(bridgeCalls[0].body, 'happy birthday');
+  assert.equal(linkSummaryCalls, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+
+  const again = await timedSlack(
+    ctx,
+    'message Jeff on Messenger saying hello again',
+  );
+  assert.match(again.reply, /Send this Messenger message to Jeff Andrews on Messenger/);
+  assert.equal(bridgeCalls.length, 1);
+  await timedSlack(ctx, 'no');
 });
 
 test('Slack strong Dialogflow answer still comes before the fast paths', async (t) => {

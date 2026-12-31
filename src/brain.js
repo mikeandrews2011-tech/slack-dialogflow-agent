@@ -8,6 +8,7 @@ import { needsTools } from './groq.js';
 import { HELP_REPLY, isHelpRequest } from './help.js';
 import { NO_HISTORY_REPLY, isRecallQuestion } from './history.js';
 import { extractBareUrl } from './links.js';
+import { hasMessengerChatLink } from './messaging.js';
 import {
   checkProgressClaims,
   latestProjectRequest,
@@ -202,7 +203,9 @@ export async function answerMessage({
   let linkContext = '';
   if (linkSummaries) {
     const pastedUrl = extractBareUrl(inputText);
-    if (pastedUrl) {
+    // A Messenger chat link is a chat target, not a web page to summarize.
+    // The messaging fast path saves it for the contact.
+    if (pastedUrl && !hasMessengerChatLink(pastedUrl)) {
       try {
         const summary = await linkSummaries.summarize({ key: linkKey, url: pastedUrl });
         const reply = summary?.ok
