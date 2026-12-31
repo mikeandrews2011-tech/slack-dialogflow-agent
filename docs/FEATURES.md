@@ -80,9 +80,14 @@ States used below:
   reads the full saved Google Contacts directory (name, all phone numbers,
   emails) and the Dialogflow `contact` aliases as the send list. There is no
   hand-typed contacts sheet.
-- **Needs check**: Every send shows the exact contact, target number or chat
-  link, and message text, then waits for `yes`. More than one matching contact
-  asks which one; more than one phone number asks which number. A missing phone
+- **Needs check**: In Mike's Slack DM, a text or Messenger request sends right
+  away once the contact, channel, message, and (for Messenger) the saved link
+  are known. v1.16.0 removed the yes step there. More than one matching contact
+  asks which one; more than one phone number asks which number. A missing
+  contact or message is asked for. An unclear channel asks `text` or
+  `Messenger` once. A missing Messenger link asks once. Other users, other
+  channels, the phone path, and calls still show the exact contact, target
+  number or chat link, and message text, then wait for `yes`. A missing phone
   or Messenger link is stated plainly. The bot never invents a number or link.
 - **v1.9.0**: A raw number with no saved Google Contact gets the same Slack
   card with "Information unavailable" and only the number. Call and text cards
@@ -138,6 +143,20 @@ States used below:
   `auth.test`, Dialogflow agent reachable, and Google token refresh. It never
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
+
+### v1.16.0 fixes
+
+- **Needs check**: In Mike's Slack DM with the bot, `text Jeff saying hello`,
+  `message Jeff on Messenger saying hello`, and `send it` send right away. The
+  bot does not ask `Reply yes to send` first. It still asks for a missing
+  contact or message, asks `text` or `Messenger` once when the channel is
+  clear, and asks once for a Messenger chat link when none is saved. After the
+  link is saved, it sends the message at once.
+- **Working**: The yes step stays for every other Slack user, for channel
+  mentions, for the phone path, for calls, and for other actions such as
+  deleting intents or pushing code.
+- **Working**: The AI prompt now tells the model about the direct send in
+  Mike's Slack DM.
 
 ### v1.15.0 fixes
 

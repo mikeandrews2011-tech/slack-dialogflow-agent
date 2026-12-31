@@ -494,6 +494,7 @@ export async function runPhoneFastPath({
   sportsTeam = '',
   conversationKey = '',
   source = '',
+  isDm = false,
   stationListStore = null,
   logger = console,
 } = {}) {
@@ -582,6 +583,8 @@ export async function runPhoneFastPath({
         conversationKey,
         history,
         userId,
+        ...(source ? { source } : {}),
+        ...(isDm === true ? { isDm: true } : {}),
         ...(typeof notify === 'function' ? { notify } : {}),
       });
       if (outgoing?.handled && outgoing.reply) {

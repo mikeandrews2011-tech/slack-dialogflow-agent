@@ -16,6 +16,7 @@ import { createStateStore } from './state-store.js';
 
 export const BRIDGE_NOT_CONFIGURED_REPLY =
   'The PC bridge is not set up yet. Add BRIDGE_URL and BRIDGE_TOKEN on the server, and start the bridge on your PC.';
+export const DEFAULT_OWNER_SLACK_USER_ID = 'UCPJ17CKW';
 export const MESSAGING_TTL_MS = 10 * 60 * 1000;
 export const MAX_MESSAGE_BODY_CHARS = 1000;
 // A real TextNow send opens the page and checks the chat, so allow about 90
@@ -810,6 +811,7 @@ export function createMessagingService({
   bridge,
   bridgeUrl = '',
   bridgeToken = '',
+  ownerSlackUserId = '',
   fetchImpl = fetch,
   now = () => Date.now(),
   logger = console,
@@ -818,6 +820,7 @@ export function createMessagingService({
   phoneBridgeWaitMs = PHONE_BRIDGE_WAIT_MS,
   ttlMs = MESSAGING_TTL_MS,
 } = {}) {
+  const ownerId = textValue(ownerSlackUserId);
   const bridgeClient =
     bridge ??
     createBridgeClient({
@@ -1099,7 +1102,47 @@ export function createMessagingService({
     return { reply, blocks: resultBlocks(draft, reply), background: false };
   }
 
-  async function continueDraft(conversationKey, draft, source) {
+  // Mike's Slack DM sends right away once the contact, channel, text, and any
+  // needed Messenger link are known. Other users, channels, other sources, and
+  // calls keep the yes step.
+  function isOwnerSlackDm({ source, isDm, userId } = {}) {
+    return (
+      source === 'slack' &&
+      isDm === true &&
+      Boolean(ownerId) &&
+      textValue(userId) === ownerId
+    );
+  }
+
+  async function finishDraft(
+    conversationKey,
+    draft,
+    source,
+    { autoSend = false, notify, prefix = '' } = {},
+  ) {
+    if (!autoSend || draft.channel === 'call') {
+      writeState(conversationKey, { mode: 'confirm', draft });
+      return confirmResult(draft, prefix);
+    }
+    const result = await runSend(
+      conversationKey,
+      { mode: 'confirm', draft },
+      source,
+      { notify },
+    );
+    return {
+      handled: true,
+      reply: `${prefix}${result.reply}`,
+      ...(Array.isArray(result.blocks) ? { blocks: result.blocks } : {}),
+    };
+  }
+
+  async function continueDraft(
+    conversationKey,
+    draft,
+    source,
+    { autoSend = false, notify } = {},
+  ) {
     const contact = draft.contact;
     const name = isInformationUnavailableContact(contact)
       ? draft.phone || contact.phones?.[0] || 'the number'
@@ -1133,8 +1176,7 @@ export function createMessagingService({
       }
       draft.phone = draft.phone || phones[0];
       draft.chatUrl = '';
-      writeState(conversationKey, { mode: 'confirm', draft });
-      return confirmResult(draft);
+      return finishDraft(conversationKey, draft, source, { autoSend, notify });
     }
 
     if (!draft.channel) {
@@ -1166,17 +1208,21 @@ export function createMessagingService({
       rememberPendingLink(conversationKey, draft);
       return {
         handled: true,
-        reply: `I do not have a Messenger chat link saved for ${name}. Open the chat with ${name} on Messenger, copy the link, and paste it here once. I will save it and ask before sending.`,
+        reply: `I do not have a Messenger chat link saved for ${name}. Open the chat with ${name} on Messenger, copy the link, and paste it here once. I will save it and ${autoSend ? 'send the message' : 'ask before sending'}.`,
       };
     }
     draft.chatUrl = url;
     saveMessengerLink(contact, url);
     clearPendingLink(conversationKey);
-    writeState(conversationKey, { mode: 'confirm', draft });
-    return confirmResult(draft);
+    return finishDraft(conversationKey, draft, source, { autoSend, notify });
   }
 
-  async function startRequest(conversationKey, parsed, source, { linkUrl = '' } = {}) {
+  async function startRequest(
+    conversationKey,
+    parsed,
+    source,
+    { linkUrl = '', autoSend = false, notify } = {},
+  ) {
     if (!bridgeClient) {
       return { handled: true, reply: BRIDGE_NOT_CONFIGURED_REPLY };
     }
@@ -1236,7 +1282,10 @@ export function createMessagingService({
           phones: [rawPhone],
           informationUnavailable: true,
         });
-        return continueDraft(conversationKey, draft, source);
+        return continueDraft(conversationKey, draft, source, {
+          autoSend,
+          notify,
+        });
       }
       clearState(conversationKey);
       return {
@@ -1263,7 +1312,7 @@ export function createMessagingService({
     if (draft.chatUrl) {
       saveMessengerLink(draft.contact, draft.chatUrl);
     }
-    return continueDraft(conversationKey, draft, source);
+    return continueDraft(conversationKey, draft, source, { autoSend, notify });
   }
 
   async function checkSend(conversationKey, state, source) {
@@ -1389,11 +1438,15 @@ export function createMessagingService({
     };
   }
 
-  async function handleLocked(text, { conversationKey, source = 'slack', notify } = {}) {
+  async function handleLocked(
+    text,
+    { conversationKey, source = 'slack', notify, userId, isDm } = {},
+  ) {
     const unwrapped = textValue(unwrapSlackLinks(text));
     if (!unwrapped || !conversationKey) {
       return { handled: false, reply: '' };
     }
+    const autoSend = isOwnerSlackDm({ source, isDm, userId });
     const linkMatch = unwrapped.match(/https?:\/\/[^\s<>"'|]+/i);
     const linkUrl = linkMatch ? normalizeMessengerUrl(linkMatch[0]) : '';
     const withoutLink = linkMatch
@@ -1406,18 +1459,22 @@ export function createMessagingService({
 
     if (!state) {
       if (parsedNew.matched) {
-        return startRequest(conversationKey, parsedNew, source, { linkUrl });
+        return startRequest(conversationKey, parsedNew, source, {
+          linkUrl,
+          autoSend,
+          notify,
+        });
       }
       if (linkUrl) {
         const pendingDraft = takePendingLink(conversationKey);
         if (pendingDraft) {
           pendingDraft.chatUrl = linkUrl;
           saveMessengerLink(pendingDraft.contact, linkUrl);
-          writeState(conversationKey, { mode: 'confirm', draft: pendingDraft });
-          return confirmResult(
-            pendingDraft,
-            `Saved the Messenger link for ${pendingDraft.contact.name}. `,
-          );
+          return finishDraft(conversationKey, pendingDraft, source, {
+            autoSend,
+            notify,
+            prefix: `Saved the Messenger link for ${pendingDraft.contact.name}. `,
+          });
         }
         return {
           handled: true,
@@ -1442,7 +1499,10 @@ export function createMessagingService({
       }
       clearState(conversationKey);
       if (parsedNew.matched) {
-        return startRequest(conversationKey, parsedNew, source);
+        return startRequest(conversationKey, parsedNew, source, {
+          autoSend,
+          notify,
+        });
       }
       return { handled: false, reply: '' };
     }
@@ -1480,7 +1540,10 @@ export function createMessagingService({
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
-        return startRequest(conversationKey, parsedNew, source);
+        return startRequest(conversationKey, parsedNew, source, {
+          autoSend,
+          notify,
+        });
       }
       return {
         handled: true,
@@ -1510,7 +1573,10 @@ export function createMessagingService({
         };
       }
       state.draft.body = body;
-      return continueDraft(conversationKey, state.draft, source);
+      return continueDraft(conversationKey, state.draft, source, {
+        autoSend,
+        notify,
+      });
     }
 
     if (state.mode === 'need_link') {
@@ -1523,11 +1589,11 @@ export function createMessagingService({
         saveMessengerLink(state.draft.contact, linkUrl);
         state.draft.chatUrl = linkUrl;
         clearPendingLink(conversationKey);
-        writeState(conversationKey, { mode: 'confirm', draft: state.draft });
-        return confirmResult(
-          state.draft,
-          `Saved the Messenger link for ${state.draft.contact.name}. `,
-        );
+        return finishDraft(conversationKey, state.draft, source, {
+          autoSend,
+          notify,
+          prefix: `Saved the Messenger link for ${state.draft.contact.name}. `,
+        });
       }
       const candidate = extractUrl(raw);
       if (candidate) {
@@ -1539,7 +1605,10 @@ export function createMessagingService({
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
-        return startRequest(conversationKey, parsedNew, source);
+        return startRequest(conversationKey, parsedNew, source, {
+          autoSend,
+          notify,
+        });
       }
       return {
         handled: true,
@@ -1555,11 +1624,17 @@ export function createMessagingService({
       const channel = pickChannel(raw);
       if (channel) {
         state.draft.channel = channel;
-        return continueDraft(conversationKey, state.draft, source);
+        return continueDraft(conversationKey, state.draft, source, {
+          autoSend,
+          notify,
+        });
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
-        return startRequest(conversationKey, parsedNew, source);
+        return startRequest(conversationKey, parsedNew, source, {
+          autoSend,
+          notify,
+        });
       }
       return {
         handled: true,
@@ -1575,11 +1650,17 @@ export function createMessagingService({
       const chosen = pickContactChoice(raw, state.choices ?? []);
       if (chosen) {
         state.draft.contact = simpleContact(chosen);
-        return continueDraft(conversationKey, state.draft, source);
+        return continueDraft(conversationKey, state.draft, source, {
+          autoSend,
+          notify,
+        });
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
-        return startRequest(conversationKey, parsedNew, source);
+        return startRequest(conversationKey, parsedNew, source, {
+          autoSend,
+          notify,
+        });
       }
       return {
         handled: true,
@@ -1596,11 +1677,17 @@ export function createMessagingService({
       const phone = pickPhoneChoice(raw, state.phones ?? []);
       if (phone) {
         state.draft.phone = phone;
-        return continueDraft(conversationKey, state.draft, source);
+        return continueDraft(conversationKey, state.draft, source, {
+          autoSend,
+          notify,
+        });
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
-        return startRequest(conversationKey, parsedNew, source);
+        return startRequest(conversationKey, parsedNew, source, {
+          autoSend,
+          notify,
+        });
       }
       return {
         handled: true,
@@ -1616,11 +1703,11 @@ export function createMessagingService({
       if (linkUrl && state.draft?.channel === 'messenger') {
         saveMessengerLink(state.draft.contact, linkUrl);
         state.draft.chatUrl = linkUrl;
-        writeState(conversationKey, { mode: 'confirm', draft: state.draft });
-        return confirmResult(
-          state.draft,
-          `Saved the Messenger link for ${state.draft.contact.name}. `,
-        );
+        return finishDraft(conversationKey, state.draft, source, {
+          autoSend,
+          notify,
+          prefix: `Saved the Messenger link for ${state.draft.contact.name}. `,
+        });
       }
       if (isYes(raw)) {
         const result = await runSend(conversationKey, state, source, { notify });
@@ -1632,7 +1719,10 @@ export function createMessagingService({
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
-        return startRequest(conversationKey, parsedNew, source);
+        return startRequest(conversationKey, parsedNew, source, {
+          autoSend,
+          notify,
+        });
       }
       return {
         handled: true,

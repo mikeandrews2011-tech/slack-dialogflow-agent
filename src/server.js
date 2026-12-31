@@ -233,6 +233,7 @@ function main() {
     store: stateStore,
     bridgeUrl: config.bridgeUrl,
     bridgeToken: config.bridgeToken,
+    ownerSlackUserId: config.ownerSlackUserId,
     logger: console,
   });
   const maps = createMapsService({

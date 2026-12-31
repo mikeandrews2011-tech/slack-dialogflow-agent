@@ -73,7 +73,12 @@ function fakeBridge({ sendImpl, statusImpl } = {}) {
   };
 }
 
-function makeService({ people = [jeffRaw()], bridge = fakeBridge(), store = createStateStore() } = {}) {
+function makeService({
+  people = [jeffRaw()],
+  bridge = fakeBridge(),
+  store = createStateStore(),
+  ownerSlackUserId = '',
+} = {}) {
   return {
     bridge,
     store,
@@ -82,6 +87,7 @@ function makeService({ people = [jeffRaw()], bridge = fakeBridge(), store = crea
       contactAliases: async () => aliases,
       store,
       bridge,
+      ownerSlackUserId,
       logger: silentLogger,
       contactTimeoutMs: 500,
       bridgeTimeoutMs: 500,
@@ -89,6 +95,12 @@ function makeService({ people = [jeffRaw()], bridge = fakeBridge(), store = crea
     }),
   };
 }
+
+const MIKE = {
+  source: 'slack',
+  isDm: true,
+  userId: 'UCPJ17CKW',
+};
 
 test('message parser finds TextNow and Messenger requests and ignores lookups', () => {
   const text = parseMessageRequest(
@@ -662,6 +674,159 @@ test('a bridge reply that is not sent true is reported as not sent', async () =>
   const sent = await messaging.handle('yes', { conversationKey: 'D-nosent' });
   assert.doesNotMatch(sent.reply, /Sent to Jeff/);
   assert.match(sent.reply, /I could not send it: Messenger was not signed in\. It was not sent\./);
+});
+
+test('Mike in his Slack DM sends a text straight away with no yes step', async () => {
+  const { messaging, bridge } = makeService({
+    ownerSlackUserId: 'UCPJ17CKW',
+  });
+  const sent = await messaging.handle(
+    'text Jeff Andrews saying I am running late',
+    { ...MIKE, conversationKey: 'D-owner-text' },
+  );
+  assert.equal(sent.handled, true);
+  assert.equal(sent.reply, 'Sent to Jeff Andrews on TextNow.');
+  assert.doesNotMatch(sent.reply, /Reply yes|Send this text/);
+  assert.equal(bridge.calls.send.length, 1);
+  assert.equal(bridge.calls.send[0].channel, 'textnow');
+  assert.equal(bridge.calls.send[0].body, 'I am running late');
+
+  const again = await messaging.handle('yes', {
+    ...MIKE,
+    conversationKey: 'D-owner-text',
+  });
+  assert.match(again.reply, /already sent to Jeff Andrews on TextNow/);
+  assert.equal(bridge.calls.send.length, 1);
+});
+
+test('every other user, non-DM, phone source, and call still waits for yes', async () => {
+  const { messaging, bridge } = makeService({
+    ownerSlackUserId: 'UCPJ17CKW',
+  });
+  const otherUser = await messaging.handle('text Jeff Andrews saying hi', {
+    conversationKey: 'D-other-user',
+    source: 'slack',
+    isDm: true,
+    userId: 'U2',
+  });
+  assert.match(otherUser.reply, /Send this text to Jeff Andrews/);
+  assert.match(otherUser.reply, /Reply yes to send/);
+  assert.equal(bridge.calls.send.length, 0);
+
+  const channelMention = await messaging.handle(
+    'text Jeff Andrews saying hi',
+    { conversationKey: 'C-owner', source: 'slack', isDm: false, userId: 'UCPJ17CKW' },
+  );
+  assert.match(channelMention.reply, /Reply yes to send/);
+  assert.equal(bridge.calls.send.length, 0);
+
+  const phone = await messaging.handle('text Jeff Andrews saying hi', {
+    conversationKey: 'phone-owner',
+    source: 'phone',
+    isDm: true,
+    userId: 'UCPJ17CKW',
+  });
+  assert.match(phone.reply, /Reply yes to send/);
+  assert.equal(bridge.calls.send.length, 0);
+
+  const call = await messaging.handle('call Jeff', {
+    ...MIKE,
+    conversationKey: 'D-owner-call',
+  });
+  assert.match(call.reply, /Call Jeff Andrews at \+16306963304\?/);
+  assert.match(call.reply, /Reply yes to call, or no to cancel\./);
+  assert.equal(bridge.calls.send.length, 0);
+});
+
+test('Mike is asked for a missing text and an unclear channel once, then sends at once', async () => {
+  const { messaging, bridge } = makeService({
+    ownerSlackUserId: 'UCPJ17CKW',
+  });
+  const ask = { ...MIKE, conversationKey: 'D-owner-ask' };
+  const channel = await messaging.handle('message Jeff', ask);
+  assert.match(channel.reply, /Should I text Jeff Andrews on TextNow, or message Jeff Andrews on Messenger/);
+  assert.equal(bridge.calls.send.length, 0);
+
+  const body = await messaging.handle('text', ask);
+  assert.match(body.reply, /What should I say to Jeff Andrews\?/);
+  assert.equal(bridge.calls.send.length, 0);
+
+  const sent = await messaging.handle('I will be there at 6', ask);
+  assert.equal(sent.reply, 'Sent to Jeff Andrews on TextNow.');
+  assert.equal(bridge.calls.send.length, 1);
+  assert.equal(bridge.calls.send[0].body, 'I will be there at 6');
+});
+
+test('Mike asks once for a missing Messenger link, saves it, and sends at once', async () => {
+  const { messaging, bridge, store } = makeService({
+    ownerSlackUserId: 'UCPJ17CKW',
+  });
+  const ask = { ...MIKE, conversationKey: 'D-owner-msg' };
+  const needLink = await messaging.handle(
+    'message Jeff Andrews on Messenger saying happy birthday',
+    ask,
+  );
+  assert.match(needLink.reply, /I do not have a Messenger chat link saved for Jeff Andrews/);
+  assert.match(needLink.reply, /I will save it and send the message/);
+  assert.equal(bridge.calls.send.length, 0);
+
+  const sent = await messaging.handle(
+    '<https://www.messenger.com/e2ee/t/7895966793757937|Messenger>',
+    ask,
+  );
+  assert.equal(
+    sent.reply,
+    'Saved the Messenger link for Jeff Andrews. Sent to Jeff Andrews on Messenger.',
+  );
+  assert.equal(bridge.calls.send.length, 1);
+  assert.equal(bridge.calls.send[0].channel, 'messenger');
+  assert.equal(
+    bridge.calls.send[0].to.chatUrl,
+    'https://www.messenger.com/e2ee/t/7895966793757937',
+  );
+  assert.equal(bridge.calls.send[0].body, 'happy birthday');
+  assert.equal(
+    Object.values(store.get('messengerLinks', {}))[0]?.url,
+    'https://www.messenger.com/e2ee/t/7895966793757937',
+  );
+
+  const again = await messaging.handle(
+    'message Jeff on Messenger saying hello again',
+    { ...MIKE, conversationKey: 'D-owner-msg-2' },
+  );
+  assert.equal(again.reply, 'Sent to Jeff Andrews on Messenger.');
+  assert.equal(bridge.calls.send.length, 2);
+});
+
+test('Mike still sends after a Messenger link pastes in after the draft state expires', async () => {
+  let current = Date.parse('2026-12-30T15:00:00Z');
+  const bridge = fakeBridge();
+  const messaging = createMessagingService({
+    google: fakeGoogle(),
+    contactAliases: async () => aliases,
+    store: createStateStore(),
+    bridge,
+    ownerSlackUserId: 'UCPJ17CKW',
+    logger: silentLogger,
+    contactTimeoutMs: 500,
+    bridgeTimeoutMs: 500,
+    now: () => current,
+  });
+  const ask = { ...MIKE, conversationKey: 'D-owner-expire' };
+  const asked = await messaging.handle(
+    'message Jeff on Messenger saying hello',
+    ask,
+  );
+  assert.match(asked.reply, /I do not have a Messenger chat link saved/);
+
+  current += 11 * 60 * 1000;
+  const sent = await messaging.handle('<https://m.me/jeffandrews|Messenger>', ask);
+  assert.equal(
+    sent.reply,
+    'Saved the Messenger link for Jeff Andrews. Sent to Jeff Andrews on Messenger.',
+  );
+  assert.equal(bridge.calls.send.length, 1);
+  assert.equal(bridge.calls.send[0].to.chatUrl, 'https://m.me/jeffandrews');
 });
 
 test('the phone fast path uses the messaging path before the AI', async () => {
