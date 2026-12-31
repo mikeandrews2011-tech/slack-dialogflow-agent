@@ -1,0 +1,44 @@
+name: Container test and live links
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  offline-gate:
+    name: Offline test container
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Build test container
+        run: docker build -f Dockerfile.test -t case11-test .
+
+      - name: Run offline tests
+        run: docker run --rm --network none case11-test
+
+  live-checks:
+    name: Live link checks
+    needs: offline-gate
+    runs-on: ubuntu-latest
+    env:
+      SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+      RENDER_URL: ${{ secrets.RENDER_URL }}
+      GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+      DIALOGFLOW_PROJECT_ID: ${{ secrets.DIALOGFLOW_PROJECT_ID }}
+      DIALOGFLOW_WEBHOOK_TOKEN: ${{ secrets.DIALOGFLOW_WEBHOOK_TOKEN }}
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Check live links
+        run: node scripts/live-check.mjs
