@@ -128,6 +128,45 @@ test('refreshAccessToken caches the token and refreshes near expiry', async () =
   assert.equal(requests.length, 2);
 });
 
+test('listContactDirectory follows page tokens and returns every saved contact', async () => {
+  const requests = [];
+  const client = createGoogleClient({
+    clientId: 'id',
+    clientSecret: 'secret',
+    refreshToken: 'refresh',
+    fetchImpl: async (url) => {
+      requests.push(url);
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return jsonResponse({ access_token: 'token', expires_in: 3600 });
+      }
+      const parsed = new URL(url);
+      if (!parsed.searchParams.get('pageToken')) {
+        return jsonResponse({
+          connections: [
+            { names: [{ displayName: 'Jeff' }], phoneNumbers: [{ value: '+16306963304' }] },
+          ],
+          nextPageToken: 'page-2',
+        });
+      }
+      assert.equal(parsed.searchParams.get('pageToken'), 'page-2');
+      return jsonResponse({
+        connections: [
+          { names: [{ displayName: 'Mom' }], phoneNumbers: [{ value: '+15555550100' }] },
+        ],
+      });
+    },
+  });
+
+  const people = await client.listContactDirectory();
+  assert.equal(people.length, 2);
+  assert.equal(people[0].names[0].displayName, 'Jeff');
+  assert.equal(people[1].names[0].displayName, 'Mom');
+  const peopleRequests = requests.filter((url) => url.includes('people.googleapis.com'));
+  assert.equal(peopleRequests.length, 2);
+  assert.match(peopleRequests[0], /phoneNumbers/);
+  assert.match(peopleRequests[0], /pageSize=100/);
+});
+
 test('missing Google credentials give the setup line and do not call fetch', async () => {
   let calls = 0;
   const fetchImpl = async () => {

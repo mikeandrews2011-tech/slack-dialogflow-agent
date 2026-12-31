@@ -15,8 +15,19 @@ import {
 } from './bot.js';
 import { answerMessage, needsSmartAnswer } from './brain.js';
 import { answerCalendarQuick } from './calendar-quick.js';
+import {
+  answerContactQuick,
+  hasPendingContactChoice,
+  parseContactQuestion,
+} from './contacts.js';
 import { MAX_MEMORY_MESSAGES } from './conversation-flow.js';
+import {
+  createDrivePictureService,
+  isDrivePictureRequest,
+} from './drive-pictures.js';
 import { isHelpRequest } from './help.js';
+import { createPhotoMatcher } from './photo-match.js';
+import { isMessageSendRequest } from './messaging.js';
 import { DOWNLOAD_FILES, renderDownloadsPage } from './downloads.js';
 import {
   DIALOGFLOW_SET_ANSWER_MIN_CONFIDENCE,
@@ -159,6 +170,8 @@ export function createApp({
   webhookOptions = {},
   googleAuth = {},
   google,
+  messaging,
+  pictureService: providedPictureService,
   toolsCheckDeps = {},
   slackHistory,
   systemCheck,
@@ -263,6 +276,21 @@ export function createApp({
     });
   app.locals.preloadCache = preloadCache;
   const googleClient = google ?? toolsCheckDeps.google;
+  const pictureService =
+    providedPictureService ??
+    createDrivePictureService({
+      google: googleClient,
+      contactAliases:
+        typeof dialogflow?.getContactAliases === 'function'
+          ? () => dialogflow.getContactAliases()
+          : undefined,
+      photoMatcher: createPhotoMatcher({
+        apiKey: process.env.GEMINI_API_KEY,
+        model: process.env.GEMINI_MODEL,
+        logger,
+      }),
+      logger,
+    });
 
   // One fast-path setup for Slack, phone, and voice. ESPN is the fallback when
   // the sports cache is empty or stale. Slack uses the cache-first branch;
@@ -307,6 +335,31 @@ export function createApp({
               }),
           }
         : {}),
+      ...(messaging && typeof messaging.handle === 'function'
+        ? {
+            messageLookup: (question, options = {}) =>
+              messaging.handle(question, {
+                source: 'slack',
+                ...options,
+              }),
+          }
+        : {}),
+      ...(pictureService && typeof pictureService.handle === 'function'
+        ? {
+            pictureLookup: (question, options = {}) =>
+              pictureService.handle(question, options),
+          }
+        : {}),
+      contactLookup: (question, options = {}) =>
+        answerContactQuick({
+          text: question,
+          google: googleClient,
+          contactAliases:
+            typeof dialogflow?.getContactAliases === 'function'
+              ? () => dialogflow.getContactAliases()
+              : undefined,
+          ...options,
+        }),
       stationListStore,
       readSports: () => preloadCache.readSports(),
       sportsFetch: (opts) => preloadCache.getSports(opts),
@@ -644,6 +697,7 @@ export function createApp({
                 const fastOutcome = await runFastPath(text, {
                   ...sportsExtra(text, voiceMemory, memoryKey),
                   conversationKey: memoryKey,
+                  source: 'voice',
                 });
                 if (fastOutcome?.handled && fastOutcome.reply) {
                   return { fast: true, reply: fastOutcome.reply };
@@ -967,13 +1021,28 @@ export function createApp({
       // Phone-only fast paths (time, music, news) skip Dialogflow and Gemini so
       // the caller gets a quick spoken answer. Tool jobs skip them so the AI
       // tool loop handles the job.
-      if (isTelephony && !toolJobRequest) {
+      const contactQuick =
+        parseContactQuestion(rawRequestText).matched ||
+        hasPendingContactChoice(request.session);
+      const messageQuick =
+        isMessageSendRequest(rawRequestText) ||
+        (typeof messaging?.isPending === 'function' &&
+          messaging.isPending(request.session));
+      const pictureQuick =
+        isDrivePictureRequest(rawRequestText) ||
+        (typeof pictureService?.isPending === 'function' &&
+          pictureService.isPending(request.session));
+      if (
+        isTelephony &&
+        (!toolJobRequest || contactQuick || messageQuick || pictureQuick)
+      ) {
         const fastOutcome = await withDeadline(
           Promise.resolve().then(() =>
             runFastPath(logQuestion, {
               // Strip the "phone:" prefix so fast lanes match by words.
               ...sportsExtra(logQuestion, callMemory, request.session),
               conversationKey: request.session,
+              source: 'phone',
             }),
           ),
           remainingMs(),
@@ -1342,6 +1411,12 @@ export function createApp({
         downloadFile,
         ...(talkLiveUrl ? { talkLiveUrl, talkLiveUserId } : {}),
         fastPath: (text, options = {}) => runFastPath(text, options),
+        ...(messaging && typeof messaging.isPending === 'function'
+          ? { isMessagePending: (key) => messaging.isPending(key) }
+          : {}),
+        ...(pictureService && typeof pictureService.isPending === 'function'
+          ? { isPicturePending: (key) => pictureService.isPending(key) }
+          : {}),
         ...(slackHistory ? { history: slackHistory } : {}),
         ...(typeof systemCheck === 'function' ? { systemCheck } : {}),
         ...(linkSummaries ? { linkSummaries } : {}),

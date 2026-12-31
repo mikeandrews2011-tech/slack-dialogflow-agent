@@ -38,6 +38,7 @@ async function startTestServer({
   backupAi,
   logger,
   webhookOptions,
+  google,
 } = {}) {
   const calls = { detectIntentDetailed: [], ai: [], handleConfirmation: [], backupAi: [], postMessage: [] };
   const events = [];
@@ -88,6 +89,7 @@ async function startTestServer({
       calls.postMessage.push(message);
     },
     dialogflowWebhookToken: webhookToken,
+    ...(google ? { google } : {}),
     webhookOptions,
     eventLogger: { logEvent: (event) => events.push(event) },
     logger: logger ?? { error() {}, warn() {} },
@@ -1003,6 +1005,40 @@ test('phone time and date questions answer in Minneapolis time without the model
   const dateSpoken = (await date.json()).fulfillmentText;
   assert.match(dateSpoken, /December 26, 2026/);
   assert.match(dateSpoken, /Minneapolis/);
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('phone contact questions answer from Google Contacts without the model', async (t) => {
+  const google = {
+    configured: true,
+    async listContactDirectory() {
+      return [
+        {
+          names: [{ displayName: 'Jeff', givenName: 'Jeff' }],
+          phoneNumbers: [{ value: '+16306963304' }],
+        },
+      ];
+    },
+  };
+  const ctx = await startTestServer({
+    google,
+    detectIntentDetailed: async () => ({ reply: 'Fallback.', isFallback: true }),
+    ai: async () => {
+      throw new Error('AI should not answer contact questions.');
+    },
+  });
+  t.after(ctx.close);
+
+  const response = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'whats jeff andrews phone number',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+  assert.equal(response.status, 200);
+  const spoken = (await response.json()).fulfillmentText;
+  assert.match(spoken, /\+16306963304/);
   assert.equal(ctx.calls.ai.length, 0);
 });
 

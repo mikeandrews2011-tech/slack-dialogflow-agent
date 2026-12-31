@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import { SessionsClient } from '@google-cloud/dialogflow';
+import { EntityTypesClient, SessionsClient } from '@google-cloud/dialogflow';
 
 const NO_REPLY_TEXT = "I don't have a reply for that yet.";
 const FALLBACK_INTENT_NAME = 'Default Fallback Intent';
@@ -77,25 +77,85 @@ export function summarizeQueryResult(queryResult) {
  * Create a small wrapper around the Dialogflow ES Sessions API.
  * The agent is selected by its Google Cloud project ID.
  */
+export const CONTACT_ALIAS_CACHE_MS = 5 * 60 * 1000;
+export const CONTACT_ALIAS_TIMEOUT_MS = 1500;
+
 export function createDialogflowService({
   projectId,
   languageCode = 'en',
   keyFilename,
   credentials,
   client,
+  entityClient,
+  now = () => Date.now(),
 }) {
   if (!projectId) {
     throw new Error('A Dialogflow project ID is required.');
   }
 
-  const sessionClient =
-    client ??
-    new SessionsClient({
-      ...(keyFilename ? { keyFilename } : {}),
-      ...(credentials ? { credentials } : {}),
+  const authOptions = {
+    ...(keyFilename ? { keyFilename } : {}),
+    ...(credentials ? { credentials } : {}),
+  };
+  const sessionClient = client ?? new SessionsClient(authOptions);
+  let entityTypesClient = entityClient ?? null;
+  let contactAliasCache = null;
+
+  async function getContactAliases({ timeoutMs = CONTACT_ALIAS_TIMEOUT_MS } = {}) {
+    if (
+      contactAliasCache &&
+      now() < contactAliasCache.expiresAt
+    ) {
+      return contactAliasCache.aliases;
+    }
+    if (!entityTypesClient) {
+      entityTypesClient = new EntityTypesClient(authOptions);
+    }
+    const load = (async () => {
+      const [types] = await entityTypesClient.listEntityTypes({
+        parent: `projects/${projectId}/agent`,
+        pageSize: 100,
+      });
+      const type = (Array.isArray(types) ? types : []).find(
+        (item) =>
+          String(item?.displayName ?? '').trim().toLowerCase() === 'contact',
+      );
+      if (!type) {
+        return [];
+      }
+      return (Array.isArray(type.entities) ? type.entities : [])
+        .map((entity) => ({
+          value: String(entity?.value ?? '').trim(),
+          synonyms: (Array.isArray(entity?.synonyms) ? entity.synonyms : [])
+            .map((item) => String(item ?? '').trim())
+            .filter(Boolean),
+        }))
+        .filter((entity) => entity.value);
+    })();
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error('Contact alias lookup timed out.')),
+        timeoutMs,
+      );
     });
+    try {
+      const aliases = await Promise.race([load, timeout]);
+      contactAliasCache = {
+        aliases,
+        expiresAt: now() + CONTACT_ALIAS_CACHE_MS,
+      };
+      return aliases;
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   return {
+    getContactAliases,
+
     async detectIntentDetailed({ sessionId, text }) {
       if (!sessionId) {
         throw new Error('A session ID is required.');

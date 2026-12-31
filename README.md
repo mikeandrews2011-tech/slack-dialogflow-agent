@@ -34,6 +34,11 @@ You need:
 | `src/gemini.js` | Optional Gemini REST client for fallback answers, function calling, and Google Search grounding. |
 | `src/web.js` | Guarded web page reader: public http/https only, 15 second timeout, page size cap, title and summary, numbered links, and short page history in memory. |
 | `src/radio.js` | iHeartRadio station lookup with iHeart's public catalog API, Slack link formatting, and the default iHeartRadio page. |
+| `src/messaging.js` | Confirmation-based text, call, and Messenger actions: full Google Contacts send list, saved Messenger link per contact, idempotent PC bridge calls, and contact action cards. |
+| `src/cards.js` | Slack contact action cards with the saved Google Contact photo, action, and result. |
+| `src/drive-pictures.js` | Named Drive folder picture lookup: all images newest first, photo comparison, and ask-which-picture fallback. |
+| `src/photo-match.js` | Gemini vision compare of the saved contact photo with Drive pictures. |
+| `bridge/` | Small Windows PC bridge that sends through signed-in TextNow and Messenger pages and places TextNow calls, with a free ngrok tunnel. See `bridge/README.md`. |
 | `src/speech.js` | Short voice clips: Gemini TTS first with the existing Gemini key, then Google Translate's free spoken audio endpoint (MP3). |
 | `src/voice.js` | Voice command parsing (`say that out loud`, `out loud` suffix) and posting the clip or a plain text fallback. |
 | `src/google.js` | Google OAuth URL and token exchange helpers, plus the Google REST client for Gmail, Calendar, Drive, and Sheets. |
@@ -45,6 +50,8 @@ You need:
 | `test/` | Tests with a mocked Dialogflow reply and mocked Slack post. |
 | `slack-app-manifest.yaml` | Optional Slack app manifest. |
 | `Dockerfile` | Container image for deployment. |
+| `.github/workflows/container-test.yml` | GitHub Actions: offline test container gate, then live link checks with the network on. |
+| `scripts/live-check.mjs` | Safe live checks for Render health, phone webhook, Slack auth, Dialogflow agent, and Google token refresh. |
 
 ## 1. Create the Dialogflow agent
 
@@ -381,6 +388,44 @@ With Docker Compose:
 ```bash
 docker compose -f docker-compose.test.yml run --rm test
 ```
+
+### Live test container workflow (GitHub Actions, v1.9.0)
+
+`.github/workflows/container-test.yml` runs on every push to any branch and on
+every pull request. It has two jobs:
+
+1. **Offline gate:** `docker build -f Dockerfile.test -t case11-test .` then
+   `docker run --rm --network none case11-test`. The server, PC bridge, and
+   voice widget suites must pass with the network off.
+2. **Live checks:** runs only after the offline gate passes, with the network
+   on. It checks the Render health endpoint, the phone webhook with the
+   harmless sentence "what time is it", Slack `auth.test`, the Dialogflow
+   agent, and Google token refresh. It reports each link as PASS or FAIL in
+   the job summary. It never sends a real message, a real call, or a real
+   order. A failed offline gate or a failed live link fails the workflow run.
+
+A green run of this workflow is what allows a push to Render to go live,
+per Mike's rule. Do not let a new push go live before this workflow is green.
+
+Mike adds these secrets in GitHub: open the repository, select **Settings**,
+then **Secrets and variables**, then **Actions**, then **New repository
+secret** for each one:
+
+| Secret | Used for |
+| --- | --- |
+| `SLACK_BOT_TOKEN` | Slack `auth.test` |
+| `RENDER_URL` | Render base URL, for example `https://slack-bot-luu5.onrender.com` |
+| `GOOGLE_SERVICE_ACCOUNT_JSON` | Dialogflow agent read check |
+| `DIALOGFLOW_PROJECT_ID` | Dialogflow agent read check |
+| `DIALOGFLOW_WEBHOOK_TOKEN` | Phone webhook check |
+| `GOOGLE_CLIENT_ID` | Google token refresh check |
+| `GOOGLE_CLIENT_SECRET` | Google token refresh check |
+| `GOOGLE_REFRESH_TOKEN` | Google token refresh check |
+
+Read secrets from GitHub Actions secrets only. Never type a secret into a
+file, a command, or chat. After the secrets are saved, one push to any branch
+starts the workflow. Open the repository **Actions** tab and select
+**Container test and live links** to see the result.
 
 With rootless Podman (the setup used in the sandbox without Docker):
 

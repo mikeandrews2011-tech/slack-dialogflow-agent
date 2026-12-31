@@ -1,3 +1,8 @@
+import {
+  formatContactOutcome,
+  rememberContactLookup,
+  resolveContacts,
+} from './contacts.js';
 import { GOOGLE_NOT_CONNECTED_REPLY } from './google.js';
 import { isMutedSender, normalizeMuteEntry, senderEmail } from './mail.js';
 import { formatDirectionsReply, MAPS_SETUP_REPLY } from './maps.js';
@@ -829,7 +834,7 @@ const GOOGLE_TOOL_DECLARATIONS = [
   {
     name: 'drive_list_folder',
     description:
-      'List the files inside a Google Drive folder by folder name. Returns file names, type, and links. Read only. Use for "what is inside folder Hailey", "show me the first 5 in that folder", and "find a picture of Hailey in my Drive". Pass folder when named; leave folder empty to reuse the last folder. It lists the folder first, then filters by filter or type.',
+      'List the files inside a Google Drive folder by folder name. Returns file names, type, and links, newest first. Read only. Use for "what is inside folder Hailey", "show me the first 5 in that folder", and "find a picture of Hailey in my Drive". Pass folder when named; leave folder empty to reuse the last folder. For pictures or photos, pass type image and no filter: it lists every image file in the folder by mime type, newest first, even when file names do not contain the person name.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -969,11 +974,15 @@ const GOOGLE_TOOL_DECLARATIONS = [
   {
     name: 'contacts_lookup',
     description:
-      'Look up a person in Google Contacts by first name, nickname, or relation such as mom or boss. Use before texting or calling a named person.',
+      'Look up a person in Google Contacts by full or partial name, first name, nickname, relation such as brother or mom, phone number, or email. Use for any question about a person in Mike\'s contacts. Returns the saved phone and email, says plainly when a field is empty, or asks which contact is meant when more than one matches.',
     parameters: {
       type: 'OBJECT',
       properties: {
-        name: { type: 'STRING', description: 'First name, nickname, or relation like mom.' },
+        name: {
+          type: 'STRING',
+          description:
+            'Name, partial name, nickname, relation like brother, phone number, or email.',
+        },
       },
       required: ['name'],
     },
@@ -1195,6 +1204,7 @@ export function createToolbox({
   stationListStore = createStationListStore(),
   songSearch = searchSongs,
   google,
+  contactAliases,
   maps,
   translator,
   reminderService,
@@ -1218,7 +1228,16 @@ export function createToolbox({
       return true;
     }
     const mime = String(mimeType ?? '').toLowerCase();
-    if (type === 'image' || type === 'picture' || type === 'photo') {
+    if (
+      type === 'image' ||
+      type === 'images' ||
+      type === 'picture' ||
+      type === 'pictures' ||
+      type === 'photo' ||
+      type === 'photos' ||
+      type === 'pic' ||
+      type === 'pics'
+    ) {
       return (
         mime.startsWith('image/') ||
         mime === 'application/vnd.google-apps.drawing'
@@ -2335,7 +2354,7 @@ export function createToolbox({
         const listing = await google.listDriveFolder({
           folder: wantedFolder,
           ...(folderName ? {} : { folderId: remembered?.id }),
-          maxResults: 100,
+          maxResults: 500,
         });
         if (!listing) {
           return {
@@ -2350,9 +2369,22 @@ export function createToolbox({
           });
         }
         const allFiles = Array.isArray(listing.files) ? listing.files : [];
-        const typeWanted = collapse(args?.type ?? '', 30);
-        const filterText = collapse(args?.filter ?? args?.query ?? '', 80);
-        const filtered = allFiles.filter(
+        let typeWanted = collapse(args?.type ?? '', 30);
+        let filterText = collapse(args?.filter ?? args?.query ?? '', 80);
+        const asksForPicture = /\b(?:picture|pictures|photo|photos|image|images|pic|pics)\b/i.test(
+          String(context?.text ?? ''),
+        );
+        const imageType = /^(?:image|images|picture|pictures|photo|photos|pic|pics)$/i.test(
+          typeWanted,
+        );
+        // A named Drive folder with a picture request lists every image by
+        // mime type, newest first. File names such as Snapchat-123.jpg do not
+        // contain the person's name.
+        if (folderName && (imageType || (!typeWanted && asksForPicture))) {
+          typeWanted = 'image';
+          filterText = '';
+        }
+        let filtered = allFiles.filter(
           (file) =>
             driveTypeMatches(file?.mimeType, typeWanted) &&
             driveNameMatches(file?.name, filterText),
@@ -2363,7 +2395,20 @@ export function createToolbox({
             direct: true,
           };
         }
+        if (imageType || /^image$/i.test(typeWanted)) {
+          filtered = filtered.slice().sort((left, right) => {
+            const a = Date.parse(String(left?.modifiedTime ?? ''));
+            const b = Date.parse(String(right?.modifiedTime ?? ''));
+            return (Number.isFinite(b) ? b : 0) - (Number.isFinite(a) ? a : 0);
+          });
+        }
         if (filtered.length === 0) {
+          if (imageType || /^image$/i.test(typeWanted)) {
+            return {
+              result: `The folder "${listing.folder.name || wantedFolder}" has ${allFiles.length} files, but no image files.`,
+              direct: true,
+            };
+          }
           const what = [filterText ? `"${filterText}"` : '', typeWanted ? `type ${typeWanted}` : '']
             .filter(Boolean)
             .join(' and ');
@@ -2608,27 +2653,37 @@ export function createToolbox({
         if (!name) {
           return { result: 'Tell me the name of the person to look up.', direct: true };
         }
-        const contacts = await google.searchContacts({ query: name });
-        if (contacts.length === 0) {
-          return {
-            result: `I did not find a Google Contact matching "${collapse(name, 60)}".`,
-            direct: true,
-          };
+        let aliases = [];
+        if (typeof contactAliases === 'function') {
+          try {
+            const loaded = await contactAliases();
+            aliases = Array.isArray(loaded) ? loaded : [];
+          } catch {
+            aliases = [];
+          }
         }
-        const describeContact = (contact) => {
-          const details = [];
-          if (contact.phones?.length) details.push(`Phone: ${contact.phones.join(', ')}`);
-          if (contact.emails?.length) details.push(`Email: ${contact.emails.join(', ')}`);
-          if (contact.relations?.length) details.push(`Relation: ${contact.relations.join(', ')}`);
-          return `${contact.name}${details.length ? ` — ${details.join('; ')}` : ''}`;
-        };
+        const outcome = await resolveContacts({
+          google,
+          query: name,
+          aliases,
+          timeoutMs: 6000,
+        });
+        const contacts = outcome.contacts ?? [];
         if (contacts.length === 1) {
-          return { result: `Contact: ${describeContact(contacts[0])}.`, direct: true };
+          rememberContactLookup(key, {
+            query: name,
+            contact: contacts[0],
+            field: 'all',
+          });
+        } else if (contacts.length > 1) {
+          rememberContactLookup(key, {
+            query: name,
+            contacts,
+            field: 'all',
+          });
         }
         return {
-          result: `Contacts matching "${collapse(name, 60)}":\n${contacts
-            .map((contact, index) => `${index + 1}. ${describeContact(contact)}`)
-            .join('\n')}\n\nWhich one do you mean?`,
+          result: formatContactOutcome(outcome, { field: 'all', strict: true }),
           direct: true,
         };
       }
