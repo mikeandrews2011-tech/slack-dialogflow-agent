@@ -7,6 +7,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
 COPY src ./src
+COPY bridge ./bridge
 COPY downloads ./downloads
 
 USER node

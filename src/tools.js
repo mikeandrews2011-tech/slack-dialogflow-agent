@@ -1092,7 +1092,7 @@ const TRANSLATE_TOOL_DECLARATION = {
 const MESSAGE_TOOL_DECLARATION = {
   name: 'message_send',
   description:
-    'Send a text on TextNow or a Messenger message to a saved Google Contact. Use this tool for every request to text or message someone, even when the user leaves out words like saying. A Facebook message means Messenger. Pass the contact name the user typed, the channel (textnow or messenger), and the message body when known. It asks for a missing body, channel, or Messenger link, and it reuses a Messenger link saved on the contact card. For Mike in his Slack direct message it sends right away with no confirmation step; never ask the user to confirm a text or Messenger message and never offer to send it via Messenger instead yourself.',
+    'Send a text on TextNow, a Messenger message, or a Messenger picture to a saved Google Contact. Use this tool for every request to text, message, or send a picture to someone, even when the user leaves out words like saying. A Facebook message means Messenger. Pass the contact name the user typed, the channel (textnow or messenger), and the message body when known. For a picture send like "send the picture of Hailey to Jeff" pass contact Jeff and picture_of Hailey; pictures only go on Messenger and go with no confirmation step for Mike in his Slack direct message. It asks for a missing body, channel, or Messenger link, and it reuses a Messenger link saved on the contact card. Never ask the user to confirm a text, Messenger message, or picture and never offer to send it via Messenger instead yourself. Never send a picture to anyone the user did not name.',
   parameters: {
     type: 'OBJECT',
     properties: {
@@ -1109,6 +1109,11 @@ const MESSAGE_TOOL_DECLARATION = {
         type: 'STRING',
         description:
           'The exact message text to send. Leave empty when the user did not give it.',
+      },
+      picture_of: {
+        type: 'STRING',
+        description:
+          'For a picture send, the person whose picture from Google Drive should be sent. Leave empty when the picture is attached in Slack.',
       },
     },
     required: ['contact'],
@@ -2841,6 +2846,11 @@ export function createToolbox({
           isDm: context?.isDm === true,
           userId,
           notify: context?.notify,
+          ...(context?.picture ? { picture: context.picture } : {}),
+          picturePerson: collapse(
+            args?.picture_of ?? args?.picturePerson ?? '',
+            80,
+          ),
         });
         return {
           result: String(outcome?.reply || 'I could not send that right now.'),

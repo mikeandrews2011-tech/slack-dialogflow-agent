@@ -1,10 +1,23 @@
-# CASE11 PC bridge (v1.8.0, calls added in bot v1.8.0)
+# CASE11 PC bridge (v1.9.0, picture sending added in bot v1.19.0)
 
 This small app runs on Mike's Windows PC. It lets the CASE11 bot send texts
-through TextNow, place calls through the TextNow call button, and send
-messages through Messenger. The bot does the contact lookup and asks for
-confirmation. The bridge only opens the signed-in pages on the PC and acts
-only after Mike says yes.
+through TextNow, place calls through the TextNow call button, send messages
+through Messenger, and send pictures on Messenger. The bot does the contact
+lookup. In Mike's Slack DM it sends right away; other users are asked first.
+The bridge only opens the signed-in pages on the PC and acts only on a real
+request.
+
+## Updates
+
+The bridge checks the Render server for newer bridge files each time it
+starts. `start-bridge.cmd` runs `update-bridge.js` first through `npm start`.
+If a newer version is on Render, the bridge downloads it before it opens the
+browser pages. `.env`, `data`, and the sign-in profiles are never changed.
+
+Old v1.8.0 copies need one first update: close the bridge window, download
+`https://slack-bot-luu5.onrender.com/bridge/UPDATE-BRIDGE.cmd` into
+`C:\case11-bridge`, and double-click it. After that, updates happen on each
+start with no extra steps.
 
 It uses the free ngrok tunnel. No paid server is needed.
 
@@ -42,6 +55,19 @@ In Slack or on a phone call, say or type one of these:
 - `call Jeff Andrews`
 - `call my brother`
 - `message Jeff Andrews on Messenger saying happy birthday`
+- `send this picture to Jeff on Messenger` (attach the picture to the same
+  Slack message)
+- `send the picture of Hailey to Jeff` (uses the newest picture in the Hailey
+  Google Drive folder)
+
+Pictures only go to the contact Mike names. They go on Messenger only. The
+bot hosts the picture at a short-lived random link on the Render server, and
+the bridge downloads it to a temp file, attaches it in the open Messenger
+chat, sends it, then deletes the temp file. The picture link stops working
+after about 30 minutes. A send request can also carry a local picture path,
+but the bridge only reads image files inside its `data` folder or folders
+listed in `BRIDGE_ALLOWED_DIRS`. A picture link must come from the CASE11
+server (`BRIDGE_ATTACHMENT_HOSTS` can add hosts). Pictures must be under 8 MB.
 
 The bot reads your full Google Contacts (name, phone numbers, emails, and the
 Dialogflow `contact` aliases). It asks which contact if more than one matches,

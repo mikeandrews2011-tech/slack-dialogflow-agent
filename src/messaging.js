@@ -12,6 +12,12 @@ import {
 } from './cards.js';
 import { GOOGLE_NOT_CONNECTED_REPLY } from './google.js';
 import { unwrapSlackLinks } from './links.js';
+import {
+  MAX_PICTURE_BYTES,
+  buildPictureFilename,
+  parsePictureSendRequest,
+  sniffImageMime,
+} from './picture-send.js';
 import { createStateStore } from './state-store.js';
 
 export const BRIDGE_NOT_CONFIGURED_REPLY =
@@ -443,7 +449,11 @@ export function parseMessageRequest(text) {
 }
 
 export function isMessageSendRequest(text) {
-  return parseMessageRequest(text).matched || parseCallRequest(text).matched;
+  return (
+    parseMessageRequest(text).matched ||
+    parseCallRequest(text).matched ||
+    parsePictureSendRequest(text).matched
+  );
 }
 
 /**
@@ -728,6 +738,11 @@ function actionDescription(draft) {
       : `Call ${name} at ${draft.phone}`;
   }
   if (draft?.channel === 'messenger') {
+    if (draft?.picture) {
+      return unavailable
+        ? `Send a picture to ${draft.phone} on Messenger`
+        : `Send a picture to ${name} on Messenger (${draft.chatUrl})`;
+    }
     return unavailable
       ? `Message ${draft.phone} on Messenger`
       : `Message ${name} on Messenger (${draft.chatUrl})`;
@@ -767,6 +782,10 @@ function buildConfirmReply(draft, prefix = '') {
     draft.channel === 'messenger'
       ? `${draft.contact.name} on Messenger (${draft.chatUrl})`
       : `${draft.contact.name} at ${draft.phone}`;
+  if (draft.channel === 'messenger' && draft.picture) {
+    const caption = draft.body ? `\n"${draft.body}"` : '';
+    return `${prefix}Send this picture to ${target}?${caption}\n\nReply yes to send, or no to cancel.`;
+  }
   const kind = draft.channel === 'messenger' ? 'Messenger message' : 'text';
   return `${prefix}Send this ${kind} to ${target}?\n"${draft.body}"\n\nReply yes to send, or no to cancel.`;
 }
@@ -787,6 +806,9 @@ function buildWorkingReply(draft) {
     return `Calling ${name} through the PC bridge now. This can take up to about 90 seconds. I will not call twice. Say "check send" to check.`;
   }
   if (draft?.channel === 'messenger') {
+    if (draft?.picture) {
+      return `Sending the picture to ${name} on Messenger through the PC bridge now. This can take up to about 90 seconds. I will not send it twice. Say "check send" to check.`;
+    }
     return `Sending the Messenger message to ${name} through the PC bridge now. This can take up to about 90 seconds. I will not send it twice. Say "check send" to check.`;
   }
   return `Sending the text to ${name} on TextNow through the PC bridge now. This can take up to about 90 seconds. I will not send it twice. Say "check send" to check.`;
@@ -934,8 +956,105 @@ export function createMessagingService({
   bridgeTimeoutMs = DEFAULT_BRIDGE_TIMEOUT_MS,
   phoneBridgeWaitMs = PHONE_BRIDGE_WAIT_MS,
   ttlMs = MESSAGING_TTL_MS,
+  mediaStore = null,
+  publicBaseUrl = '',
+  pictureResolver = null,
 } = {}) {
   const ownerId = textValue(ownerSlackUserId);
+  const pictureBytes = new Map();
+  const PICTURE_MEMORY_TTL_MS = 60 * 60 * 1000;
+
+  function rememberPicture(picture) {
+    const bytes = Buffer.from(picture?.bytes ?? []);
+    if (bytes.length === 0) {
+      return { error: 'The picture is empty.' };
+    }
+    if (bytes.length > MAX_PICTURE_BYTES) {
+      return { error: 'That picture is too big. Use a picture under 8 MB.' };
+    }
+    const contentType = sniffImageMime(bytes);
+    if (!contentType) {
+      return {
+        error: 'That file is not a jpg, png, gif, webp, or bmp picture.',
+      };
+    }
+    const filename = buildPictureFilename(picture?.filename, contentType);
+    const id = randomUUID();
+    const expiresAt = now() + PICTURE_MEMORY_TTL_MS;
+    pictureBytes.set(id, { bytes, filename, contentType, expiresAt });
+    for (const [key, entry] of pictureBytes) {
+      if (entry.expiresAt <= now() || pictureBytes.size > 12) {
+        pictureBytes.delete(key);
+      }
+    }
+    return { picture: { id, filename, contentType } };
+  }
+
+  function forgetPicture(pictureId) {
+    if (pictureId) {
+      pictureBytes.delete(pictureId);
+    }
+  }
+
+  async function hostDraftPicture(draft) {
+    const picture = draft?.picture;
+    if (!picture) {
+      return null;
+    }
+    if (picture.url) {
+      return picture;
+    }
+    const stored = pictureBytes.get(picture.id);
+    if (!stored || stored.expiresAt <= now()) {
+      throw new Error('The picture is no longer ready. Send the picture again.');
+    }
+    if (!mediaStore || typeof mediaStore.put !== 'function') {
+      throw new Error('Picture hosting is not set up on the server.');
+    }
+    const put = mediaStore.put({
+      bytes: stored.bytes,
+      filename: stored.filename,
+      contentType: stored.contentType,
+    });
+    const base = textValue(publicBaseUrl).replace(/\/+$/, '');
+    picture.url = `${base}${put.path}`;
+    picture.expiresAt = put.expiresAt;
+    return picture;
+  }
+
+  async function buildSendPayload(draft) {
+    const isCall = draft.channel === 'call';
+    const payload = {
+      requestId: draft.id,
+      channel: draft.channel,
+      to:
+        draft.channel === 'messenger'
+          ? { name: draft.contact.name, chatUrl: draft.chatUrl }
+          : { name: draft.contact.name, phone: draft.phone },
+      ...(isCall ? {} : { body: draft.body }),
+    };
+    if (draft.picture) {
+      const hosted = await hostDraftPicture(draft);
+      payload.attachment = {
+        url: hosted.url,
+        filename: hosted.filename,
+        contentType: hosted.contentType,
+      };
+    }
+    return payload;
+  }
+
+  function pictureFailureReply(reason) {
+    return `I could not send the picture: ${
+      textValue(reason).replace(/[.]+$/, '') || 'the bridge failed'
+    }. The picture was not sent. Reply yes to try again, or no to cancel.`;
+  }
+
+  function pictureBridgeNotSentReply(reason) {
+    return `The picture was not sent: ${
+      textValue(reason).replace(/[.]+$/, '') || 'the bridge failed'
+    }.`;
+  }
   const bridgeClient =
     bridge ??
     createBridgeClient({
@@ -1296,16 +1415,15 @@ export function createMessagingService({
   async function runSend(conversationKey, state, source, { notify } = {}) {
     const draft = state.draft;
     const isCall = draft.channel === 'call';
+    const isPicture = Boolean(draft.picture);
+    let payload;
+    try {
+      payload = await buildSendPayload(draft);
+    } catch (error) {
+      writeState(conversationKey, { ...state, mode: 'confirm', draft });
+      return pictureFailureReply(error?.message ?? error);
+    }
     writeState(conversationKey, { ...state, mode: 'sending', draft });
-    const payload = {
-      requestId: draft.id,
-      channel: draft.channel,
-      to:
-        draft.channel === 'messenger'
-          ? { name: draft.contact.name, chatUrl: draft.chatUrl }
-          : { name: draft.contact.name, phone: draft.phone },
-      ...(isCall ? {} : { body: draft.body }),
-    };
     const label = channelLabel(draft.channel);
     const infoUnavailable = isInformationUnavailableContact(draft.contact);
     const name = infoUnavailable ? draft.phone : draft.contact.name;
@@ -1330,9 +1448,14 @@ export function createMessagingService({
           writeState(conversationKey, { ...state, mode: 'unknown', draft });
           return isCall
             ? `The PC bridge did not answer, so I cannot tell if it placed the call to ${callTarget}. I will not call again. Say "check send" to check, or "cancel".`
-            : `The PC bridge did not answer, so I cannot tell if it sent to ${name} on ${label}. I will not send it again. Say "check send" to check, or "cancel".`;
+            : isPicture
+              ? `The PC bridge did not answer, so I cannot tell if it sent the picture to ${name} on ${label}. I will not send it again. Say "check send" to check, or "cancel".`
+              : `The PC bridge did not answer, so I cannot tell if it sent to ${name} on ${label}. I will not send it again. Say "check send" to check, or "cancel".`;
         }
         writeState(conversationKey, { ...state, mode: 'confirm', draft });
+        if (isPicture) {
+          return pictureFailureReply(error?.message);
+        }
         return isCall
           ? `I could not place the call: ${
               textValue(error?.message).replace(/[.]+$/, '') || 'the bridge failed'
@@ -1358,19 +1481,30 @@ export function createMessagingService({
         if (result.duplicate === true) {
           return isCall
             ? `That call to ${callTarget} was already placed. I did not call again.`
-            : `That message was already sent to ${name} on ${label}. I did not send it again.`;
+            : isPicture
+              ? `That picture was already sent to ${name} on ${label}. I did not send it again.`
+              : `That message was already sent to ${name} on ${label}. I did not send it again.`;
         }
         return isCall
           ? `Call placed to ${callTarget}.`
-          : `Sent to ${name} on ${label}.`;
+          : isPicture
+            ? `Sent the picture to ${name} on ${label}.`
+            : `Sent to ${name} on ${label}.`;
       }
       if (result?.uncertain === true) {
         writeState(conversationKey, { ...state, mode: 'unknown', draft });
         return isCall
           ? `The PC bridge could not confirm the call to ${callTarget}. I will not call again. Say "check send" to check, or "cancel".`
-          : `The PC bridge could not confirm the send to ${name} on ${label}. I will not send it again. Say "check send" to check, or "cancel".`;
+          : isPicture
+            ? `The PC bridge could not confirm the picture send to ${name} on ${label}. I will not send it again. Say "check send" to check, or "cancel".`
+            : `The PC bridge could not confirm the send to ${name} on ${label}. I will not send it again. Say "check send" to check, or "cancel".`;
       }
       writeState(conversationKey, { ...state, mode: 'confirm', draft });
+      if (isPicture) {
+        return pictureFailureReply(
+          result?.error || 'the PC bridge did not confirm it was sent',
+        );
+      }
       return isCall
         ? `I could not place the call: ${
             textValue(result?.error).replace(/[.]+$/, '') || 'the PC bridge reported a problem'
@@ -1402,7 +1536,9 @@ export function createMessagingService({
       sendPromise.catch(() => {});
       const startedReply = isCall
         ? `I started the call to ${callTarget}. I will not call again. Say "check send" to check.`
-        : `I started the ${draft.channel === 'messenger' ? 'Messenger message' : 'text'} to ${name}. I will not send it again. Say "check send" to check.`;
+        : draft.picture
+          ? `I started the picture to ${name} on Messenger. I will not send it again. Say "check send" to check.`
+          : `I started the ${draft.channel === 'messenger' ? 'Messenger message' : 'text'} to ${name}. I will not send it again. Say "check send" to check.`;
       return {
         reply: startedReply,
         blocks: resultBlocks(draft, startedReply),
@@ -1460,6 +1596,16 @@ export function createMessagingService({
       ? draft.phone || contact.phones?.[0] || 'the number'
       : contact.name;
     const isCall = draft.channel === 'call';
+    const isPicture = Boolean(draft.picture);
+
+    if (isPicture && draft.channel === 'textnow') {
+      clearState(conversationKey);
+      return {
+        handled: true,
+        reply:
+          'I can only send pictures on Messenger, not TextNow. The picture was not sent.',
+      };
+    }
 
     if (isCall || (draft.channel === 'textnow' && draft.body)) {
       const phones = [...new Set((contact.phones ?? []).filter(Boolean))];
@@ -1492,6 +1638,13 @@ export function createMessagingService({
     }
 
     if (!draft.channel) {
+      // Pictures only go on Messenger.
+      if (isPicture) {
+        draft.channel = 'messenger';
+      }
+    }
+
+    if (!draft.channel) {
       // A saved Messenger link on the card is a clear Messenger chat. Use it
       // right away instead of asking for a channel.
       const savedNow = normalizeMessengerUrl(getMessengerLink(contact)?.url);
@@ -1510,7 +1663,7 @@ export function createMessagingService({
       }
     }
 
-    if (!draft.body) {
+    if (!draft.body && !isPicture) {
       writeState(conversationKey, { mode: 'need_body', draft });
       return {
         handled: true,
@@ -1550,7 +1703,14 @@ export function createMessagingService({
     conversationKey,
     parsed,
     source,
-    { linkUrl = '', autoSend = false, notify, offerViaMessenger = false } = {},
+    {
+      linkUrl = '',
+      autoSend = false,
+      notify,
+      offerViaMessenger = false,
+      picture = null,
+      pictureError = '',
+    } = {},
   ) {
     if (!bridgeClient) {
       return { handled: true, reply: BRIDGE_NOT_CONFIGURED_REPLY };
@@ -1584,6 +1744,73 @@ export function createMessagingService({
     };
     if (linkUrl && !draft.channel) {
       draft.channel = 'messenger';
+    }
+    if (parsed.picture) {
+      if (draft.channel === 'textnow') {
+        return {
+          handled: true,
+          reply:
+            'I can only send pictures on Messenger, not TextNow. The picture was not sent.',
+        };
+      }
+      if (!draft.channel) {
+        draft.channel = 'messenger';
+      }
+      if (pictureError) {
+        return {
+          handled: true,
+          reply: `${textValue(pictureError).replace(/[.]+$/, '')}. The picture was not sent.`,
+        };
+      }
+      let pictureInput = null;
+      if (picture?.bytes?.length) {
+        pictureInput = picture;
+      } else if (parsed.picturePerson) {
+        const person = textValue(parsed.picturePerson);
+        if (typeof pictureResolver !== 'function') {
+          return {
+            handled: true,
+            reply: `I cannot look up a picture of ${person} right now. The picture was not sent.`,
+          };
+        }
+        let resolved;
+        try {
+          resolved = await withTimeout(
+            Promise.resolve().then(() => pictureResolver(person)),
+            10000,
+          );
+        } catch (error) {
+          return {
+            handled: true,
+            reply: `I could not get a picture of ${person}: ${
+              textValue(error?.message ?? error).replace(/[.]+$/, '') || 'no picture found'
+            }. The picture was not sent.`,
+          };
+        }
+        if (!resolved?.ok || !resolved?.bytes?.length) {
+          return {
+            handled: true,
+            reply: `I could not get a picture of ${person}: ${
+              textValue(resolved?.error).replace(/[.]+$/, '') || 'no picture found'
+            }. The picture was not sent.`,
+          };
+        }
+        pictureInput = resolved;
+      } else {
+        return {
+          handled: true,
+          reply:
+            'Attach the picture in the same Slack message, or tell me whose picture to send. The picture was not sent.',
+        };
+      }
+      const remembered = rememberPicture(pictureInput);
+      if (remembered.error) {
+        return {
+          handled: true,
+          reply: `${remembered.error} The picture was not sent.`,
+        };
+      }
+      draft.picture = remembered.picture;
     }
     let contacts;
     try {
@@ -1714,19 +1941,21 @@ export function createMessagingService({
       }
     }
     let result;
+    let payload;
     try {
-      result = await bridgeClient.send(
-        {
-          requestId: draft.id,
-          channel: draft.channel,
-          to:
-            draft.channel === 'messenger'
-              ? { name, chatUrl: draft.chatUrl }
-              : { name, phone: draft.phone },
-          body: draft.body,
-        },
-        { timeoutMs: confirmationWaitMs(source) },
-      );
+      payload = await buildSendPayload(draft);
+    } catch (error) {
+      writeState(conversationKey, { ...state, mode: 'confirm', draft });
+      return {
+        handled: true,
+        reply: pictureFailureReply(error?.message ?? error),
+      };
+    }
+    writeState(conversationKey, { ...state, mode: 'sending', draft });
+    try {
+      result = await bridgeClient.send(payload, {
+        timeoutMs: confirmationWaitMs(source),
+      });
     } catch (error) {
       writeState(conversationKey, { ...state, mode: 'unknown', draft });
       return {
@@ -1734,6 +1963,7 @@ export function createMessagingService({
         reply: `The PC bridge still did not answer. I will not send it again automatically. Say "check send" or "cancel".`,
       };
     }
+    const isPicture = Boolean(draft.picture);
     if (result?.ok && result?.sent === true) {
       clearPendingLink(conversationKey);
       writeState(conversationKey, {
@@ -1751,8 +1981,10 @@ export function createMessagingService({
         handled: true,
         reply:
           result.duplicate === true
-            ? `That message was already sent to ${name} on ${label}. I did not send it again.`
-            : `Sent to ${name} on ${label}.`,
+            ? `That ${isPicture ? 'picture' : 'message'} was already sent to ${name} on ${label}. I did not send it again.`
+            : isPicture
+              ? `Sent the picture to ${name} on ${label}.`
+              : `Sent to ${name} on ${label}.`,
       };
     }
     if (result?.uncertain === true) {
@@ -1763,6 +1995,14 @@ export function createMessagingService({
       };
     }
     writeState(conversationKey, { ...state, mode: 'confirm', draft });
+    if (isPicture) {
+      return {
+        handled: true,
+        reply: pictureFailureReply(
+          result?.error || 'the PC bridge did not confirm it was sent',
+        ),
+      };
+    }
     return {
       handled: true,
       reply: `I could not send it: ${
@@ -1773,7 +2013,15 @@ export function createMessagingService({
 
   async function handleLocked(
     text,
-    { conversationKey, source = 'slack', notify, userId, isDm } = {},
+    {
+      conversationKey,
+      source = 'slack',
+      notify,
+      userId,
+      isDm,
+      picture = null,
+      pictureError = '',
+    } = {},
   ) {
     const unwrapped = textValue(unwrapSlackLinks(text));
     if (!unwrapped || !conversationKey) {
@@ -1788,12 +2036,35 @@ export function createMessagingService({
       : unwrapped;
     const raw = linkUrl && withoutLink ? withoutLink : unwrapped;
     const state = readState(conversationKey);
+    const pictureParsed = parsePictureSendRequest(raw);
     const messageParsed = parseMessageRequest(raw);
-    const parsedNew = messageParsed.matched ? messageParsed : parseCallRequest(raw);
+    const parsedNew = pictureParsed.matched
+      ? {
+          matched: true,
+          channel: pictureParsed.channel,
+          query: pictureParsed.recipient,
+          body: pictureParsed.body,
+          picture: true,
+          picturePerson: pictureParsed.picturePerson,
+        }
+      : messageParsed.matched
+        ? messageParsed
+        : parseCallRequest(raw);
+    const media = {
+      ...(picture ? { picture } : {}),
+      ...(pictureError ? { pictureError } : {}),
+    };
+    const begin = (parsed, extra = {}) =>
+      startRequest(conversationKey, parsed, source, {
+        autoSend,
+        notify,
+        ...media,
+        ...extra,
+      });
 
     if (!state) {
       if (parsedNew.matched) {
-        return startRequest(conversationKey, parsedNew, source, {
+        return begin(parsedNew, {
           linkUrl,
           autoSend,
           notify,
@@ -1837,7 +2108,7 @@ export function createMessagingService({
       }
       clearState(conversationKey);
       if (parsedNew.matched) {
-        return startRequest(conversationKey, parsedNew, source, {
+        return begin(parsedNew, {
           autoSend,
           notify,
         });
@@ -1878,7 +2149,7 @@ export function createMessagingService({
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
-        return startRequest(conversationKey, parsedNew, source, {
+        return begin(parsedNew, {
           autoSend,
           notify,
         });
@@ -1899,7 +2170,7 @@ export function createMessagingService({
       if (parsedNew.matched || looksLikeNewSendCommand(raw)) {
         clearState(conversationKey);
         if (parsedNew.matched) {
-          return startRequest(conversationKey, parsedNew, source, {
+          return begin(parsedNew, {
             autoSend,
             notify,
           });
@@ -1959,7 +2230,7 @@ export function createMessagingService({
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
-        return startRequest(conversationKey, parsedNew, source, {
+        return begin(parsedNew, {
           autoSend,
           notify,
         });
@@ -1998,7 +2269,7 @@ export function createMessagingService({
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
-        return startRequest(conversationKey, parsedNew, source, {
+        return begin(parsedNew, {
           autoSend,
           notify,
         });
@@ -2024,7 +2295,7 @@ export function createMessagingService({
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
-        return startRequest(conversationKey, parsedNew, source, {
+        return begin(parsedNew, {
           autoSend,
           notify,
         });
@@ -2053,7 +2324,7 @@ export function createMessagingService({
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
-        return startRequest(conversationKey, parsedNew, source, {
+        return begin(parsedNew, {
           autoSend,
           notify,
         });
@@ -2087,7 +2358,7 @@ export function createMessagingService({
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
-        return startRequest(conversationKey, parsedNew, source, {
+        return begin(parsedNew, {
           autoSend,
           notify,
         });
@@ -2126,7 +2397,7 @@ export function createMessagingService({
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
-        return startRequest(conversationKey, parsedNew, source, {
+        return begin(parsedNew, {
           autoSend,
           notify,
         });
@@ -2152,6 +2423,8 @@ export function createMessagingService({
     isDm = false,
     userId,
     notify,
+    picture = null,
+    picturePerson = '',
   } = {}) {
     const contact = cleanQuery(query).slice(0, 80);
     if (!contact) {
@@ -2170,18 +2443,25 @@ export function createMessagingService({
       picked = 'messenger';
       offerViaMessenger = true;
     }
+    const person = cleanQuery(picturePerson).slice(0, 80);
+    const hasPicture = Boolean(picture?.bytes?.length || person);
+    if (hasPicture && !picked) {
+      picked = 'messenger';
+    }
     const autoSend = isOwnerSlackDm({ source, isDm, userId });
     const parsed = {
       matched: true,
       channel: picked,
       query: contact,
       body: cleanBody(body),
+      ...(hasPicture ? { picture: true, picturePerson: person } : {}),
     };
     return withConversationLock(conversationKey, () =>
       startRequest(conversationKey, parsed, source, {
         autoSend,
         notify,
         offerViaMessenger,
+        ...(picture ? { picture } : {}),
       }),
     );
   }

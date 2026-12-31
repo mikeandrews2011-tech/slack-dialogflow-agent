@@ -1226,7 +1226,7 @@ test('Slack version questions answer from the running build before Dialogflow', 
   assert.equal(ctx.calls.postMessage.length, 1);
   assert.equal(
     ctx.calls.postMessage[0].text,
-    'CASE11 bot v1.18.0.\nLive on Render, commit 0ed9b62.\nLatest change: Contact cards show saved Messenger links, Facebook means Messenger, and google contacts lists names fast.',
+    'CASE11 bot v1.19.0.\nLive on Render, commit 0ed9b62.\nLatest change: Messenger picture sending is built in, and the PC bridge updates itself on the next start.',
   );
 });
 

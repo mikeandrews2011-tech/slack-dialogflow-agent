@@ -482,6 +482,8 @@ export async function runPhoneFastPath({
   calendarLookup,
   messageLookup,
   notify,
+  picture,
+  pictureError,
   pictureLookup,
   versionLookup,
   contactLookup,
@@ -586,6 +588,8 @@ export async function runPhoneFastPath({
         ...(source ? { source } : {}),
         ...(isDm === true ? { isDm: true } : {}),
         ...(typeof notify === 'function' ? { notify } : {}),
+        ...(picture ? { picture } : {}),
+        ...(pictureError ? { pictureError } : {}),
       });
       if (outgoing?.handled && outgoing.reply) {
         return {

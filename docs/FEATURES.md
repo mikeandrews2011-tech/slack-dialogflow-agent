@@ -73,7 +73,7 @@ States used below:
 - **Needs**: Dialogflow ES agent, Google Cloud billing as Dialogflow needs it,
   phone gateway number, `DIALOGFLOW_WEBHOOK_TOKEN` in the server environment.
 
-### Texting, Calling, and Messenger (PC bridge, v1.7.0, calls added in v1.8.0)
+### Texting, Calling, and Messenger (PC bridge, v1.7.0, calls in v1.8.0, pictures in v1.9.0)
 
 - **Needs check**: Mike can ask in Slack text or on a phone call to text a
   contact through TextNow or message a contact through Messenger. The bot
@@ -151,6 +151,32 @@ States used below:
   `auth.test`, Dialogflow agent reachable, and Google token refresh. It never
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
+
+### v1.19.0 fixes
+
+- **Needs check on Mike's PC (bridge 1.9.0)**: Messenger picture sending is
+  built in. `send this picture to Jeff on Messenger` (with a picture attached
+  in the same Slack message) and `send the picture of Hailey to Jeff` send the
+  picture to the named contact on Messenger. The bot hosts the picture at a
+  short-lived random link on the Render server (30 minutes, 8 MB limit). The
+  bridge downloads it to a temp file, attaches it in the open Messenger chat,
+  sends it, and deletes the temp file. A local picture path is also accepted
+  only inside the bridge `data` folder or `BRIDGE_ALLOWED_DIRS`.
+- **Needs check**: In Mike's Slack DM a picture send goes right away with no
+  yes step, just like a text. It uses the Messenger link saved on the contact
+  card. It asks for a link only when the card has none. Pictures go only to the
+  contact Mike named, never to another person, and only on Messenger. If the
+  bridge fails, the bot says plainly the picture was not sent and never retries
+  on its own. There are no new Slack commands.
+- **Needs check**: The PC bridge now updates itself. Each start runs
+  `update-bridge.js`, which checks `/bridge/manifest` on Render and replaces
+  changed bridge files. An old v1.8.0 copy needs one first update: close the
+  bridge window, put `UPDATE-BRIDGE.cmd` from
+  `https://slack-bot-luu5.onrender.com/bridge/UPDATE-BRIDGE.cmd` in
+  `C:\case11-bridge`, and double-click it. After that, no PC manual step is
+  needed for bridge updates. `.env`, `data`, and sign-in profiles are kept.
+- **Working**: The phone webhook uses the same picture-send path. The phone
+  asks for `yes` before sending a picture, like other phone sends.
 
 ### v1.18.0 fixes
 
@@ -247,7 +273,7 @@ States used below:
   seconds, and that it will not send twice. The final line says if it was sent
   or not. The one request id rule stays, and `check send` and `send now` work
   as before. The phone path still answers right away and checks in background.
-  The bridge version is 1.8.0.
+  The bridge version is 1.9.0.
 
 ### v1.13.0 fixes
 

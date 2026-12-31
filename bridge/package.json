@@ -1,18 +1,18 @@
 {
   "name": "case11-pc-bridge",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "private": true,
-  "description": "Small Windows PC bridge for CASE11 TextNow and Messenger sends.",
+  "description": "CASE11 PC bridge for TextNow and Messenger sends.",
   "type": "module",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
+    "prestart": "node update-bridge.js",
     "start": "node server.js",
-    "login": "node login.js",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
-    "playwright": "^1.50.0"
+    "playwright": "^1.56.1"
   }
 }

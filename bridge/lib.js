@@ -9,7 +9,11 @@ import {
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const BRIDGE_VERSION = '1.8.0';
+export const BRIDGE_VERSION = '1.9.0';
+export const MAX_BRIDGE_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+export const DEFAULT_ATTACHMENT_HOSTS = ['slack-bot-luu5.onrender.com'];
+
+const ATTACHMENT_EXTENSIONS = /\.(?:jpe?g|png|gif|webp|bmp)$/i;
 
 const MESSENGER_HOSTS = new Set([
   'messenger.com',
@@ -87,6 +91,13 @@ export function validateSendRequest(payload) {
   if (channel !== 'textnow' && channel !== 'messenger' && channel !== 'call') {
     return { ok: false, error: 'channel must be textnow, messenger, or call.' };
   }
+  if (
+    payload.attachment !== undefined &&
+    payload.attachment !== null &&
+    channel !== 'messenger'
+  ) {
+    return { ok: false, error: 'Pictures can only be sent on Messenger.' };
+  }
   const to = payload.to && typeof payload.to === 'object' ? payload.to : {};
   const name = String(to.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
   if (channel === 'call' || channel === 'textnow') {
@@ -128,11 +139,65 @@ export function validateSendRequest(payload) {
     };
   }
   const body = String(payload.body ?? '').trim();
-  if (!body) {
-    return { ok: false, error: 'Message body is empty.' };
-  }
   if (body.length > 2000) {
     return { ok: false, error: 'Message body is too long.' };
+  }
+  let attachment = null;
+  if (payload.attachment !== undefined && payload.attachment !== null) {
+    if (channel !== 'messenger') {
+      return { ok: false, error: 'Pictures can only be sent on Messenger.' };
+    }
+    if (
+      typeof payload.attachment !== 'object' ||
+      Array.isArray(payload.attachment)
+    ) {
+      return { ok: false, error: 'Attachment must be a JSON object.' };
+    }
+    const raw = payload.attachment;
+    const url = String(raw.url ?? '').trim();
+    const path = String(raw.path ?? '').trim();
+    if ((!url && !path) || (url && path)) {
+      return {
+        ok: false,
+        error: 'Attachment needs exactly one of url or path.',
+      };
+    }
+    if (url) {
+      if (url.length > 2000) {
+        return { ok: false, error: 'Attachment URL is too long.' };
+      }
+      let parsed;
+      try {
+        parsed = new URL(url);
+      } catch {
+        return { ok: false, error: 'Attachment URL is not valid.' };
+      }
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return { ok: false, error: 'Attachment URL must be http or https.' };
+      }
+    }
+    if (path) {
+      if (path.length > 1000 || path.includes('\0')) {
+        return { ok: false, error: 'Attachment path is not valid.' };
+      }
+      if (!ATTACHMENT_EXTENSIONS.test(path)) {
+        return {
+          ok: false,
+          error: 'Attachment path must be a jpg, png, gif, webp, or bmp picture.',
+        };
+      }
+    }
+    const filename = String(raw.filename ?? '')
+      .replace(/[^\w.-]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 100);
+    const contentType = String(raw.contentType ?? '').trim().slice(0, 80);
+    attachment = url
+      ? { url, ...(filename ? { filename } : {}), ...(contentType ? { contentType } : {}) }
+      : { path, ...(filename ? { filename } : {}), ...(contentType ? { contentType } : {}) };
+  }
+  if (!body && !attachment) {
+    return { ok: false, error: 'Message body is empty.' };
   }
   const chatUrl = String(to.chatUrl ?? '').trim();
   if (!isMessengerUrl(chatUrl)) {
@@ -144,7 +209,8 @@ export function validateSendRequest(payload) {
       requestId,
       channel,
       to: { name, chatUrl },
-      body,
+      ...(body ? { body } : {}),
+      ...(attachment ? { attachment } : {}),
     },
   };
 }

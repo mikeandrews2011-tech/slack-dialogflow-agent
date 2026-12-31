@@ -28,6 +28,13 @@ import {
 import { isVersionQuestion } from './version.js';
 import { createWebPictureService } from './web-pictures.js';
 import { isHelpRequest } from './help.js';
+import { createMediaStore } from './media-store.js';
+import { isPictureSendRequest } from './picture-send.js';
+import {
+  getBridgeFile,
+  getBridgeManifest,
+  getBridgeVersion,
+} from './bridge-dist.js';
 import { createPhotoMatcher } from './photo-match.js';
 import { hasMessengerChatLink, isMessageSendRequest } from './messaging.js';
 import { DOWNLOAD_FILES, renderDownloadsPage } from './downloads.js';
@@ -174,6 +181,8 @@ export function createApp({
   google,
   messaging,
   pictureService: providedPictureService,
+  mediaStore: providedMediaStore,
+  publicBaseUrl = '',
   webPictureService: providedWebPictureService,
   webPictureFetch,
   toolsCheckDeps = {},
@@ -213,6 +222,8 @@ export function createApp({
 
   const app = express();
   const pending = new Set();
+  const mediaStore = providedMediaStore ?? createMediaStore();
+  app.locals.mediaStore = mediaStore;
   const stationListStore = stationLists ?? createStationListStore();
   const deduplicator = createEventDeduplicator();
   const memory = createConversationMemory();
@@ -355,6 +366,11 @@ export function createApp({
           }
         : {}),
       pictureLookup: async (question, options = {}) => {
+        // "send this picture to Jeff" and "send the picture of Hailey to Jeff"
+        // are Messenger sends, not a request to post a picture in Slack.
+        if (isPictureSendRequest(question)) {
+          return { handled: false, reply: '' };
+        }
         let drive = null;
         if (pictureService && typeof pictureService.handle === 'function') {
           try {
@@ -501,6 +517,65 @@ export function createApp({
 
   app.get('/healthz', (req, res) => {
     res.json({ status: 'ok' });
+  });
+
+  // Short-lived hosted pictures for the PC bridge. The random link stops
+  // working after a short time and is never listed anywhere public.
+  app.get('/media/:token/:name', (req, res) => {
+    const entry = mediaStore.get(req.params.token);
+    if (!entry) {
+      res.set('Cache-Control', 'no-store');
+      res.status(404).type('text/plain').send('That picture link expired or is not valid.');
+      return;
+    }
+    res.set({
+      'Content-Type': entry.contentType,
+      'Content-Length': String(entry.bytes.length),
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.status(200).send(entry.bytes);
+  });
+
+  // The PC bridge checks these routes to update itself on the next start.
+  app.get('/bridge/version', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json({ version: getBridgeVersion() });
+  });
+
+  app.get('/bridge/manifest', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    res.json(getBridgeManifest());
+  });
+
+  app.get('/bridge/file', (req, res) => {
+    const rel = typeof req.query.path === 'string' ? req.query.path : '';
+    const text = getBridgeFile(rel);
+    if (text === null) {
+      res.status(404).type('text/plain').send('Not found.');
+      return;
+    }
+    res.set({
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.status(200).send(text);
+  });
+
+  app.get('/bridge/UPDATE-BRIDGE.cmd', (req, res) => {
+    const text = getBridgeFile('UPDATE-BRIDGE.cmd') ?? '';
+    if (!text) {
+      res.status(404).type('text/plain').send('Not found.');
+      return;
+    }
+    res.set({
+      'Content-Type': 'application/octet-stream',
+      'Content-Disposition': 'attachment; filename="UPDATE-BRIDGE.cmd"',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.status(200).send(text);
   });
 
   // Ask the agent to read the reply in the voice from its Settings.
