@@ -22,7 +22,7 @@ const SLACK_PICTURE_TYPES = new Set([
 const SLACK_PICTURE_EXTENSION = /\.(?:jpe?g|png|gif|webp)$/i;
 const CREATE_PICTURE_RE = /\b(?:make|create|draw|generate|design|render)\b/i;
 const PICTURE_REQUEST_PREFIX_RE =
-  /\b(?:i\s+(?:want|need|would like)|can you (?:send|get|show)|send me|show me|get me|give me)\b/i;
+  /\b(?:i\s+(?:want|need|would like)|can you\s+(?:send|get|show|find)|(?:send|show|get|give|find)(?:\s+me)?)\b/i;
 
 const ORDINALS = new Map([
   ['first', 1],
@@ -223,14 +223,15 @@ export function parseDrivePictureQuestion(text) {
   // hailey", and "i want to see hailey photos". Plain make/create requests
   // stay out. "find a picture ..." is not included so web lookups stay AI.
   if (!createsPicture) {
-    const verb = '(?:show|send|get|give|see|view)';
+    const verb = '(?:show|send|get|give|see|view|find|need|want)';
+    const actionVerb = '(?:show|send|get|give|see|view|find)';
     patterns.push(
       new RegExp(
         `\\b${verb}\\b(?:\\s+me)?(?:\\s+(?:a|an|some|the|newest))?\\s+${pictureWord}s?\\s+(?:of|for)\\s+(.+)$`,
         'i',
       ),
       new RegExp(
-        `\\b${verb}\\b(?:\\s+me)?\\s+(.+?)\\s+${pictureWord}s?\\b`,
+        `\\b${actionVerb}\\b(?:\\s+me)?\\s+(.+?)\\s+${pictureWord}s?\\b`,
         'i',
       ),
       new RegExp(
@@ -840,8 +841,13 @@ export function createDrivePictureService({
     if (!parsed.matched) {
       return { handled: false, reply: '' };
     }
+    const explicitDrive = /\bdrive\b/i.test(raw);
     if (!google || !google.configured) {
-      return { handled: true, reply: GOOGLE_NOT_CONNECTED_REPLY };
+      return {
+        handled: true,
+        reply: GOOGLE_NOT_CONNECTED_REPLY,
+        ...(explicitDrive ? {} : { notFound: true }),
+      };
     }
 
     const name = parsed.name;
@@ -883,6 +889,7 @@ export function createDrivePictureService({
       return {
         handled: true,
         reply: `I could not find a Google Drive folder named "${name}".`,
+        ...(explicitDrive ? {} : { notFound: true }),
       };
     }
     const folderName = cleanText(listing.folder?.name) || name;

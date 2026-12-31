@@ -1,7 +1,7 @@
 {
   "name": "slack-dialogflow-bot",
-  "version": "1.12.0",
-  "latestChange": "Show pictures requests now post up to three real images in Slack.",
+  "version": "1.13.0",
+  "latestChange": "Web photo requests now post real photos in Slack.",
   "private": true,
   "description": "Slack Events API bot that replies with a Google Dialogflow ES agent.",
   "type": "module",

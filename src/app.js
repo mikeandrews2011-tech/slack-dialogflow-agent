@@ -26,6 +26,7 @@ import {
   isDrivePictureRequest,
 } from './drive-pictures.js';
 import { isVersionQuestion } from './version.js';
+import { createWebPictureService } from './web-pictures.js';
 import { isHelpRequest } from './help.js';
 import { createPhotoMatcher } from './photo-match.js';
 import { isMessageSendRequest } from './messaging.js';
@@ -173,6 +174,8 @@ export function createApp({
   google,
   messaging,
   pictureService: providedPictureService,
+  webPictureService: providedWebPictureService,
+  webPictureFetch,
   toolsCheckDeps = {},
   slackHistory,
   systemCheck,
@@ -292,6 +295,12 @@ export function createApp({
       }),
       logger,
     });
+  const webPictureService =
+    providedWebPictureService ??
+    createWebPictureService({
+      fetchImpl: typeof webPictureFetch === 'function' ? webPictureFetch : fetch,
+      logger,
+    });
 
   // One fast-path setup for Slack, phone, and voice. ESPN is the fallback when
   // the sports cache is empty or stale. Slack uses the cache-first branch;
@@ -345,12 +354,38 @@ export function createApp({
               }),
           }
         : {}),
-      ...(pictureService && typeof pictureService.handle === 'function'
-        ? {
-            pictureLookup: (question, options = {}) =>
-              pictureService.handle(question, options),
+      pictureLookup: async (question, options = {}) => {
+        let drive = null;
+        if (pictureService && typeof pictureService.handle === 'function') {
+          try {
+            drive = await pictureService.handle(question, options);
+          } catch (error) {
+            logger.error(
+              'Drive picture path failed: %s',
+              error?.message ?? error,
+            );
           }
-        : {}),
+        }
+        // Order: saved contact photo and Drive folder pictures first, then
+        // web photo search only when no Drive/contact picture answered.
+        if (drive?.handled && !drive.notFound) {
+          return drive;
+        }
+        if (webPictureService && typeof webPictureService.handle === 'function') {
+          try {
+            const web = await webPictureService.handle(question, options);
+            if (web?.handled) {
+              return web;
+            }
+          } catch (error) {
+            logger.warn(
+              'Web picture path failed: %s',
+              error?.message ?? error,
+            );
+          }
+        }
+        return drive ?? { handled: false, reply: '' };
+      },
       contactLookup: (question, options = {}) =>
         answerContactQuick({
           text: question,

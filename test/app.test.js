@@ -45,6 +45,8 @@ async function startTestServer({
   urlLookup,
   linkCheckTimeoutMs,
   pictureService,
+  webPictureService,
+  webPictureFetch,
 } = {}) {
   const calls = {
     detectIntent: [],
@@ -156,6 +158,8 @@ async function startTestServer({
     ...(urlLookup ? { urlLookup } : {}),
     ...(linkCheckTimeoutMs ? { linkCheckTimeoutMs } : {}),
     ...(pictureService ? { pictureService } : {}),
+    ...(webPictureService ? { webPictureService } : {}),
+    ...(webPictureFetch ? { webPictureFetch } : {}),
     logger: silentLogger,
   });
 
@@ -1049,7 +1053,7 @@ test('Slack AI reply with a made-up URL is replaced by an honest line', async (t
 
   await sendSlackRequest(
     ctx.baseUrl,
-    dmPayload({ eventId: 'Ev-fake-link-1', text: 'find a picture of Jeff Andrews in Minnesota' }),
+    dmPayload({ eventId: 'Ev-fake-link-1', text: 'find a page about Jeff Andrews in Minnesota' }),
   );
   await ctx.app.locals.waitForIdle();
 
@@ -1080,7 +1084,7 @@ test('Slack AI reply with a made-up Markdown image URL is replaced', async (t) =
 
   await sendSlackRequest(
     ctx.baseUrl,
-    dmPayload({ eventId: 'Ev-fake-image-1', text: 'find a picture of Jeff Andrews' }),
+    dmPayload({ eventId: 'Ev-fake-image-1', text: 'who is Jeff Andrews' }),
   );
   await ctx.app.locals.waitForIdle();
 
@@ -1222,7 +1226,7 @@ test('Slack version questions answer from the running build before Dialogflow', 
   assert.equal(ctx.calls.postMessage.length, 1);
   assert.equal(
     ctx.calls.postMessage[0].text,
-    'CASE11 bot v1.12.0.\nLive on Render, commit 0ed9b62.\nLatest change: Show pictures requests now post up to three real images in Slack.',
+    'CASE11 bot v1.13.0.\nLive on Render, commit 0ed9b62.\nLatest change: Web photo requests now post real photos in Slack.',
   );
 });
 
@@ -1327,4 +1331,180 @@ test('Slack plural picture upload failure falls back to the file links', async (
     ctx.calls.postMessage[0].text,
     /https:\/\/drive\.google\.com\/file\/d\/b\/view/,
   );
+});
+
+function webPictureFetchMock({ jpegBytes }) {
+  const thumb =
+    'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a0/George_Clooney_2016.jpg/1000px-George_Clooney_2016.jpg';
+  const sourcePage =
+    'https://commons.wikimedia.org/wiki/File:George_Clooney_2016.jpg';
+  return async (url) => {
+    const value = String(url);
+    if (value.startsWith('https://en.wikipedia.org/w/api.php')) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: [
+              {
+                title: 'George Clooney',
+                index: 1,
+                pageimage: 'George_Clooney_2016.jpg',
+                thumbnail: { source: thumb },
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (value.startsWith('https://commons.wikimedia.org/w/api.php')) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: [
+              {
+                imageinfo: [
+                  {
+                    thumburl: thumb,
+                    url: thumb,
+                    descriptionurl: sourcePage,
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (value === thumb) {
+      return new Response(jpegBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    }
+    if (value === sourcePage) {
+      return new Response('<html>source</html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    }
+    throw new Error(`Unexpected URL: ${value}`);
+  };
+}
+
+test('Slack web picture request downloads and uploads a real image with a source caption', async (t) => {
+  const jpegBytes = Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+  ]);
+  const ctx = await startTestServer({
+    webPictureFetch: webPictureFetchMock({ jpegBytes }),
+    detectIntentDetailed: async () => ({
+      reply: 'Dialogflow should not be used.',
+      isFallback: false,
+    }),
+    ai: async () => 'AI should not be used.',
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-web-pic-1', text: 'i need a picture of george clooney' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.uploadFile.length, 1);
+  const upload = ctx.calls.uploadFile[0];
+  assert.equal(upload.channel, 'D1');
+  assert.equal(upload.filename, 'George_Clooney.jpg');
+  assert.equal(upload.contentType, 'image/jpeg');
+  assert.deepEqual(upload.content, jpegBytes);
+  assert.equal(upload.initialComment, 'George Clooney, photo from Wikimedia Commons.');
+  assert.equal(ctx.calls.postMessage.length, 0);
+});
+
+test('Slack web picture not found replies with an honest offer, not the project relay', async (t) => {
+  const fetchImpl = async (url) => {
+    const value = String(url);
+    if (value.startsWith('https://en.wikipedia.org/w/api.php')) {
+      return new Response(JSON.stringify({ query: { pages: [] } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    if (value.startsWith('https://api.openverse.org/v1/images/')) {
+      return new Response(JSON.stringify({ results: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    throw new Error(`Unexpected URL: ${value}`);
+  };
+  const ctx = await startTestServer({
+    webPictureFetch: fetchImpl,
+    detectIntentDetailed: async () => ({
+      reply: 'Dialogflow should not be used.',
+      isFallback: false,
+    }),
+    ai: async () => 'AI should not be used.',
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-web-pic-none-1', text: 'i need a picture of george clooney' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.uploadFile.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.postMessage.length, 1);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    'I could not find a real photo of george clooney. I can check your Google Drive photos or make an AI picture instead.',
+  );
+  assert.doesNotMatch(ctx.calls.postMessage[0].text, /PROJECT REQUEST/);
+});
+
+test('Drive and contact picture path still runs before web photo search', async (t) => {
+  const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a]);
+  let webCalls = 0;
+  const pictureService = {
+    isPending: () => false,
+    async handle() {
+      return {
+        handled: true,
+        reply: 'Here is the newest picture in the "Hailey" folder: drive.jpg.',
+        image: {
+          filename: 'drive.jpg',
+          title: 'drive.jpg',
+          bytes: jpegBytes,
+          contentType: 'image/jpeg',
+          link: 'https://drive.google.com/file/d/drive/view',
+        },
+      };
+    },
+  };
+  const webPictureService = {
+    async handle() {
+      webCalls += 1;
+      return { handled: false, reply: '' };
+    },
+  };
+  const ctx = await startTestServer({ pictureService, webPictureService });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-web-pic-order-1', text: 'i need a picture of hailey' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(webCalls, 0);
+  assert.equal(ctx.calls.uploadFile.length, 1);
+  assert.equal(ctx.calls.uploadFile[0].filename, 'drive.jpg');
+  assert.equal(ctx.calls.postMessage.length, 0);
 });

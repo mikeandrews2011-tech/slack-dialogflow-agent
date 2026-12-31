@@ -37,6 +37,7 @@ You need:
 | `src/messaging.js` | Confirmation-based text, call, and Messenger actions: full Google Contacts send list, saved Messenger link per contact, idempotent PC bridge calls, and contact action cards. |
 | `src/cards.js` | Slack contact action cards with the saved Google Contact photo, action, and result. |
 | `src/drive-pictures.js` | Named Drive folder picture lookup: all images newest first, photo comparison, and real Slack image upload for singular and plural picture requests, with newest-picture fallback. |
+| `src/web-pictures.js` | Web photo lookup for named people and things: Wikipedia/Commons first, then Openverse, with real image download and honest source caption. |
 | `src/version.js` | Version and latest-update fast answer from `package.json` and the Render commit. |
 | `src/photo-match.js` | Gemini vision compare of the saved contact photo with Drive pictures. |
 | `bridge/` | Small Windows PC bridge that sends through signed-in TextNow and Messenger pages and places TextNow calls, with a free ngrok tunnel. See `bridge/README.md`. |

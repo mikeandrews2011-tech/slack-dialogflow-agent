@@ -139,6 +139,20 @@ States used below:
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
 
+### v1.13.0 fixes
+
+- **Working**: Slack web photo requests such as "i need a picture of george
+  clooney", "get me a photo of X", "find a picture of X", and "show me a
+  picture of X" now download a real openly licensed photo and upload it into
+  the Slack DM. The bot tries the Wikipedia page image first (Wikipedia and
+  Wikimedia Commons APIs), then Openverse. It uses a scaled 1000 px image under
+  Slack's size limit and checks the jpg, png, gif, or webp bytes. The caption
+  names the subject and source, for example "George Clooney, photo from
+  Wikimedia Commons." It never makes an image. If no photo is found, it says
+  so in one line and offers a Drive photo or an AI picture instead. The order
+  stays saved contact photo and Drive folder pictures first, then web search.
+  The phone path stays text only.
+
 ### v1.12.0 fixes
 
 - **Working**: Slack show/send/see picture requests, singular or plural, now post

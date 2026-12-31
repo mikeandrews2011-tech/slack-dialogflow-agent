@@ -31,28 +31,28 @@ test('version questions match the supported phrases only', () => {
 test('version reply reads package.json and the Render commit', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.12.0',
-      latestChange: 'Show pictures requests now post up to three real images in Slack.',
+      version: '1.13.0',
+      latestChange: 'Web photo requests now post real photos in Slack.',
     },
     env: { RENDER_GIT_COMMIT: FULL_SHA },
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.12.0.\nLive on Render, commit 0ed9b62.\nLatest change: Show pictures requests now post up to three real images in Slack.',
+    'CASE11 bot v1.13.0.\nLive on Render, commit 0ed9b62.\nLatest change: Web photo requests now post real photos in Slack.',
   );
 });
 
 test('version reply says the version without a commit when none is set', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.12.0',
-      latestChange: 'Show pictures requests now post up to three real images in Slack.',
+      version: '1.13.0',
+      latestChange: 'Web photo requests now post real photos in Slack.',
     },
     env: {},
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.12.0.\nLatest change: Show pictures requests now post up to three real images in Slack.',
+    'CASE11 bot v1.13.0.\nLatest change: Web photo requests now post real photos in Slack.',
   );
   assert.doesNotMatch(reply, /commit/i);
 });
@@ -69,7 +69,7 @@ test('phone fast path answers version questions as text only from the build', as
     assert.equal(outcome.handled, true);
     assert.equal(
       outcome.reply,
-      'CASE11 bot v1.12.0.\nLive on Render, commit 0ed9b62.\nLatest change: Show pictures requests now post up to three real images in Slack.',
+      'CASE11 bot v1.13.0.\nLive on Render, commit 0ed9b62.\nLatest change: Web photo requests now post real photos in Slack.',
     );
     assert.equal(outcome.image, undefined);
     assert.equal(outcome.blocks, undefined);
@@ -80,7 +80,7 @@ test('phone fast path answers version questions as text only from the build', as
       conversationKey: 'D-1',
     });
     assert.equal(changed.handled, true);
-    assert.match(changed.reply, /^CASE11 bot v1\.12\.0\./);
+    assert.match(changed.reply, /^CASE11 bot v1\.13\.0\./);
   } finally {
     if (saved === undefined) {
       delete process.env.RENDER_GIT_COMMIT;
