@@ -6,6 +6,9 @@ import { createApp } from './app.js';
 import { createDailyBriefing, createDailyBriefingScheduler } from './briefing.js';
 import { createLinkSummaries } from './links.js';
 import { createMapsService } from './maps.js';
+import { createMediaStore } from './media-store.js';
+import { createDrivePictureService } from './drive-pictures.js';
+import { createPhotoMatcher } from './photo-match.js';
 import { createReminderService, formatReminderText } from './reminders.js';
 import { createStateStore } from './state-store.js';
 import { createMessagingService } from './messaging.js';
@@ -224,6 +227,20 @@ function main() {
   const stateStore = createStateStore({
     file: process.env.BOT_STATE_FILE?.trim() || 'data/bot-state.json',
   });
+  const mediaStore = createMediaStore();
+  const pictureService = createDrivePictureService({
+    google,
+    contactAliases:
+      typeof dialogflow.getContactAliases === 'function'
+        ? () => dialogflow.getContactAliases()
+        : undefined,
+    photoMatcher: createPhotoMatcher({
+      apiKey: config.geminiApiKey,
+      model: config.geminiModel,
+      logger: console,
+    }),
+    logger: console,
+  });
   const messaging = createMessagingService({
     google,
     contactAliases:
@@ -234,6 +251,9 @@ function main() {
     bridgeUrl: config.bridgeUrl,
     bridgeToken: config.bridgeToken,
     ownerSlackUserId: config.ownerSlackUserId,
+    mediaStore,
+    publicBaseUrl: config.publicBaseUrl,
+    pictureResolver: (person) => pictureService.findPicture(person),
     logger: console,
   });
   const maps = createMapsService({
@@ -338,6 +358,9 @@ function main() {
     eventLogger,
     google,
     messaging,
+    pictureService,
+    mediaStore,
+    publicBaseUrl: config.publicBaseUrl,
     googleAuth: {
       clientId: config.googleClientId,
       clientSecret: config.googleClientSecret,

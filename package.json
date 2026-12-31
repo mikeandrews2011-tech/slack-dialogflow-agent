@@ -1,7 +1,7 @@
 {
   "name": "slack-dialogflow-bot",
-  "version": "1.18.0",
-  "latestChange": "Contact cards show saved Messenger links, Facebook means Messenger, and google contacts lists names fast.",
+  "version": "1.19.0",
+  "latestChange": "Messenger picture sending is built in, and the PC bridge updates itself on the next start.",
   "private": true,
   "description": "Slack Events API bot that replies with a Google Dialogflow ES agent.",
   "type": "module",

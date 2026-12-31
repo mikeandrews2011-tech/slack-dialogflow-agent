@@ -23,6 +23,12 @@ import {
 } from './contacts.js';
 import { talkLiveBlocks } from './talk-live.js';
 import { isDrivePictureRequest } from './drive-pictures.js';
+import {
+  MAX_PICTURE_BYTES,
+  buildPictureFilename,
+  isPictureSendRequest,
+  sniffImageMime,
+} from './picture-send.js';
 import { isVersionQuestion } from './version.js';
 import { hasMessengerChatLink, isMessageSendRequest } from './messaging.js';
 import { isYouTubeLatestQuestion } from './tools.js';
@@ -652,6 +658,10 @@ export function extractSlackMessage(payload) {
     const audioFile = files.find(isSupportedAudioFile) ?? null;
     const unsupportedAudio = !audioFile && files.some(isAudioLikeFile);
     const imageNote = imageAttachmentNote(files);
+    const imageFiles = files
+      .filter(isImageAttachment)
+      .map((file) => ({ ...file }))
+      .filter((file) => String(file.url_private ?? '').trim());
 
     if (!event.channel || (!text && !audioFile && !unsupportedAudio)) {
       return null;
@@ -668,6 +678,7 @@ export function extractSlackMessage(payload) {
         : event.channel,
       sessionId: createSessionId([teamId, 'im', event.channel, user]),
       ...(imageNote ? { imageNote } : {}),
+      ...(imageFiles.length > 0 ? { imageFiles } : {}),
     };
 
     // A voice clip or audio file with no text goes to speech-to-text.
@@ -935,7 +946,10 @@ export async function processSlackEvent(
   const pendingPicture =
     typeof isPicturePending === 'function' &&
     isPicturePending(message.conversationKey);
-  const pictureRequest = isDrivePictureRequest(messageText) || pendingPicture;
+  const pictureRequest =
+    isDrivePictureRequest(messageText) ||
+    isPictureSendRequest(messageText) ||
+    pendingPicture;
   const versionRequest = isVersionQuestion(messageText);
   const projectRequest =
     message.isDm && !pictureRequest && !versionRequest
@@ -1049,7 +1063,10 @@ export async function processSlackEvent(
     hasMessengerChatLink(inputText) ||
     (typeof isMessagePending === 'function' &&
       isMessagePending(message.conversationKey));
-  const pictureQuick = isDrivePictureRequest(inputText) || pendingPicture;
+  const pictureQuick =
+    isDrivePictureRequest(inputText) ||
+    isPictureSendRequest(inputText) ||
+    pendingPicture;
   const versionQuick = isVersionQuestion(inputText);
   const mixedToolJob =
     messageQuick || pictureQuick || versionQuick
@@ -1299,6 +1316,7 @@ export async function processSlackEvent(
             isMessagePending(message.conversationKey));
         const pictureRequestNow =
           isDrivePictureRequest(text) ||
+          isPictureSendRequest(text) ||
           (typeof isPicturePending === 'function' &&
             isPicturePending(message.conversationKey));
         const versionRequestNow = isVersionQuestion(text);
@@ -1342,6 +1360,7 @@ export async function processSlackEvent(
         if (typeof fastPath !== 'function') {
           return { handled: false, reply: '' };
         }
+        const slackPicture = await slackPictureForSend(text);
         return fastPath(text, {
           ...options,
           slackLinks: true,
@@ -1351,8 +1370,68 @@ export async function processSlackEvent(
           isDm: message.isDm === true,
           notify: postProgressNote,
           ...(sportsTeam ? { sportsTeam } : {}),
+          ...slackPicture,
         });
       };
+      // A picture attached to the Slack message is downloaded once for a
+      // picture send. A failure is reported plainly and nothing is sent.
+      async function slackPictureForSend(text) {
+        if (!isPictureSendRequest(text)) {
+          return {};
+        }
+        const files = Array.isArray(message.imageFiles) ? message.imageFiles : [];
+        if (files.length === 0) {
+          return {};
+        }
+        const file =
+          files.find((item) =>
+            /^image\/(?:jpeg|jpg|png|gif|webp|bmp)/i.test(
+              String(item.mimetype ?? item.mime_type ?? ''),
+            ),
+          ) ?? files[0];
+        if (Number(file.size) > MAX_PICTURE_BYTES) {
+          return {
+            pictureError: 'That picture is too big. Use a picture under 8 MB.',
+          };
+        }
+        if (typeof downloadFile !== 'function') {
+          return {
+            pictureError: 'I could not download the picture from Slack because file download is not set up.',
+          };
+        }
+        try {
+          const bytes = Buffer.from(await downloadFile(file));
+          if (bytes.length === 0) {
+            return { pictureError: 'The picture from Slack was empty.' };
+          }
+          if (bytes.length > MAX_PICTURE_BYTES) {
+            return {
+              pictureError: 'That picture is too big. Use a picture under 8 MB.',
+            };
+          }
+          const mime = sniffImageMime(bytes);
+          if (!mime) {
+            return {
+              pictureError:
+                'That file from Slack is not a jpg, png, gif, webp, or bmp picture.',
+            };
+          }
+          return {
+            picture: {
+              bytes,
+              filename: buildPictureFilename(
+                file.name ?? file.title ?? 'picture',
+                mime,
+              ),
+              contentType: mime,
+            },
+          };
+        } catch (error) {
+          return {
+            pictureError: `I could not download the picture from Slack: ${error?.message ?? error}`,
+          };
+        }
+      }
       const replyDeadlineMs = messageQuick
         ? SLACK_MESSAGE_SEND_DEADLINE_MS
         : Number.isFinite(slackReplyDeadlineMs) && slackReplyDeadlineMs > 0

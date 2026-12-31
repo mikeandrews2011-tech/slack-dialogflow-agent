@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { resolveAttachment } from './attachment.js';
 import {
   BRIDGE_VERSION,
   bridgeDir,
@@ -61,6 +62,9 @@ export function createBridgeServer({
   dataDir = defaultDataDir(),
   logger = console,
   now = () => new Date(),
+  fetchImpl = fetch,
+  attachmentHosts = [],
+  attachmentEnv = process.env,
 } = {}) {
   if (!token) {
     throw new Error('BRIDGE_TOKEN is required.');
@@ -88,6 +92,7 @@ export function createBridgeServer({
       channel: request.channel,
       to: request.to,
       body: request.body,
+      ...(request.attachment ? { attachment: request.attachment } : {}),
     });
     const existing = sent[requestId];
     if (existing) {
@@ -148,6 +153,38 @@ export function createBridgeServer({
       };
     }
 
+    let attachment = null;
+    if (request.attachment) {
+      try {
+        attachment = await resolveAttachment(request.attachment, {
+          requestId,
+          dataDir,
+          fetchImpl,
+          env: attachmentEnv,
+          hosts: attachmentHosts,
+        });
+      } catch (error) {
+        const message = String(
+          error?.message ?? error ?? 'Could not prepare the picture.',
+        );
+        remember(requestId, {
+          status: 'failed',
+          fingerprint,
+          channel: request.channel,
+          to: request.to,
+          error: message,
+          updatedAt: now().toISOString(),
+        });
+        logger?.warn?.(
+          `Bridge could not prepare the picture for request ${requestId}: ${message}`,
+        );
+        return {
+          status: 200,
+          body: { ok: false, sent: false, error: message },
+        };
+      }
+    }
+
     remember(requestId, {
       status: 'sending',
       fingerprint,
@@ -158,7 +195,18 @@ export function createBridgeServer({
 
     const task = (async () => {
       try {
-        const result = await driver.send(request);
+        const result = await driver.send({
+          ...request,
+          ...(attachment
+            ? {
+                attachment: {
+                  path: attachment.path,
+                  filename: attachment.filename,
+                  contentType: attachment.contentType,
+                },
+              }
+            : {}),
+        });
         const sentAt = now().toISOString();
         remember(requestId, {
           status: 'sent',
@@ -214,6 +262,7 @@ export function createBridgeServer({
           body: { ok: false, sent: false, error: message },
         };
       } finally {
+        attachment?.cleanup?.();
         inFlight.delete(requestId);
       }
     })();

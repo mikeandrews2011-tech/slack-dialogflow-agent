@@ -1,12 +1,23 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { createBridgeServer } from '../server.js';
 import { isMessengerUrl, validateSendRequest } from '../lib.js';
+import { createMessengerDriver } from '../drivers/messenger.js';
+import { updateBridge } from '../update-bridge.js';
 import {
   createTextNowDriver,
   NEW_MESSAGE_SELECTORS,
@@ -25,12 +36,19 @@ function payload(overrides = {}) {
   };
 }
 
-async function startBridge({ drivers = {}, token = TOKEN } = {}) {
+async function startBridge({
+  drivers = {},
+  token = TOKEN,
+  fetchImpl,
+  attachmentHosts = [],
+} = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'case11-bridge-'));
   const bridge = createBridgeServer({
     token,
     drivers,
     dataDir,
+    ...(fetchImpl ? { fetchImpl } : {}),
+    attachmentHosts,
     logger: { log() {}, warn() {}, error() {} },
   });
   bridge.server.listen(0, '127.0.0.1');
@@ -93,7 +111,7 @@ test('bridge rejects a missing token and sends one message once for one request 
 
   const health = await fetch(`${bridge.baseUrl}/health`);
   assert.equal(health.status, 200);
-  assert.equal((await health.json()).version, '1.8.0');
+  assert.equal((await health.json()).version, '1.9.0');
 
   const denied = await postSend(bridge.baseUrl, payload(), '');
   assert.equal(denied.status, 401);
@@ -226,6 +244,282 @@ test('bridge status reports sent and missing request ids', async (t) => {
     headers: { 'x-bridge-token': TOKEN },
   });
   assert.equal((await missing.json()).found, false);
+});
+
+const PNG_BYTES = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4,
+]);
+
+function messengerPicturePayload(overrides = {}) {
+  return payload({
+    requestId: 'picture-12345678',
+    channel: 'messenger',
+    to: { name: 'Jeff Andrews', chatUrl: 'https://www.messenger.com/t/12345' },
+    body: '',
+    attachment: {
+      url: 'https://media.test/media/token/picture.png',
+      filename: 'picture.png',
+      contentType: 'image/png',
+    },
+    ...overrides,
+  });
+}
+
+test('bridge accepts a Messenger picture by URL or local path and rejects bad attachments', () => {
+  const okUrl = validateSendRequest(messengerPicturePayload());
+  assert.equal(okUrl.ok, true);
+  assert.equal(okUrl.value.attachment.url, 'https://media.test/media/token/picture.png');
+  assert.equal(okUrl.value.body, undefined);
+
+  const okPath = validateSendRequest(
+    messengerPicturePayload({ attachment: { path: 'C:/case11-bridge/data/tmp/p.png' } }),
+  );
+  assert.equal(okPath.ok, true);
+
+  assert.equal(
+    validateSendRequest(
+      messengerPicturePayload({
+        attachment: { url: 'https://media.test/a.png', path: 'C:/x/a.png' },
+      }),
+    ).ok,
+    false,
+  );
+  assert.equal(
+    validateSendRequest(
+      messengerPicturePayload({ attachment: { path: 'C:/x/secret.txt' } }),
+    ).ok,
+    false,
+  );
+  assert.equal(
+    validateSendRequest(
+      messengerPicturePayload({
+        channel: 'textnow',
+        to: { name: 'Jeff', phone: '+16306963304' },
+        body: 'hi',
+        attachment: { path: 'C:/x/a.png' },
+      }),
+    ).ok,
+    false,
+  );
+  assert.equal(
+    validateSendRequest(messengerPicturePayload({ attachment: { url: '' } })).ok,
+    false,
+  );
+});
+
+test('bridge downloads a picture URL to a temp file, gives it to the driver, and cleans up', async (t) => {
+  let received = null;
+  let receivedBytes = null;
+  let existedDuringSend = false;
+  const bridge = await startBridge({
+    attachmentHosts: ['media.test'],
+    fetchImpl: async (url) => {
+      assert.equal(url, 'https://media.test/media/token/picture.png');
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (name) => (name === 'content-type' ? 'image/png' : null) },
+        arrayBuffer: async () => PNG_BYTES,
+      };
+    },
+    drivers: {
+      messenger: {
+        async send(request) {
+          received = request;
+          existedDuringSend = existsSync(request.attachment.path);
+          receivedBytes = readFileSync(request.attachment.path);
+          return { verified: true, picture: true };
+        },
+      },
+    },
+  });
+  t.after(bridge.close);
+
+  const sent = await postSend(bridge.baseUrl, messengerPicturePayload());
+  assert.equal(sent.status, 200);
+  assert.equal(sent.data.ok, true);
+  assert.equal(sent.data.sent, true);
+  assert.equal(sent.data.picture, true);
+  assert.equal(existedDuringSend, true);
+  assert.equal(received.body, undefined);
+  assert.equal(received.attachment.filename, 'picture.png');
+  assert.equal(received.attachment.contentType, 'image/png');
+  assert.deepEqual(receivedBytes, PNG_BYTES);
+  assert.equal(existsSync(received.attachment.path), false);
+  const tmp = join(bridge.dataDir, 'tmp');
+  assert.ok(!existsSync(tmp) || readdirSync(tmp).length === 0);
+  // One request id still sends once.
+  const again = await postSend(bridge.baseUrl, messengerPicturePayload());
+  assert.equal(again.data.duplicate, true);
+});
+
+test('bridge refuses a picture link from another host and a local path outside allowed folders', async (t) => {
+  let calls = 0;
+  const bridge = await startBridge({
+    attachmentHosts: ['media.test'],
+    drivers: {
+      messenger: {
+        async send() {
+          calls += 1;
+          return { verified: true };
+        },
+      },
+    },
+  });
+  t.after(bridge.close);
+
+  const badHost = await postSend(
+    bridge.baseUrl,
+    messengerPicturePayload({
+      requestId: 'bad-host-12345678',
+      attachment: { url: 'https://evil.example/a.png' },
+    }),
+  );
+  assert.equal(badHost.data.ok, false);
+  assert.equal(badHost.data.sent, false);
+  assert.match(badHost.data.error, /not from the CASE11 server/);
+
+  const outside = join(tmpdir(), `outside-${Date.now()}.png`);
+  writeFileSync(outside, PNG_BYTES);
+  t.after(() => rmSync(outside, { force: true }));
+  const badPath = await postSend(
+    bridge.baseUrl,
+    messengerPicturePayload({
+      requestId: 'bad-path-12345678',
+      attachment: { path: outside },
+    }),
+  );
+  assert.equal(badPath.data.ok, false);
+  assert.equal(badPath.data.sent, false);
+  assert.match(badPath.data.error, /outside the folders/);
+  assert.equal(calls, 0);
+
+  // A local path inside the bridge data folder is allowed.
+  const inside = join(bridge.dataDir, 'local.png');
+  writeFileSync(inside, PNG_BYTES);
+  const okPath = await postSend(
+    bridge.baseUrl,
+    messengerPicturePayload({
+      requestId: 'good-path-12345678',
+      attachment: { path: inside },
+    }),
+  );
+  assert.equal(okPath.data.ok, true);
+  assert.equal(calls, 1);
+});
+
+test('Messenger driver attaches the picture in the open chat and sends it', async () => {
+  const attached = [];
+  const pressed = [];
+  let typed = '';
+  const composer = {
+    first() {
+      return this;
+    },
+    async isVisible() {
+      return true;
+    },
+    async click() {},
+    async innerText() {
+      return '';
+    },
+  };
+  const fileInput = {
+    first() {
+      return this;
+    },
+    async setInputFiles(path) {
+      attached.push(path);
+    },
+    async evaluate() {
+      return false;
+    },
+  };
+  const page = {
+    setDefaultTimeout() {},
+    async goto() {},
+    async waitForTimeout() {},
+    url: () => 'https://www.messenger.com/t/12345',
+    locator(selector) {
+      if (selector.startsWith('input[type="file"]')) {
+        return fileInput;
+      }
+      return composer;
+    },
+    keyboard: {
+      async press(key) {
+        pressed.push(key);
+      },
+      async insertText(value) {
+        typed += value;
+      },
+    },
+    getByText() {
+      return { async count() { return 0; } };
+    },
+  };
+  const driver = createMessengerDriver({
+    dataDir: '/tmp/unused',
+    getPageImpl: async () => page,
+  });
+  const result = await driver.send({
+    to: { name: 'Jeff Andrews', chatUrl: 'https://www.messenger.com/t/12345' },
+    body: '',
+    attachment: {
+      path: '/tmp/picture.png',
+      filename: 'picture.png',
+      contentType: 'image/png',
+    },
+  });
+  assert.equal(result.verified, true);
+  assert.equal(result.picture, true);
+  assert.deepEqual(attached, ['/tmp/picture.png']);
+  assert.equal(typed, '');
+  assert.ok(pressed.includes('Enter'));
+});
+
+test('bridge updater downloads changed files and skips unsafe paths', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'case11-update-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'lib.js'), 'old lib');
+  const newLib = 'new lib\n';
+  const sha = createHash('sha256').update(newLib).digest('hex');
+  const server = createServer((req, res) => {
+    if (req.url === '/bridge/manifest') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          version: '9.9.9',
+          files: [
+            { path: 'lib.js', url: '/bridge/file?path=lib.js', sha256: sha },
+            { path: '../evil.js', url: '/bridge/file?path=evil.js', sha256: sha },
+          ],
+        }),
+      );
+      return;
+    }
+    if (req.url === '/bridge/file?path=lib.js') {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end(newLib);
+      return;
+    }
+    res.writeHead(404);
+    res.end('no');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const result = await updateBridge({
+    baseUrl,
+    dir,
+    logger: { log() {}, warn() {}, error() {} },
+  });
+  assert.equal(result.updated, true);
+  assert.equal(result.version, '9.9.9');
+  assert.deepEqual(result.files, ['lib.js']);
+  assert.equal(readFileSync(join(dir, 'lib.js'), 'utf8'), newLib);
+  assert.equal(existsSync(join(dir, '..', 'evil.js')), false);
 });
 
 test('TextNow driver looks for the New Text button and fails fast with a clear error', async () => {

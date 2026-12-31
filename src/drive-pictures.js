@@ -959,7 +959,76 @@ export function createDrivePictureService({
     });
   }
 
+  // Find one real picture of a named person from their Google Drive folder.
+  // Used when Mike asks to send "the picture of Hailey" to someone else.
+  async function findPicture(personName) {
+    const name = cleanText(personName);
+    if (!name) {
+      return { ok: false, error: 'no person name was given' };
+    }
+    let listing;
+    try {
+      listing = await google.listDriveFolder({ folder: name, maxResults: 500 });
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          (typeof error?.userMessage === 'string' && error.userMessage.trim()) ||
+          `I could not list the Google Drive folder "${name}" right now`,
+      };
+    }
+    if (!listing) {
+      return {
+        ok: false,
+        error: `I could not find a Google Drive folder named "${name}"`,
+      };
+    }
+    const folderName = cleanText(listing.folder?.name) || name;
+    const allFiles = Array.isArray(listing.files) ? listing.files : [];
+    const images = allFiles
+      .filter(isImageFile)
+      .slice()
+      .sort((left, right) => modifiedTimeValue(right) - modifiedTimeValue(left));
+    if (images.length === 0) {
+      return {
+        ok: false,
+        error: `the Google Drive folder "${folderName}" has no image files`,
+      };
+    }
+    const candidates = images.filter(isSlackPictureFile);
+    if (candidates.length === 0) {
+      return {
+        ok: false,
+        error: `the Google Drive folder "${folderName}" has no jpg, png, gif, or webp pictures`,
+      };
+    }
+    for (const file of candidates) {
+      try {
+        const prepared = await prepareImage(file);
+        return {
+          ok: true,
+          bytes: prepared.bytes,
+          filename: prepared.filename,
+          contentType: prepared.contentType,
+          folderName,
+          file: pictureFromFile(file),
+        };
+      } catch (error) {
+        logger?.warn?.(
+          'Drive picture could not be prepared for %s: %s',
+          file?.name ?? file?.id ?? 'picture',
+          error?.message ?? error,
+        );
+      }
+    }
+    return {
+      ok: false,
+      error: `I could not download a usable picture from the "${folderName}" folder`,
+    };
+  }
+
   return {
+    findPicture,
     handle(text, options = {}) {
       return handleLocked(text, options);
     },

@@ -916,7 +916,7 @@ test('Mike follows the full Messenger flow on the AI path and a delayed link pas
     ),
   );
   const promptText = geminiRequests[0].systemInstruction.parts[0].text;
-  assert.match(promptText, /never ask the user to confirm a text or Messenger message/i);
+  assert.match(promptText, /never ask the user to confirm a text, Messenger message, or picture/i);
   assert.doesNotMatch(promptText, /reply yes to send/i);
 
   // 3. The delayed link paste is unwrapped, saved for Mary Rita, and sent at once.

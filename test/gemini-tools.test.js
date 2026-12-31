@@ -189,7 +189,7 @@ test('message_send is offered and Mike in his Slack DM sends with no confirm ste
   );
   assert.match(
     requests[0].systemInstruction.parts[0].text,
-    /never ask the user to confirm a text or Messenger message/i,
+    /never ask the user to confirm a text, Messenger message, or picture/i,
   );
   assert.equal(bridgeCalls.length, 1);
   assert.equal(bridgeCalls[0].body, 'hello again');
