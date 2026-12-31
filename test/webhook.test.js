@@ -1257,9 +1257,9 @@ test('phone webhook answers version questions without Dialogflow or the AI', asy
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.deepEqual(Object.keys(data), ['fulfillmentText', 'fulfillmentMessages']);
-  assert.match(data.fulfillmentText, /CASE11 bot v1\.15\.0\./);
+  assert.match(data.fulfillmentText, /CASE11 bot v1\.16\.0\./);
   assert.match(data.fulfillmentText, /Live on Render, commit 0ed9b62\./);
-  assert.match(data.fulfillmentText, /Latest change: Messenger chat links pasted in Slack are saved for the contact and used to send on Messenger\./);
+  assert.match(data.fulfillmentText, /Latest change: In Mike's Slack DM, texts and Messenger messages send right away with no yes step\./);
   assert.deepEqual(data.fulfillmentMessages, [
     {
       platform: 'TELEPHONY',

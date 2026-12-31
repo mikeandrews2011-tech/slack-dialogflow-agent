@@ -1335,6 +1335,7 @@ export async function processSlackEvent(
           slackPriority: true,
           conversationKey: message.conversationKey,
           source: 'slack',
+          isDm: message.isDm === true,
           notify: async (note) => {
             try {
               await postMessage({

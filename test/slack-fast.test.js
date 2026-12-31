@@ -101,7 +101,7 @@ async function startSlackServer({
   return { app, calls, events, baseUrl, close };
 }
 
-async function sendSlack(baseUrl, text) {
+async function sendSlack(baseUrl, text, { user = 'U1' } = {}) {
   const timestamp = Math.floor(Date.now() / 1000);
   const rawBody = JSON.stringify({
     type: 'event_callback',
@@ -111,9 +111,9 @@ async function sendSlack(baseUrl, text) {
       type: 'message',
       channel_type: 'im',
       channel: 'D1',
-      user: 'U1',
+      user,
       text,
-      ts: '1700000000.000100',
+      ts: '1700000000.000200',
     },
   });
   const signature =
@@ -132,9 +132,9 @@ async function sendSlack(baseUrl, text) {
   });
 }
 
-async function timedSlack(ctx, text) {
+async function timedSlack(ctx, text, { user } = {}) {
   const started = Date.now();
-  await sendSlack(ctx.baseUrl, text);
+  await sendSlack(ctx.baseUrl, text, user ? { user } : {});
   await ctx.app.locals.waitForIdle();
   return { elapsed: Date.now() - started, reply: ctx.calls.postMessage.at(-1)?.text };
 }
@@ -638,6 +638,59 @@ test('Slack Messenger link paste is saved for Jeff and sent through the bridge, 
   assert.match(again.reply, /Send this Messenger message to Jeff Andrews on Messenger/);
   assert.equal(bridgeCalls.length, 1);
   await timedSlack(ctx, 'no');
+});
+
+test('Mike in his Slack DM sends a text straight away with no yes step', async (t) => {
+  const bridgeCalls = [];
+  const bridge = {
+    configured: true,
+    async send(payload) {
+      bridgeCalls.push(payload);
+      return { ok: true, sent: true, duplicate: false };
+    },
+    async status() {
+      return { found: true, status: 'sent', sent: true };
+    },
+  };
+  const messaging = createMessagingService({
+    google: {
+      configured: true,
+      async listContactDirectory() {
+        return [
+          {
+            resourceName: 'people/c123456',
+            names: [{ displayName: 'Jeff', givenName: 'Jeff' }],
+            phoneNumbers: [{ value: '+16306963304' }],
+          },
+        ];
+      },
+    },
+    contactAliases: async () => [
+      { value: 'Jeff Andrews', synonyms: ['Jeff Andrews', 'Jeff', 'brother'] },
+    ],
+    store: createStateStore(),
+    bridge,
+    ownerSlackUserId: 'UCPJ17CKW',
+    logger: silentLogger,
+  });
+  const ctx = await startSlackServer({
+    ai: async () => {
+      throw new Error('AI should not answer send requests.');
+    },
+    messaging,
+  });
+  t.after(ctx.close);
+
+  const sent = await timedSlack(
+    ctx,
+    'text Jeff Andrews saying I am running late',
+    { user: 'UCPJ17CKW' },
+  );
+  assert.equal(sent.reply, 'Sent to Jeff Andrews on TextNow.');
+  assert.equal(bridgeCalls.length, 1);
+  assert.equal(bridgeCalls[0].body, 'I am running late');
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
 });
 
 test('Slack strong Dialogflow answer still comes before the fast paths', async (t) => {

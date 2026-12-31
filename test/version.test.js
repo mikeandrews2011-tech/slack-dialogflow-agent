@@ -31,30 +31,30 @@ test('version questions match the supported phrases only', () => {
 test('version reply reads package.json and the Render commit', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.15.0',
+      version: '1.16.0',
       latestChange:
-        'Messenger chat links pasted in Slack are saved for the contact and used to send on Messenger.',
+        "In Mike's Slack DM, texts and Messenger messages send right away with no yes step.",
     },
     env: { RENDER_GIT_COMMIT: FULL_SHA },
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.15.0.\nLive on Render, commit 0ed9b62.\nLatest change: Messenger chat links pasted in Slack are saved for the contact and used to send on Messenger.',
+    'CASE11 bot v1.16.0.\nLive on Render, commit 0ed9b62.\nLatest change: In Mike\'s Slack DM, texts and Messenger messages send right away with no yes step.',
   );
 });
 
 test('version reply says the version without a commit when none is set', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.15.0',
+      version: '1.16.0',
       latestChange:
-        'Messenger chat links pasted in Slack are saved for the contact and used to send on Messenger.',
+        "In Mike's Slack DM, texts and Messenger messages send right away with no yes step.",
     },
     env: {},
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.15.0.\nLatest change: Messenger chat links pasted in Slack are saved for the contact and used to send on Messenger.',
+    'CASE11 bot v1.16.0.\nLatest change: In Mike\'s Slack DM, texts and Messenger messages send right away with no yes step.',
   );
   assert.doesNotMatch(reply, /commit/i);
 });
@@ -71,7 +71,7 @@ test('phone fast path answers version questions as text only from the build', as
     assert.equal(outcome.handled, true);
     assert.equal(
       outcome.reply,
-      'CASE11 bot v1.15.0.\nLive on Render, commit 0ed9b62.\nLatest change: Messenger chat links pasted in Slack are saved for the contact and used to send on Messenger.',
+      'CASE11 bot v1.16.0.\nLive on Render, commit 0ed9b62.\nLatest change: In Mike\'s Slack DM, texts and Messenger messages send right away with no yes step.',
     );
     assert.equal(outcome.image, undefined);
     assert.equal(outcome.blocks, undefined);
@@ -82,7 +82,7 @@ test('phone fast path answers version questions as text only from the build', as
       conversationKey: 'D-1',
     });
     assert.equal(changed.handled, true);
-    assert.match(changed.reply, /^CASE11 bot v1\.15\.0\./);
+    assert.match(changed.reply, /^CASE11 bot v1\.16\.0\./);
   } finally {
     if (saved === undefined) {
       delete process.env.RENDER_GIT_COMMIT;

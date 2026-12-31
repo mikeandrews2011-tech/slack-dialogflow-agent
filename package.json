@@ -1,7 +1,7 @@
 {
   "name": "slack-dialogflow-bot",
-  "version": "1.15.0",
-  "latestChange": "Messenger chat links pasted in Slack are saved for the contact and used to send on Messenger.",
+  "version": "1.16.0",
+  "latestChange": "In Mike's Slack DM, texts and Messenger messages send right away with no yes step.",
   "private": true,
   "description": "Slack Events API bot that replies with a Google Dialogflow ES agent.",
   "type": "module",
