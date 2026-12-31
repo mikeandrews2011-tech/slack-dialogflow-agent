@@ -1092,7 +1092,7 @@ const TRANSLATE_TOOL_DECLARATION = {
 const MESSAGE_TOOL_DECLARATION = {
   name: 'message_send',
   description:
-    'Send a text on TextNow or a Messenger message to a saved Google Contact. Use this tool for every request to text or message someone, even when the user leaves out words like saying. Pass the contact name the user typed, the channel, and the message body when known. It asks for a missing body, channel, or Messenger link. For Mike in his Slack direct message it sends right away with no confirmation step; never ask the user to confirm a text or Messenger message.',
+    'Send a text on TextNow or a Messenger message to a saved Google Contact. Use this tool for every request to text or message someone, even when the user leaves out words like saying. A Facebook message means Messenger. Pass the contact name the user typed, the channel (textnow or messenger), and the message body when known. It asks for a missing body, channel, or Messenger link, and it reuses a Messenger link saved on the contact card. For Mike in his Slack direct message it sends right away with no confirmation step; never ask the user to confirm a text or Messenger message and never offer to send it via Messenger instead yourself.',
   parameters: {
     type: 'OBJECT',
     properties: {
@@ -1103,7 +1103,7 @@ const MESSAGE_TOOL_DECLARATION = {
       channel: {
         type: 'STRING',
         description:
-          'textnow for a text message, or messenger for a Facebook Messenger message. Leave empty when unclear.',
+          'textnow for a text message, or messenger for a Messenger or Facebook message. Leave empty when unclear.',
       },
       body: {
         type: 'STRING',
@@ -2696,6 +2696,13 @@ export function createToolbox({
           aliases,
           timeoutMs: 6000,
         });
+        if (typeof messaging?.loadLinks === 'function') {
+          try {
+            await messaging.loadLinks();
+          } catch {
+            // A missing saved link must not block the contact answer.
+          }
+        }
         const contacts = outcome.contacts ?? [];
         if (contacts.length === 1) {
           rememberContactLookup(key, {
@@ -2711,7 +2718,12 @@ export function createToolbox({
           });
         }
         return {
-          result: formatContactOutcome(outcome, { field: 'all', strict: true }),
+          result: formatContactOutcome(outcome, {
+            field: 'all',
+            strict: true,
+            messengerLinkFor: (contact) =>
+              messaging?.getMessengerLink?.(contact)?.url ?? '',
+          }),
           direct: true,
         };
       }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { answerContactQuick } from '../src/contacts.js';
 import { createStateStore } from '../src/state-store.js';
 import {
   BRIDGE_NOT_CONFIGURED_REPLY,
@@ -75,6 +76,7 @@ function fakeBridge({ sendImpl, statusImpl } = {}) {
 
 function makeService({
   people = [jeffRaw()],
+  google = fakeGoogle(people),
   bridge = fakeBridge(),
   store = createStateStore(),
   ownerSlackUserId = '',
@@ -82,8 +84,9 @@ function makeService({
   return {
     bridge,
     store,
+    google,
     messaging: createMessagingService({
-      google: fakeGoogle(people),
+      google,
       contactAliases: async () => aliases,
       store,
       bridge,
@@ -93,6 +96,32 @@ function makeService({
       bridgeTimeoutMs: 500,
       now: () => Date.parse('2026-12-30T15:00:00Z'),
     }),
+  };
+}
+
+function fakeSheetGoogle(people = [jeffRaw()]) {
+  let sheet = null;
+  const rows = [];
+  return {
+    configured: true,
+    rows,
+    async listContactDirectory() {
+      return people;
+    },
+    async findSpreadsheet() {
+      return sheet;
+    },
+    async createSpreadsheet({ title }) {
+      sheet = { id: 'sheet-links', name: title };
+      return { spreadsheetId: sheet.id };
+    },
+    async readSheet() {
+      return { values: rows.map((row) => [...row]) };
+    },
+    async appendSheetRow({ values }) {
+      rows.push([...values]);
+      return {};
+    },
   };
 }
 
@@ -901,6 +930,197 @@ test('an AI tool request remembers the contact and body for a later bare link pa
     'https://www.messenger.com/e2ee/t/7562315603814193',
   );
   assert.equal(bridge.calls.send[0].body, 'im doing well');
+});
+
+test('facebook message means Messenger and asks the body then sends through the bridge', async () => {
+  const parsed = parseMessageRequest('send jeff a facebook message');
+  assert.equal(parsed.matched, true);
+  assert.equal(parsed.channel, 'messenger');
+  assert.equal(parsed.query, 'jeff');
+  assert.equal(parsed.body, '');
+
+  const { messaging, bridge } = makeService({ ownerSlackUserId: 'UCPJ17CKW' });
+  const ask = { ...MIKE, conversationKey: 'D-fb' };
+  const asked = await messaging.handle('send jeff a facebook message', ask);
+  assert.equal(asked.handled, true);
+  assert.match(asked.reply, /What should I say to Jeff Andrews\?/);
+  assert.doesNotMatch(asked.reply, /not able to send a Facebook/i);
+  assert.equal(bridge.calls.send.length, 0);
+
+  const body = await messaging.handle('hello from Facebook', ask);
+  assert.match(body.reply, /do not have a Messenger chat link saved for Jeff Andrews/);
+
+  const sent = await messaging.handle(
+    '<https://www.messenger.com/e2ee/t/7895966793757937|Messenger>',
+    ask,
+  );
+  assert.match(sent.reply, /Sent to Jeff Andrews on Messenger\./);
+  assert.equal(bridge.calls.send.length, 1);
+  assert.equal(bridge.calls.send[0].channel, 'messenger');
+  assert.equal(bridge.calls.send[0].body, 'hello from Facebook');
+  assert.equal(
+    bridge.calls.send[0].to.chatUrl,
+    'https://www.messenger.com/e2ee/t/7895966793757937',
+  );
+});
+
+test('a saved Messenger link is kept on the contact card and reused after a restart', async () => {
+  const google = fakeSheetGoogle([jeffRaw()]);
+  const store = createStateStore();
+  const firstBridge = fakeBridge();
+  const first = createMessagingService({
+    google,
+    contactAliases: async () => aliases,
+    store,
+    bridge: firstBridge,
+    ownerSlackUserId: 'UCPJ17CKW',
+    logger: silentLogger,
+    contactTimeoutMs: 500,
+    bridgeTimeoutMs: 500,
+    now: () => Date.parse('2026-12-30T15:00:00Z'),
+  });
+  const seed = { ...MIKE, conversationKey: 'D-save-link' };
+  const need = await first.handle(
+    'send jeff a message on messenger saying hello',
+    seed,
+  );
+  assert.match(need.reply, /do not have a Messenger chat link saved/);
+  const saved = await first.handle(
+    '<https://www.messenger.com/e2ee/t/7895966793757937|Messenger>',
+    seed,
+  );
+  assert.match(saved.reply, /Saved the Messenger link for Jeff Andrews\./);
+  assert.equal(firstBridge.calls.send.length, 1);
+  assert.ok(google.rows.length >= 1, 'link should be saved in the Google Sheet');
+
+  // A new service with an empty local store simulates a redeploy.
+  const secondBridge = fakeBridge();
+  const second = createMessagingService({
+    google,
+    contactAliases: async () => aliases,
+    store: createStateStore(),
+    bridge: secondBridge,
+    ownerSlackUserId: 'UCPJ17CKW',
+    logger: silentLogger,
+    contactTimeoutMs: 500,
+    bridgeTimeoutMs: 500,
+    now: () => Date.parse('2026-12-31T15:00:00Z'),
+  });
+  await second.loadLinks();
+
+  const card = await answerContactQuick({
+    text: 'tell me about jeff andrews',
+    google,
+    contactAliases: async () => aliases,
+    messengerLinkFor: (contact) => second.getMessengerLink(contact)?.url ?? '',
+    conversationKey: 'D-card-after-restart',
+  });
+  assert.match(
+    card.reply,
+    /Messenger: https:\/\/www\.messenger\.com\/e2ee\/t\/7895966793757937/,
+  );
+
+  const ask = { ...MIKE, conversationKey: 'D-after-restart' };
+  const asked = await second.handle('send jeff a message', ask);
+  assert.match(asked.reply, /What should I say to Jeff Andrews\?/);
+  assert.doesNotMatch(asked.reply, /Messenger chat link/);
+  assert.equal(secondBridge.calls.send.length, 0);
+
+  const sent = await second.handle('hi from the card', ask);
+  assert.match(sent.reply, /Sent to Jeff Andrews on Messenger\./);
+  assert.equal(secondBridge.calls.send.length, 1);
+  assert.equal(secondBridge.calls.send[0].channel, 'messenger');
+  assert.equal(secondBridge.calls.send[0].body, 'hi from the card');
+  assert.equal(
+    secondBridge.calls.send[0].to.chatUrl,
+    'https://www.messenger.com/e2ee/t/7895966793757937',
+  );
+});
+
+test('yes to a Messenger offer continues the same send with the saved link', async () => {
+  const { messaging, bridge } = makeService({ ownerSlackUserId: 'UCPJ17CKW' });
+  const seed = { ...MIKE, conversationKey: 'D-offer-seed' };
+  await messaging.handle('send jeff a message on messenger saying hi', seed);
+  const saved = await messaging.handle(
+    'https://www.messenger.com/e2ee/t/7895966793757937',
+    seed,
+  );
+  assert.match(saved.reply, /Sent to Jeff Andrews on Messenger\./);
+  assert.equal(bridge.calls.send.length, 1);
+
+  const offer = await messaging.request({
+    query: 'Jeff Andrews',
+    channel: 'instagram',
+    body: '',
+    conversationKey: 'D-offer',
+    ...MIKE,
+  });
+  assert.match(
+    offer.reply,
+    /Would you like me to send it via Messenger instead\?/,
+  );
+  assert.equal(bridge.calls.send.length, 1);
+
+  const yes = await messaging.handle('yes', {
+    conversationKey: 'D-offer',
+    ...MIKE,
+  });
+  assert.doesNotMatch(yes.reply, /Yes, I will do that for you/);
+  assert.match(yes.reply, /What should I say to Jeff Andrews\?/);
+  assert.equal(bridge.calls.send.length, 1);
+
+  const sent = await messaging.handle('hello again', {
+    conversationKey: 'D-offer',
+    ...MIKE,
+  });
+  assert.match(sent.reply, /Sent to Jeff Andrews on Messenger\./);
+  assert.equal(bridge.calls.send.length, 2);
+  assert.equal(bridge.calls.send[1].body, 'hello again');
+  assert.equal(
+    bridge.calls.send[1].to.chatUrl,
+    'https://www.messenger.com/e2ee/t/7895966793757937',
+  );
+
+  const withBody = await messaging.request({
+    query: 'Jeff Andrews',
+    channel: 'whatsapp',
+    body: 'straight through',
+    conversationKey: 'D-offer-body',
+    ...MIKE,
+  });
+  assert.match(withBody.reply, /Would you like me to send it via Messenger instead\?/);
+  assert.equal(bridge.calls.send.length, 2);
+  const sentBody = await messaging.handle('yes', {
+    conversationKey: 'D-offer-body',
+    ...MIKE,
+  });
+  assert.match(sentBody.reply, /Sent to Jeff Andrews on Messenger\./);
+  assert.equal(bridge.calls.send.length, 3);
+  assert.equal(bridge.calls.send[2].body, 'straight through');
+  assert.equal(
+    bridge.calls.send[2].to.chatUrl,
+    'https://www.messenger.com/e2ee/t/7895966793757937',
+  );
+});
+
+test('a bare what in a Messenger contact choice keeps the list and never picks one', async () => {
+  const google = fakeGoogle([
+    { names: [{ displayName: 'Jeff Smith', givenName: 'Jeff', familyName: 'Smith' }], phoneNumbers: [{ value: '+12125550100' }] },
+    { names: [{ displayName: 'Jeff Jones', givenName: 'Jeff', familyName: 'Jones' }], phoneNumbers: [{ value: '+12125550101' }] },
+  ]);
+  const { messaging, bridge } = makeService({ google });
+  const ask = { ...MIKE, conversationKey: 'D-choice-what' };
+  const asked = await messaging.handle('send jeff a message on messenger', ask);
+  assert.match(asked.reply, /More than one Google Contact matches/);
+  assert.match(asked.reply, /1\. Jeff Jones/);
+  assert.match(asked.reply, /2\. Jeff Smith/);
+
+  const what = await messaging.handle('what', ask);
+  assert.deepEqual(what.reply.includes('More than one Google Contact matches'), true);
+  assert.equal(bridge.calls.send.length, 0);
+
+  const picked = await messaging.handle('2', ask);
+  assert.match(picked.reply, /What should I say to Jeff Smith\?/);
 });
 
 test('the phone fast path uses the messaging path before the AI', async () => {

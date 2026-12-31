@@ -30,6 +30,31 @@ const MESSENGER_LINKS_KEY = 'messengerLinks';
 // pasted link still saves after the 10 minute draft state expires.
 const MESSENGER_PENDING_KEY = 'messengerPendingLinks';
 const MESSENGER_PENDING_TTL_MS = 24 * 60 * 60 * 1000;
+// Messenger links are also saved in this Google Sheet so they survive a server
+// restart or redeploy. The local state file is only a fast cache.
+const MESSENGER_SHEET_TITLE = 'CASE11 Messenger Links';
+
+const NON_CHOICE_WORDS = new Set([
+  'what',
+  'who',
+  'which',
+  'why',
+  'how',
+  'when',
+  'where',
+  'huh',
+  'whats',
+  'pardon',
+  'again',
+  'say again',
+  'idk',
+  'yes',
+  'no',
+  'maybe',
+  'ok',
+  'okay',
+  'hmm',
+]);
 
 const CONFIRM_YES = new Set([
   'yes',
@@ -157,7 +182,7 @@ function stripChannelPhrases(value) {
   return cleanQuery(
     String(value ?? '')
       .replace(/\s+(?:on|via|through|using)\s+(?:facebook\s+)?messenger\b/gi, ' ')
-      .replace(/\s+(?:on|via|through|using)\s+textnow\b/gi, ' ')
+      .replace(/\s+(?:on|via|through|using)\s+(?:text\s+now|textnow)\b/gi, ' ')
       .replace(/\s+(?:on|via|through|using)\s+facebook\b/gi, ' ')
       .replace(/\s+(?:on|via|through|using)\s+fb\b/gi, ' '),
   );
@@ -177,13 +202,36 @@ function detectChannel(value) {
     return 'messenger';
   }
   if (
-    /\b(?:on|via|through|using)\s+textnow\b/.test(text) ||
-    /\btextnow\b/.test(text) ||
+    /\b(?:on|via|through|using)\s+(?:text\s+now|textnow)\b/.test(text) ||
+    /\b(?:text\s+now|textnow)\b/.test(text) ||
     /\b(?:text|texts|texting|sms)\b/.test(text)
   ) {
     return 'textnow';
   }
   return '';
+}
+
+// Channel words at the start of the rest of a send command, such as
+// "on messenger and say hi". Returns the channel and the remaining words.
+function takeLeadingChannel(value) {
+  const raw = textValue(value);
+  const match = raw.match(
+    /^(?:(?:on|via|through|using)\s+)?(facebook\s+messenger|messenger|facebook|fb|text\s+now|textnow)\b[\s,:-]*(.*)$/i,
+  );
+  if (!match) {
+    return { channel: '', rest: raw };
+  }
+  const word = match[1].toLowerCase();
+  const channel = word === 'textnow' || word === 'text now' ? 'textnow' : 'messenger';
+  return { channel, rest: match[2].trim() };
+}
+
+// Remove a joining word at the start of a message body: "and say hi" -> "say
+// hi", "that say hello" -> "hello", "saying hello" -> "hello".
+function cleanBodyLead(value) {
+  let body = textValue(value);
+  body = body.replace(/^(?:and|that\s+says|that\s+say|to\s+say|saying|say)\b[\s,:-]*/i, '');
+  return cleanBody(body);
 }
 
 function cleanBody(value) {
@@ -208,7 +256,7 @@ function splitQueryAndBody(rest) {
     return { query: match[1], body: match[2] };
   }
   const wordSeparator =
-    /^(.+?)\s+(?:saying|that\s+says|to\s+say|and\s+say|tell\s+(?:him|her|them)(?:\s+that)?|let\s+(?:him|her|them)\s+know(?:\s+that)?|with\s+(?:the\s+)?message|message\s+is|that)\s+(.+)$/is;
+    /^(.+?)\s+(?:saying|that\s+says|that\s+say|to\s+say|and\s+say|tell\s+(?:him|her|them)(?:\s+that)?|let\s+(?:him|her|them)\s+know(?:\s+that)?|with\s+(?:the\s+)?message|message\s+is|that)\s+(.+)$/is;
   match = value.match(wordSeparator);
   if (match && match[1].trim()) {
     return { query: match[1], body: match[2] };
@@ -256,7 +304,7 @@ export function parseMessageRequest(text) {
     explicitMessage = true;
   }
 
-  if (!rest) {
+  if (!rest && !queryPart) {
     const prefix = raw.match(
       /^(?:(?:please|hey|ok(?:ay)?)\s+)*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:send\s+(?:a\s+|an\s+)?(text\s+message|text|sms|message)(?:\s+to\s+|\s+)|text|message)(.+)$/is,
     );
@@ -275,36 +323,86 @@ export function parseMessageRequest(text) {
     }
   }
 
-  if (!rest) {
+  if (!rest && !queryPart) {
     const object = raw.match(
-      /^(?:(?:please|hey|ok(?:ay)?)\s+)*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?send\s+(.+?)\s+(?:a\s+|an\s+)?(?:(textnow|messenger|facebook)\s+)?(?:text\s+message|text|sms|message)(?:\s*:\s*|\s+)(.+)$/is,
+      /^(?:(?:please|hey|ok(?:ay)?)\s+)*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?send\s+(.+?)\s+(?:a\s+|an\s+)?(?:(textnow|messenger|facebook)\s+)?(?:text\s+message|text|sms|message)(?:\s*:\s*(.*)|\s+(.*))?$/is,
     );
-    if (object) {
-      queryPart = object[1];
+    if (
+      object &&
+      object[1].trim() &&
+      !/^(?:a|an|the)$/i.test(object[1].trim())
+    ) {
+      queryPart = object[1].trim();
       channel =
         object[2]?.toLowerCase() === 'textnow'
           ? 'textnow'
           : object[2]
             ? 'messenger'
             : '';
-      rest = object[3].trim();
+      rest = String(object[3] ?? object[4] ?? '').trim();
       explicitMessage = true;
-      if (!channel) {
-        channel = detectChannel(`${queryPart} ${rest}`);
+    }
+  }
+
+  if (!rest && !queryPart) {
+    const short = raw.match(
+      /^(?:(?:please|hey|ok(?:ay)?)\s+)*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?send\s+(.+?)\s+(?:a\s+|an\s+)?(textnow|messenger|facebook)\s*$/is,
+    );
+    if (short && short[1].trim()) {
+      queryPart = short[1].trim();
+      channel = short[2].toLowerCase() === 'textnow' ? 'textnow' : 'messenger';
+      explicitMessage = true;
+    }
+  }
+
+  // Channel first, such as "messenger jeff and say hi". Only when there is a
+  // clear body, so a question like "facebook label" stays a question.
+  if (!rest && !queryPart) {
+    const channelFirst = raw.match(
+      /^(?:(?:please|hey|ok(?:ay)?)\s+)?(messenger|facebook|fb)\s+(?:message\s+)?(?:to\s+)?(.+)$/is,
+    );
+    if (channelFirst) {
+      const split = splitQueryAndBody(channelFirst[2]);
+      if (split.body) {
+        queryPart = split.query;
+        rest = '';
+        bodyPart = split.body;
+        channel = 'messenger';
+        explicitMessage = true;
       }
     }
   }
 
-  if (!rest) {
+  if (!rest && !queryPart) {
     return { matched: false };
   }
 
-  const split = queryPart ? null : splitQueryAndBody(rest);
-  let query = stripChannelPhrases(queryPart || split.query);
-  let body = cleanBody(queryPart ? rest : split.body);
-  const detected =
-    channel ||
-    detectChannel(`${queryPart || ''} ${queryPart ? '' : split.query}`);
+  let query = '';
+  let body = '';
+  let detected = channel;
+
+  if (queryPart) {
+    let remainder = rest;
+    const leading = takeLeadingChannel(remainder);
+    if (leading.channel) {
+      detected = detected || leading.channel;
+      remainder = leading.rest;
+    }
+    query = stripChannelPhrases(queryPart);
+    body = bodyPart
+      ? cleanBodyLead(bodyPart)
+      : cleanBodyLead(remainder);
+    if (!detected) {
+      detected = detectChannel(rest);
+    }
+  } else {
+    const split = splitQueryAndBody(rest);
+    query = stripChannelPhrases(split.query);
+    body = cleanBodyLead(split.body);
+    if (!detected) {
+      detected = detectChannel(split.query);
+    }
+  }
 
   if (explicitText && detected === 'messenger') {
     channel = 'messenger';
@@ -519,6 +617,9 @@ function phoneFromQuery(value) {
 function pickContactChoice(text, choices) {
   const value = lowerText(text);
   if (!value || !Array.isArray(choices) || choices.length === 0) {
+    return null;
+  }
+  if (NON_CHOICE_WORDS.has(simpleReply(value))) {
     return null;
   }
   let index = 0;
@@ -933,19 +1034,215 @@ export function createMessagingService({
     }
   }
 
+  function linksMatchContact(record, contact) {
+    if (!record || !contact) {
+      return false;
+    }
+    const wantedResource = textValue(contact.resourceName).toLowerCase();
+    if (
+      wantedResource &&
+      textValue(record.resourceName).toLowerCase() === wantedResource
+    ) {
+      return true;
+    }
+    const phones = [...new Set((contact.phones ?? []).map(lastTenDigits))].filter(
+      (phone) => phone.length >= 7,
+    );
+    if (
+      phones.some((phone) =>
+        (record.phones ?? []).map(lastTenDigits).includes(phone),
+      )
+    ) {
+      return true;
+    }
+    const emails = (contact.emails ?? []).map(lowerText).filter(Boolean);
+    if (
+      emails.some((email) =>
+        (record.emails ?? []).map(lowerText).includes(email),
+      )
+    ) {
+      return true;
+    }
+    const name = normalizeName(contact.name);
+    const savedName = normalizeName(record.name);
+    if (!name || !savedName) {
+      return false;
+    }
+    if (name === savedName) {
+      return true;
+    }
+    // A saved short name ("Jeff") still matches "Jeff Andrews".
+    const contactTokens = name.split(' ');
+    const savedTokens = savedName.split(' ');
+    if (savedTokens.length === 1 && contactTokens.includes(savedTokens[0])) {
+      return true;
+    }
+    return false;
+  }
+
   function getMessengerLink(contact) {
     const links = readLinks();
-    return links[contactKey(contact)] ?? null;
+    const direct = links[contactKey(contact)];
+    if (direct?.url) {
+      return direct;
+    }
+    for (const record of Object.values(links)) {
+      if (record?.url && linksMatchContact(record, contact)) {
+        return record;
+      }
+    }
+    return null;
+  }
+
+  let sheetId = '';
+  let linksLoad = null;
+
+  function canUseSheet() {
+    return Boolean(
+      google &&
+        typeof google.findSpreadsheet === 'function' &&
+        typeof google.readSheet === 'function' &&
+        typeof google.appendSheetRow === 'function' &&
+        typeof google.createSpreadsheet === 'function',
+    );
+  }
+
+  async function findLinkSheet({ create = false } = {}) {
+    if (sheetId) {
+      return sheetId;
+    }
+    if (!canUseSheet()) {
+      return '';
+    }
+    const found = await google.findSpreadsheet({ name: MESSENGER_SHEET_TITLE });
+    if (found?.id) {
+      sheetId = found.id;
+      return sheetId;
+    }
+    if (!create) {
+      return '';
+    }
+    const created = await google.createSpreadsheet({
+      title: MESSENGER_SHEET_TITLE,
+    });
+    sheetId = String(created?.spreadsheetId ?? '');
+    return sheetId;
+  }
+
+  async function loadStoredLinks({ force = false } = {}) {
+    if (linksLoad && !force) {
+      return linksLoad;
+    }
+    linksLoad = (async () => {
+      if (!canUseSheet()) {
+        return;
+      }
+      try {
+        const id = await withTimeout(findLinkSheet({ create: false }), 3000);
+        if (!id) {
+          return;
+        }
+        const data = await withTimeout(
+          google.readSheet({ spreadsheetId: id, range: 'A1:Z1000' }),
+          4000,
+        );
+        const rows = Array.isArray(data?.values) ? data.values : [];
+        if (rows.length === 0) {
+          return;
+        }
+        const links = readLinks();
+        let changed = false;
+        for (const row of rows) {
+          const key = textValue(row?.[0]);
+          const url = normalizeMessengerUrl(row?.[2]);
+          if (!key || !url) {
+            continue;
+          }
+          const name = textValue(row?.[1]) || 'Contact';
+          const savedAt = textValue(row?.[3]);
+          const existing = links[key];
+          const record = {
+            url,
+            name,
+            savedAt,
+            resourceName: textValue(row?.[4]),
+            phones: textValue(row?.[5])
+              .split(',')
+              .map(textValue)
+              .filter(Boolean),
+            emails: textValue(row?.[6])
+              .split(',')
+              .map(textValue)
+              .filter(Boolean),
+          };
+          if (
+            !existing ||
+            !existing.url ||
+            !savedAt ||
+            !existing.savedAt ||
+            savedAt >= existing.savedAt
+          ) {
+            links[key] = record;
+            changed = true;
+          }
+        }
+        if (changed) {
+          store.set(MESSENGER_LINKS_KEY, links);
+        }
+      } catch {
+        // A missing sheet or offline Google must never block a send.
+      }
+    })();
+    return linksLoad;
+  }
+
+  async function persistMessengerLink(key, record) {
+    if (!canUseSheet()) {
+      return;
+    }
+    try {
+      const id = await withTimeout(findLinkSheet({ create: true }), 3000);
+      if (!id) {
+        return;
+      }
+      await withTimeout(
+        google.appendSheetRow({
+          spreadsheetId: id,
+          values: [
+            key,
+            record.name,
+            record.url,
+            record.savedAt,
+            record.resourceName ?? '',
+            (record.phones ?? []).join(','),
+            (record.emails ?? []).join(','),
+          ],
+        }),
+        4000,
+      );
+    } catch {
+      // The local state store still keeps the link this run.
+    }
   }
 
   function saveMessengerLink(contact, url) {
     const links = readLinks();
-    links[contactKey(contact)] = {
+    const key = contactKey(contact);
+    const record = {
       url,
       name: textValue(contact?.name) || 'Contact',
       savedAt: new Date(now()).toISOString(),
+      resourceName: textValue(contact?.resourceName),
+      phones: Array.isArray(contact?.phones)
+        ? contact.phones.map(textValue).filter(Boolean)
+        : [],
+      emails: Array.isArray(contact?.emails)
+        ? contact.emails.map(textValue).filter(Boolean)
+        : [],
     };
+    links[key] = record;
     store.set(MESSENGER_LINKS_KEY, links);
+    return persistMessengerLink(key, record);
   }
 
   function withConversationLock(conversationKey, task) {
@@ -1157,6 +1454,7 @@ export function createMessagingService({
     source,
     { autoSend = false, notify } = {},
   ) {
+    await loadStoredLinks();
     const contact = draft.contact;
     const name = isInformationUnavailableContact(contact)
       ? draft.phone || contact.phones?.[0] || 'the number'
@@ -1194,14 +1492,22 @@ export function createMessagingService({
     }
 
     if (!draft.channel) {
-      writeState(conversationKey, {
-        mode: 'choose_channel',
-        draft,
-      });
-      return {
-        handled: true,
-        reply: `Should I text ${name} on TextNow, or message ${name} on Messenger? Reply "text" or "Messenger".`,
-      };
+      // A saved Messenger link on the card is a clear Messenger chat. Use it
+      // right away instead of asking for a channel.
+      const savedNow = normalizeMessengerUrl(getMessengerLink(contact)?.url);
+      if (savedNow) {
+        draft.channel = 'messenger';
+        draft.chatUrl = savedNow;
+      } else {
+        writeState(conversationKey, {
+          mode: 'choose_channel',
+          draft,
+        });
+        return {
+          handled: true,
+          reply: `Should I text ${name} on TextNow, or message ${name} on Messenger? Reply "text" or "Messenger".`,
+        };
+      }
     }
 
     if (!draft.body) {
@@ -1226,16 +1532,25 @@ export function createMessagingService({
       };
     }
     draft.chatUrl = url;
-    saveMessengerLink(contact, url);
+    await saveMessengerLink(contact, url);
     clearPendingLink(conversationKey);
     return finishDraft(conversationKey, draft, source, { autoSend, notify });
+  }
+
+  async function offerMessenger(conversationKey, draft) {
+    draft.channel = 'messenger';
+    writeState(conversationKey, { mode: 'offer_messenger', draft });
+    return {
+      handled: true,
+      reply: 'Would you like me to send it via Messenger instead? Reply yes or no.',
+    };
   }
 
   async function startRequest(
     conversationKey,
     parsed,
     source,
-    { linkUrl = '', autoSend = false, notify } = {},
+    { linkUrl = '', autoSend = false, notify, offerViaMessenger = false } = {},
   ) {
     if (!bridgeClient) {
       return { handled: true, reply: BRIDGE_NOT_CONFIGURED_REPLY };
@@ -1265,6 +1580,7 @@ export function createMessagingService({
       contact: null,
       phone: '',
       chatUrl: linkUrl,
+      ...(offerViaMessenger ? { offerViaMessenger: true } : {}),
     };
     if (linkUrl && !draft.channel) {
       draft.channel = 'messenger';
@@ -1324,7 +1640,10 @@ export function createMessagingService({
     }
     draft.contact = simpleContact(contacts[0]);
     if (draft.chatUrl) {
-      saveMessengerLink(draft.contact, draft.chatUrl);
+      await saveMessengerLink(draft.contact, draft.chatUrl);
+    }
+    if (draft.offerViaMessenger) {
+      return offerMessenger(conversationKey, draft);
     }
     return continueDraft(conversationKey, draft, source, { autoSend, notify });
   }
@@ -1461,6 +1780,7 @@ export function createMessagingService({
       return { handled: false, reply: '' };
     }
     const autoSend = isOwnerSlackDm({ source, isDm, userId });
+    await loadStoredLinks();
     const linkMatch = unwrapped.match(/https?:\/\/[^\s<>"'|]+/i);
     const linkUrl = linkMatch ? normalizeMessengerUrl(linkMatch[0]) : '';
     const withoutLink = linkMatch
@@ -1487,7 +1807,7 @@ export function createMessagingService({
             pendingDraft.body = linkBody;
           }
           pendingDraft.chatUrl = linkUrl;
-          saveMessengerLink(pendingDraft.contact, linkUrl);
+          await saveMessengerLink(pendingDraft.contact, linkUrl);
           return finishDraft(conversationKey, pendingDraft, source, {
             autoSend,
             notify,
@@ -1620,7 +1940,7 @@ export function createMessagingService({
         if (!state.draft.body && linkBody) {
           state.draft.body = linkBody;
         }
-        saveMessengerLink(state.draft.contact, linkUrl);
+        await saveMessengerLink(state.draft.contact, linkUrl);
         state.draft.chatUrl = linkUrl;
         clearPendingLink(conversationKey);
         return finishDraft(conversationKey, state.draft, source, {
@@ -1644,9 +1964,48 @@ export function createMessagingService({
           notify,
         });
       }
+      // The link may already be saved on the contact card, for example after a
+      // restart. Read the saved card link again before asking for it.
+      await loadStoredLinks({ force: true });
+      const savedLink = normalizeMessengerUrl(
+        getMessengerLink(state.draft.contact)?.url,
+      );
+      if (savedLink) {
+        state.draft.chatUrl = savedLink;
+        clearPendingLink(conversationKey);
+        return finishDraft(conversationKey, state.draft, source, {
+          autoSend,
+          notify,
+        });
+      }
       return {
         handled: true,
         reply: `Paste the Messenger chat link for ${state.draft?.contact?.name ?? 'the contact'}, or say cancel.`,
+      };
+    }
+
+    if (state.mode === 'offer_messenger') {
+      if (isNo(raw)) {
+        clearState(conversationKey);
+        return { handled: true, reply: 'Canceled. I did not send it.' };
+      }
+      if (isYes(raw)) {
+        state.draft.channel = 'messenger';
+        return continueDraft(conversationKey, state.draft, source, {
+          autoSend,
+          notify,
+        });
+      }
+      if (parsedNew.matched) {
+        clearState(conversationKey);
+        return startRequest(conversationKey, parsedNew, source, {
+          autoSend,
+          notify,
+        });
+      }
+      return {
+        handled: true,
+        reply: 'Reply yes to send it on Messenger, or no to cancel.',
       };
     }
 
@@ -1684,6 +2043,9 @@ export function createMessagingService({
       const chosen = pickContactChoice(raw, state.choices ?? []);
       if (chosen) {
         state.draft.contact = simpleContact(chosen);
+        if (state.draft.offerViaMessenger) {
+          return offerMessenger(conversationKey, state.draft);
+        }
         return continueDraft(conversationKey, state.draft, source, {
           autoSend,
           notify,
@@ -1695,6 +2057,13 @@ export function createMessagingService({
           autoSend,
           notify,
         });
+      }
+      if (NON_CHOICE_WORDS.has(simpleReply(raw))) {
+        // A bare "what" is not a choice. Keep the list and ask again.
+        return {
+          handled: true,
+          reply: buildChoiceReply(state.choices ?? [], state.draft?.query || ''),
+        };
       }
       return {
         handled: true,
@@ -1739,7 +2108,7 @@ export function createMessagingService({
         if (!state.draft.body && linkBody) {
           state.draft.body = linkBody;
         }
-        saveMessengerLink(state.draft.contact, linkUrl);
+        await saveMessengerLink(state.draft.contact, linkUrl);
         state.draft.chatUrl = linkUrl;
         return finishDraft(conversationKey, state.draft, source, {
           autoSend,
@@ -1790,10 +2159,16 @@ export function createMessagingService({
     }
     const askedChannel = lowerText(channel);
     let picked = '';
+    let offerViaMessenger = false;
     if (/\b(?:messenger|facebook|fb)\b/.test(askedChannel)) {
       picked = 'messenger';
-    } else if (/\b(?:textnow|text|sms)\b/.test(askedChannel)) {
+    } else if (/\b(?:textnow|text\s+now|text|sms)\b/.test(askedChannel)) {
       picked = 'textnow';
+    } else if (askedChannel) {
+      // Another app is not a send channel here. Offer Messenger for the same
+      // contact and body instead of stopping with no action.
+      picked = 'messenger';
+      offerViaMessenger = true;
     }
     const autoSend = isOwnerSlackDm({ source, isDm, userId });
     const parsed = {
@@ -1803,13 +2178,18 @@ export function createMessagingService({
       body: cleanBody(body),
     };
     return withConversationLock(conversationKey, () =>
-      startRequest(conversationKey, parsed, source, { autoSend, notify }),
+      startRequest(conversationKey, parsed, source, {
+        autoSend,
+        notify,
+        offerViaMessenger,
+      }),
     );
   }
 
   return {
     configured: Boolean(bridgeClient),
     request: requestMessage,
+    loadLinks: () => loadStoredLinks(),
     handle(text, options = {}) {
       return withConversationLock(options.conversationKey, () =>
         handleLocked(text, options),
@@ -1826,6 +2206,7 @@ export function createMessagingService({
         'choose_channel',
         'need_body',
         'need_link',
+        'offer_messenger',
         'confirm',
         'unknown',
         'sending',

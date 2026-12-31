@@ -91,13 +91,18 @@ States used below:
   or Messenger link is stated plainly. The bot never invents a number or link.
   A name matches only the saved contact: a different surname such as
   `Mary Tomasko` never falls back to `Mary Rita`, and a first name that fits
-  more than one contact asks which one.
+  more than one contact asks which one. A Facebook message uses Messenger.
+  Contact cards show the saved Messenger chat link with phone, email, and
+  photo. Saved links also go to the `CASE11 Messenger Links` Google Sheet so
+  they survive a restart.
 - **v1.9.0**: A raw number with no saved Google Contact gets the same Slack
   card with "Information unavailable" and only the number. Call and text cards
   stay in Slack; the phone path reads the contact name aloud.
 - **Needs check**: The first Messenger send for a contact asks Mike for that
-  chat link once. Valid Messenger or Facebook chat links are saved in the
-  bot's small state store and reused, so Mike does not fill a list by hand.
+  chat link once. Valid Messenger or Facebook chat links are saved on the
+  contact card and in the `CASE11 Messenger Links` Google Sheet, then reused
+  and shown on the card, so Mike does not fill a list by hand and a redeploy
+  does not lose the link.
 - **Needs check**: One request id goes to the bridge for each message. Repeated
   `yes`, retries, and timeouts cannot send twice. An unclear result says so and
   offers `check send` or `cancel`.
@@ -146,6 +151,36 @@ States used below:
   `auth.test`, Dialogflow agent reachable, and Google token refresh. It never
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
+
+### v1.18.0 fixes
+
+- **Fixed (needs live check on Mike's PC)**: `google contacts` and `list my
+  contacts` answer fast from the quick contacts path with a short numbered
+  list of saved names. They never wait for the 12 second AI lookup and never
+  answer `Sorry, I could not answer that right now.`
+- **Fixed**: `facebook message` in a send request means Messenger. `send jeff
+  a facebook message` asks for the body when none is written, reuses the saved
+  Messenger link, and sends through the same Messenger bridge channel. The bot
+  never answers `I'm not able to send a Facebook message`.
+- **Fixed**: Contact matching uses only alias terms that match the typed name,
+  so `Jeff Andrews` never matches `Hailey Andrews`. A different surname or a
+  nickname synonym cannot pull in another contact. A bare `what` after a
+  contact choice is not a choice: the bot lists the choices again and never
+  picks contact 1.
+- **Fixed**: If the bot asks `Would you like me to send it via Messenger
+  instead?` and Mike says `yes`, the same send continues. It uses the saved
+  Messenger link on the card, asks for the body only when none was written,
+  and sends. It no longer stops with `Yes, I will do that for you.` with no
+  action.
+- **Fixed**: A contact's Messenger chat link is saved on the contact card and
+  shown with phone, email, and photo (`Messenger: <url>` or `not saved`). The
+  send flow reads the saved link first and asks for a link only when the card
+  has none. Links are also saved in the `CASE11 Messenger Links` Google Sheet,
+  so a link saved earlier survives a Render restart or redeploy. The 06:06 UTC
+  Jeff link was lost because the old local state file was wiped on the v1.17.0
+  deploy, and the earlier Slack-wrapped link had gone to the page reader.
+- **Kept**: Mary Rita and Mary Tomasko stay two separate contacts. No alias
+  joins them.
 
 ### v1.17.0 fixes
 

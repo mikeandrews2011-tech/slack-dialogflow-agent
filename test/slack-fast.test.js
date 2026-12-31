@@ -410,6 +410,104 @@ test('Slack contact questions answer from Google Contacts without the AI', async
   assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
 });
 
+test('Slack google contacts answers a numbered name list fast without the AI', async (t) => {
+  const google = {
+    configured: true,
+    async listContactDirectory() {
+      return [
+        { names: [{ displayName: 'Jeff Andrews', givenName: 'Jeff', familyName: 'Andrews' }] },
+        { names: [{ displayName: 'Hailey Andrews', givenName: 'Hailey', familyName: 'Andrews' }] },
+      ];
+    },
+  };
+  const ctx = await startSlackServer({
+    ai: async () => {
+      throw new Error('AI should not answer contact list requests.');
+    },
+    google,
+    webhookOptions: { now: () => new Date('2026-12-31T10:00:00Z') },
+  });
+  t.after(ctx.close);
+
+  for (const text of ['google contacts', 'list my contacts']) {
+    const result = await timedSlack(ctx, text);
+    assert.match(result.reply, /1\. Jeff Andrews/);
+    assert.match(result.reply, /2\. Hailey Andrews/);
+    assert.doesNotMatch(result.reply, /Sorry, I could not answer/);
+    assert.equal(ctx.calls.ai.length, 0);
+    assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+    assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
+  }
+});
+
+test('Slack send jeff a facebook message asks the body and sends as Messenger', async (t) => {
+  const bridgeCalls = [];
+  const bridge = {
+    configured: true,
+    async send(payload) {
+      bridgeCalls.push(payload);
+      return { ok: true, sent: true, duplicate: false };
+    },
+    async status() {
+      return { found: true, status: 'sent', sent: true };
+    },
+  };
+  const contactGoogle = {
+    configured: true,
+    async listContactDirectory() {
+      return [
+        {
+          resourceName: 'people/jeff1',
+          names: [{ displayName: 'Jeff Andrews', givenName: 'Jeff', familyName: 'Andrews', metadata: { primary: true } }],
+          phoneNumbers: [{ value: '+16306963304' }],
+        },
+      ];
+    },
+  };
+  const messaging = createMessagingService({
+    google: contactGoogle,
+    contactAliases: async () => [
+      { value: 'Jeff Andrews', synonyms: ['Jeff Andrews', 'Jeff'] },
+    ],
+    store: createStateStore(),
+    bridge,
+    ownerSlackUserId: 'UCPJ17CKW',
+    logger: silentLogger,
+  });
+  const ctx = await startSlackServer({
+    ai: async () => {
+      throw new Error('AI should not answer Facebook send requests.');
+    },
+    google: contactGoogle,
+    messaging,
+  });
+  t.after(ctx.close);
+  const mike = { user: 'UCPJ17CKW' };
+
+  const asked = await timedSlack(ctx, 'send jeff a facebook message', mike);
+  assert.match(asked.reply, /What should I say to Jeff Andrews\?/);
+  assert.doesNotMatch(asked.reply, /not able to send a Facebook/i);
+  assert.equal(bridgeCalls.length, 0);
+
+  const need = await timedSlack(ctx, 'hello there', mike);
+  assert.match(need.reply, /do not have a Messenger chat link saved/);
+
+  const sent = await timedSlack(
+    ctx,
+    '<https://www.messenger.com/e2ee/t/7895966793757937|Messenger>',
+    mike,
+  );
+  assert.match(sent.reply, /Sent to Jeff Andrews on Messenger\./);
+  assert.equal(bridgeCalls.length, 1);
+  assert.equal(bridgeCalls[0].channel, 'messenger');
+  assert.equal(bridgeCalls[0].body, 'hello there');
+  assert.equal(
+    bridgeCalls[0].to.chatUrl,
+    'https://www.messenger.com/e2ee/t/7895966793757937',
+  );
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
 test('Slack text and Messenger sends confirm first and call the PC bridge once without the AI', async (t) => {
   const bridgeCalls = [];
   const bridge = {

@@ -1,7 +1,7 @@
 {
   "name": "slack-dialogflow-bot",
-  "version": "1.17.0",
-  "latestChange": "Pasted Messenger links send the waiting message, and names match only the saved contact.",
+  "version": "1.18.0",
+  "latestChange": "Contact cards show saved Messenger links, Facebook means Messenger, and google contacts lists names fast.",
   "private": true,
   "description": "Slack Events API bot that replies with a Google Dialogflow ES agent.",
   "type": "module",

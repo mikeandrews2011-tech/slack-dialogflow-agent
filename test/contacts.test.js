@@ -224,6 +224,119 @@ test('the contacts_lookup tool uses aliases and reports empty fields', async () 
   assert.match(outcome.result, /Email: not saved/);
 });
 
+test('google contacts and list my contacts answer a quick numbered name list', async () => {
+  const google = fakeGoogle([
+    jeffRaw(),
+    { names: [{ displayName: 'Hailey Andrews', givenName: 'Hailey', familyName: 'Andrews' }] },
+  ]);
+  assert.equal(parseContactQuestion('google contacts').list, true);
+  assert.equal(parseContactQuestion('list my contacts').list, true);
+  assert.equal(parseContactQuestion('what google contacts do you have').list, true);
+  assert.equal(parseContactQuestion('add a contact named Jeff').matched, false);
+
+  const one = await answerContactQuick({
+    text: 'google contacts',
+    google,
+    conversationKey: 'D-list-1',
+  });
+  assert.equal(one.matched, true);
+  assert.match(one.reply, /Google Contacts \(2\):/);
+  assert.match(one.reply, /1\. Jeff/);
+  assert.match(one.reply, /2\. Hailey Andrews/);
+  assert.doesNotMatch(one.reply, /Sorry, I could not answer/);
+
+  const two = await answerContactQuick({
+    text: 'list my contacts',
+    google: fakeGoogle([jeffRaw()]),
+    conversationKey: 'D-list-2',
+  });
+  assert.match(two.reply, /1\. Jeff/);
+});
+
+test('Jeff Andrews does not match Hailey Andrews and a bare what is not a choice', async () => {
+  const google = fakeGoogle([
+    jeffRaw(),
+    {
+      resourceName: 'people/hailey',
+      names: [{ displayName: 'Hailey Andrews', givenName: 'Hailey', familyName: 'Andrews', metadata: { primary: true } }],
+      nicknames: [{ value: 'Jeff' }],
+      phoneNumbers: [{ value: '+19523888050' }],
+    },
+  ]);
+  const found = await answerContactQuick({
+    text: 'whats jeff andrews phone number',
+    google,
+    contactAliases: async () => aliases,
+    conversationKey: 'D-jeff-hailey',
+  });
+  assert.equal(found.matched, true);
+  assert.match(found.reply, /Jeff Andrews/);
+  assert.match(found.reply, /630/);
+  assert.doesNotMatch(found.reply, /Hailey/);
+  assert.doesNotMatch(found.reply, /952/);
+
+  const both = fakeGoogle([
+    {
+      names: [{ displayName: 'Jeff Smith', givenName: 'Jeff', familyName: 'Smith' }],
+      phoneNumbers: [{ value: '+12125550100' }],
+    },
+    {
+      names: [{ displayName: 'Jeff Jones', givenName: 'Jeff', familyName: 'Jones' }],
+      emails: [{ value: 'jeff.jones@example.com' }],
+    },
+  ]);
+  const asked = await answerContactQuick({
+    text: 'whats jeff phone number',
+    google: both,
+    contactAliases: async () => aliases,
+    conversationKey: 'D-what',
+  });
+  assert.match(asked.reply, /More than one Google Contact matches/);
+
+  const what = await answerContactQuick({
+    text: 'what',
+    google: both,
+    contactAliases: async () => aliases,
+    conversationKey: 'D-what',
+  });
+  assert.equal(what.matched, true);
+  assert.match(what.reply, /More than one Google Contact matches/);
+  assert.match(what.reply, /Jeff Smith/);
+  assert.match(what.reply, /Jeff Jones/);
+  assert.doesNotMatch(what.reply, /no phone number saved/);
+
+  const picked = await answerContactQuick({
+    text: '2',
+    google: both,
+    contactAliases: async () => aliases,
+    conversationKey: 'D-what',
+  });
+  assert.equal(picked.matched, true);
+  assert.match(picked.reply, /Jeff Smith/);
+  assert.match(picked.reply, /12125550100/);
+});
+
+test('a saved Messenger link shows on the contact card with phone, email, and photo', async () => {
+  const google = fakeGoogle([
+    {
+      ...jeffRaw(),
+      photos: [{ url: 'https://lh3.googleusercontent.com/jeff', default: false }],
+    },
+  ]);
+  const card = await answerContactQuick({
+    text: 'tell me about jeff andrews',
+    google,
+    contactAliases: async () => aliases,
+    messengerLinkFor: () => 'https://www.messenger.com/e2ee/t/7895966793757937',
+    conversationKey: 'D-card-link',
+  });
+  assert.equal(card.matched, true);
+  assert.match(card.reply, /Phone: \+16306963304/);
+  assert.match(card.reply, /Email: not saved/);
+  assert.match(card.reply, /Photo: saved/);
+  assert.match(card.reply, /Messenger: https:\/\/www\.messenger\.com\/e2ee\/t\/7895966793757937/);
+});
+
 test('the phone fast path answers contact questions before the AI', async () => {
   const outcome = await runPhoneFastPath({
     text: 'whats my brothers phone number',

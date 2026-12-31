@@ -77,6 +77,49 @@ const ORDINALS = new Map([
   ['fifth', 5],
 ]);
 
+// A question word after a contact choice is not a choice. Never pick one.
+const NON_CHOICE_WORDS = new Set([
+  'what',
+  'who',
+  'which',
+  'why',
+  'how',
+  'when',
+  'where',
+  'huh',
+  'whats',
+  'pardon',
+  'again',
+  'say again',
+  'idk',
+  'yes',
+  'no',
+  'maybe',
+  'ok',
+  'okay',
+  'hmm',
+]);
+
+const CONTACT_LIST_RES = [
+  /^(?:(?:please|hey|ok(?:ay)?)\s+)*(?:(?:can|could|would|will)\s+you\s+)?(?:show|list|give|tell|read|see|get|check|display|look(?:\s+(?:in|at))?)\s+(?:me\s+)?(?:all\s+)?(?:my\s+|the\s+)?(?:saved\s+)?(?:google\s+)?contacts?(?:\s+list)?$/, 
+  /^(?:what|which)\s+(?:(?:google|saved|my)\s+)*contacts?(?:\s+(?:do\s+(?:i|you)\s+have|are\s+(?:saved|there)|have\s+i\s+saved))?$/, 
+  /^(?:(?:my|the)\s+)?(?:saved\s+|google\s+)?contacts?(?:\s+list)?$/, 
+];
+
+function isContactListQuery(normalized) {
+  if (!/\bcontacts?\b/.test(normalized)) {
+    return false;
+  }
+  if (
+    /\b(?:add|create|save|delete|remove|update|edit|clear|find|search|look\s+up|look\s+for)\b/.test(
+      normalized,
+    )
+  ) {
+    return false;
+  }
+  return CONTACT_LIST_RES.some((pattern) => pattern.test(normalized));
+}
+
 function normalizeText(value) {
   return String(value ?? '')
     .toLowerCase()
@@ -218,6 +261,16 @@ export function parseContactQuestion(text) {
     .trim();
   if (!normalized) {
     return { matched: false };
+  }
+
+  if (isContactListQuery(normalized)) {
+    return {
+      matched: true,
+      list: true,
+      name: '',
+      field: 'all',
+      strict: true,
+    };
   }
 
   const pronoun = normalized.match(
@@ -393,6 +446,9 @@ function pickChoice(text, choices) {
     if (byPhone) {
       return byPhone;
     }
+  }
+  if (NON_CHOICE_WORDS.has(value)) {
+    return null;
   }
   return (
     choices.find((contact) => {
@@ -700,7 +756,13 @@ export function matchContactDirectory(rawPeople, { query, aliases = [] } = {}) {
     }
     let best = directScore(person, value);
     for (const entry of matchedAliasEntries) {
-      if (entry.terms.some((term) => termMatchesPerson(person, term))) {
+      // Only terms that actually match the typed query may add a person. An
+      // unrelated synonym such as "Jeff" must not pull in a different
+      // contact when the query is a full name like "Jeff Andrews".
+      const matchedTerms = entry.terms.filter((term) =>
+        queryMatchesAliasTerm(value, term),
+      );
+      if (matchedTerms.some((term) => termMatchesPerson(person, term))) {
         best = Math.max(best, 4);
       }
     }
@@ -725,7 +787,7 @@ export function matchContactDirectory(rawPeople, { query, aliases = [] } = {}) {
   };
 }
 
-function formatField(contact, field) {
+function formatField(contact, field, { messengerUrl = '' } = {}) {
   const phoneText = contact.phones?.length
     ? contact.phones.join(', ')
     : 'not saved';
@@ -748,12 +810,13 @@ function formatField(contact, field) {
     ? `Relation: ${contact.relations.join(', ')}\n`
     : '';
   const photoText = contact.photoUrl ? 'saved' : 'not saved';
-  return `${contact.name}\nPhone: ${phoneText}\nEmail: ${emailText}\nPhoto: ${photoText}${relationText ? `\n${relationText.trim()}` : ''}`;
+  const messengerText = messengerUrl ? messengerUrl : 'not saved';
+  return `${contact.name}\nPhone: ${phoneText}\nEmail: ${emailText}\nPhoto: ${photoText}\nMessenger: ${messengerText}${relationText ? `\n${relationText.trim()}` : ''}`;
 }
 
 export function formatContactOutcome(
   outcome,
-  { field = 'all', strict = true } = {},
+  { field = 'all', strict = true, messengerLinkFor } = {},
 ) {
   const contacts = Array.isArray(outcome?.contacts) ? outcome.contacts : [];
   const query = String(outcome?.query ?? '').trim();
@@ -764,7 +827,15 @@ export function formatContactOutcome(
     return `I did not find a Google Contact matching "${query}".`;
   }
   if (contacts.length === 1) {
-    return formatField(contacts[0], field);
+    let messengerUrl = '';
+    if (typeof messengerLinkFor === 'function') {
+      try {
+        messengerUrl = String(messengerLinkFor(contacts[0]) ?? '').trim();
+      } catch {
+        messengerUrl = '';
+      }
+    }
+    return formatField(contacts[0], field, { messengerUrl });
   }
   const lines = contacts.map(
     (contact, index) =>
@@ -838,10 +909,35 @@ async function loadAliases(contactAliases) {
  * Model-free contact answer for Slack text and phone. Returns { matched: true,
  * reply } when it can answer, or { matched: false } so the normal brain runs.
  */
+function contactMessengerUrl(contact, messengerLinkFor) {
+  if (typeof messengerLinkFor !== 'function') {
+    return '';
+  }
+  try {
+    const value = messengerLinkFor(contact);
+    return typeof value === 'string' ? value.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+function formatChoiceList(contacts, query) {
+  const lines = contacts.map(
+    (contact, index) =>
+      `${index + 1}. ${contact.name} — Phone: ${
+        contact.phones?.length ? contact.phones.join(', ') : 'not saved'
+      }; Email: ${contact.emails?.length ? contact.emails.join(', ') : 'not saved'}`,
+  );
+  return `More than one Google Contact matches "${query}":\n${lines.join(
+    '\n',
+  )}\n\nWhich one do you mean? Reply with the number or the person's name.`;
+}
+
 export async function answerContactQuick({
   text,
   google,
   contactAliases,
+  messengerLinkFor,
   conversationKey = '',
   timeoutMs = CONTACTS_QUICK_TIMEOUT_MS,
 } = {}) {
@@ -857,11 +953,73 @@ export async function answerContactQuick({
           lastQuery: chosen.name,
           choices: [],
         });
-        return { matched: true, reply: formatField(chosen, memory.field ?? 'all') };
+        return {
+          matched: true,
+          reply: formatField(chosen, memory.field ?? 'all', {
+            messengerUrl: contactMessengerUrl(chosen, messengerLinkFor),
+          }),
+        };
+      }
+      const typed = normalizeName(text);
+      if (NON_CHOICE_WORDS.has(typed)) {
+        // A bare "what" is not a choice. Ask which contact again and keep the
+        // list so the next number or name still works.
+        return {
+          matched: true,
+          reply: formatChoiceList(memory.choices, memory.lastQuery ?? ''),
+        };
       }
       saveMemory(conversationKey, { choices: [] });
     }
     return { matched: false };
+  }
+
+  if (parsed.list) {
+    if (!google || !google.configured) {
+      return { matched: true, reply: GOOGLE_NOT_CONNECTED_REPLY };
+    }
+    let people = [];
+    try {
+      if (typeof google.listContactDirectory === 'function') {
+        people = await withTimeout(
+          google.listContactDirectory({ timeoutMs }),
+          timeoutMs,
+        );
+      }
+    } catch (error) {
+      const reply =
+        typeof error?.userMessage === 'string' && error.userMessage.trim()
+          ? error.userMessage.trim()
+          : CONTACTS_FAILED_REPLY;
+      return { matched: true, reply };
+    }
+    const names = [];
+    for (const raw of Array.isArray(people) ? people : []) {
+      const primary =
+        (Array.isArray(raw?.names) ? raw.names : []).find(
+          (item) => item?.metadata?.primary,
+        ) ?? (Array.isArray(raw?.names) ? raw.names[0] : null);
+      const name = String(
+        primary?.displayName ??
+          [primary?.givenName, primary?.familyName]
+            .filter(Boolean)
+            .join(' ') ??
+          '',
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (name && !names.includes(name)) {
+        names.push(name);
+      }
+    }
+    if (names.length === 0) {
+      return { matched: true, reply: 'I did not find any saved Google Contacts.' };
+    }
+    const cap = 25;
+    const shown = names.slice(0, cap);
+    const lines = shown.map((name, index) => `${index + 1}. ${name}`);
+    const more = names.length > shown.length ? `\nAnd ${names.length - shown.length} more.` : '';
+    return { matched: true, reply: `Google Contacts (${names.length}):\n${lines.join('\n')}${more}` };
   }
 
   if (parsed.pronoun) {
@@ -871,7 +1029,9 @@ export async function answerContactQuick({
     if (memory?.lastContact) {
       return {
         matched: true,
-        reply: formatField(memory.lastContact, parsed.field),
+        reply: formatField(memory.lastContact, parsed.field, {
+          messengerUrl: contactMessengerUrl(memory.lastContact, messengerLinkFor),
+        }),
       };
     }
     if (!memory?.lastQuery) {
@@ -920,7 +1080,12 @@ export async function answerContactQuick({
       field: parsed.field,
       choices: [],
     });
-    return { matched: true, reply: formatField(contacts[0], parsed.field) };
+    return {
+      matched: true,
+      reply: formatField(contacts[0], parsed.field, {
+        messengerUrl: contactMessengerUrl(contacts[0], messengerLinkFor),
+      }),
+    };
   }
 
   saveMemory(conversationKey, {
@@ -934,6 +1099,7 @@ export async function answerContactQuick({
     reply: formatContactOutcome(outcome, {
       field: parsed.field,
       strict: true,
+      messengerLinkFor,
     }),
   };
 }
