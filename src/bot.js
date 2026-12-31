@@ -17,7 +17,13 @@ import {
 } from './project-record.js';
 import { verifyReplyLinks } from './reply-links.js';
 import { parseCalendarQuickQuestion } from './calendar-quick.js';
+import {
+  hasPendingContactChoice,
+  parseContactQuestion,
+} from './contacts.js';
 import { talkLiveBlocks } from './talk-live.js';
+import { isDrivePictureRequest } from './drive-pictures.js';
+import { isMessageSendRequest } from './messaging.js';
 import { isYouTubeLatestQuestion } from './tools.js';
 import {
   isSlackQuickQuestion,
@@ -311,10 +317,14 @@ export function parseProjectRequest(text) {
     return null;
   }
 
-  // Calendar, email, task, contact, lookup, and media play/search jobs stay
-  // with the bot's own tools. This also keeps a mixed tool job plus a song out
-  // of the relay.
-  if (isToolJobRequest(value) || isMediaLookupRequest(value)) {
+  // Calendar, email, task, contact, Drive picture, lookup, and media
+  // play/search jobs stay with the bot's own tools. This also keeps a mixed
+  // tool job plus a song out of the relay.
+  if (
+    isToolJobRequest(value) ||
+    isMediaLookupRequest(value) ||
+    isDrivePictureRequest(value)
+  ) {
     return null;
   }
 
@@ -687,6 +697,8 @@ export async function processSlackEvent(
     history,
     systemCheck,
     linkSummaries,
+    isMessagePending,
+    isPicturePending,
     eventLogger,
     talkLiveUrl,
     talkLiveUserId,
@@ -914,11 +926,16 @@ export async function processSlackEvent(
   // Project requests are relay commands. They do not go to the AI or
   // Dialogflow. Only Slack DMs use them. The relay log keeps the same
   // PROJECT REQUEST row; the user only sees the short confirmation.
-  const projectRequest = message.isDm
-    ? await resolveProjectRequest(messageText, {
-        classifier: projectClassifier,
-      })
-    : null;
+  const pendingPicture =
+    typeof isPicturePending === 'function' &&
+    isPicturePending(message.conversationKey);
+  const pictureRequest = isDrivePictureRequest(messageText) || pendingPicture;
+  const projectRequest =
+    message.isDm && !pictureRequest
+      ? await resolveProjectRequest(messageText, {
+          classifier: projectClassifier,
+        })
+      : null;
   if (projectRequest) {
     // Image attachments go with the request text so the relay gets the file
     // link and not only the words.
@@ -1018,15 +1035,25 @@ export async function processSlackEvent(
   // so the AI tool loop runs them. This also keeps a mixed job like "add a
   // calendar event and attach a song" from being answered as only a song.
   const toolJobRequest = isToolJobRequest(inputText);
-  const mixedToolJob = splitMixedToolJob(inputText);
+  const contactQuick = parseContactQuestion(inputText).matched;
+  const pendingContactChoice = hasPendingContactChoice(message.conversationKey);
+  const messageQuick =
+    isMessageSendRequest(inputText) ||
+    (typeof isMessagePending === 'function' &&
+      isMessagePending(message.conversationKey));
+  const pictureQuick = isDrivePictureRequest(inputText) || pendingPicture;
+  const mixedToolJob = messageQuick || pictureQuick ? null : splitMixedToolJob(inputText);
   const songExtraNote =
     'For the song, I can send a link or make it here as a project request.';
 
-  async function replyToSlack(replyText, comment) {
+  async function replyToSlack(replyText, comment, cardBlocks) {
     if (voiceAnswer) {
       // The clip reads only the answer. Any comment text is also only the
       // answer, with no heard echo.
-      const clipBlocks = talkLiveReplyBlocks(comment ?? replyText);
+      const clipBlocks =
+        Array.isArray(cardBlocks) && cardBlocks.length > 0
+          ? cardBlocks
+          : talkLiveReplyBlocks(comment ?? replyText);
       await sendVoiceClip({
         speech,
         synthesizeVoice,
@@ -1041,7 +1068,10 @@ export async function processSlackEvent(
       });
       return;
     }
-    const blocks = talkLiveReplyBlocks(replyText);
+    const blocks =
+      Array.isArray(cardBlocks) && cardBlocks.length > 0
+        ? cardBlocks
+        : talkLiveReplyBlocks(replyText);
     await postMessage({
       channel: message.channel,
       text: replyText,
@@ -1155,7 +1185,24 @@ export async function processSlackEvent(
       // recent messages before the fast path runs.
       const runSlackFastPath = async (text, options = {}) => {
         const job = isToolJobRequest(text);
-        if (job && !parseCalendarQuickQuestion(text).matched) {
+        const contactRequest =
+          parseContactQuestion(text).matched ||
+          hasPendingContactChoice(message.conversationKey);
+        const messageRequest =
+          isMessageSendRequest(text) ||
+          (typeof isMessagePending === 'function' &&
+            isMessagePending(message.conversationKey));
+        const pictureRequestNow =
+          isDrivePictureRequest(text) ||
+          (typeof isPicturePending === 'function' &&
+            isPicturePending(message.conversationKey));
+        if (
+          job &&
+          !parseCalendarQuickQuestion(text).matched &&
+          !contactRequest &&
+          !messageRequest &&
+          !pictureRequestNow
+        ) {
           return { handled: false, reply: '' };
         }
         let sportsTeam = '';
@@ -1193,6 +1240,7 @@ export async function processSlackEvent(
           slackLinks: true,
           slackPriority: true,
           conversationKey: message.conversationKey,
+          source: 'slack',
           ...(sportsTeam ? { sportsTeam } : {}),
         });
       };
@@ -1222,7 +1270,12 @@ export async function processSlackEvent(
           aiFirst: true,
           quickAnswer: isSlackQuickQuestion(inputText),
           skipDialogflow:
-            (needsSmartAnswer(inputText) || toolJobRequest) &&
+            (needsSmartAnswer(inputText) ||
+              toolJobRequest ||
+              contactQuick ||
+              pendingContactChoice ||
+              messageQuick ||
+              pictureQuick) &&
             !quickDialogflowFirst,
           ...(loadHistory ? { loadHistory } : {}),
           ...(linkSummaries ? { linkSummaries } : {}),
@@ -1287,7 +1340,7 @@ export async function processSlackEvent(
   });
 
   try {
-    await replyToSlack(fallbackReply);
+    await replyToSlack(fallbackReply, undefined, outcome?.blocks);
   } catch (error) {
     logger.error('Slack reply failed: %s', error?.message ?? error);
   }

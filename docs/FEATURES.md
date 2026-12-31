@@ -73,6 +73,72 @@ States used below:
 - **Needs**: Dialogflow ES agent, Google Cloud billing as Dialogflow needs it,
   phone gateway number, `DIALOGFLOW_WEBHOOK_TOKEN` in the server environment.
 
+### Texting, Calling, and Messenger (PC bridge, v1.7.0, calls added in v1.8.0)
+
+- **Needs check**: Mike can ask in Slack text or on a phone call to text a
+  contact through TextNow or message a contact through Messenger. The bot
+  reads the full saved Google Contacts directory (name, all phone numbers,
+  emails) and the Dialogflow `contact` aliases as the send list. There is no
+  hand-typed contacts sheet.
+- **Needs check**: Every send shows the exact contact, target number or chat
+  link, and message text, then waits for `yes`. More than one matching contact
+  asks which one; more than one phone number asks which number. A missing phone
+  or Messenger link is stated plainly. The bot never invents a number or link.
+- **v1.9.0**: A raw number with no saved Google Contact gets the same Slack
+  card with "Information unavailable" and only the number. Call and text cards
+  stay in Slack; the phone path reads the contact name aloud.
+- **Needs check**: The first Messenger send for a contact asks Mike for that
+  chat link once. Valid Messenger or Facebook chat links are saved in the
+  bot's small state store and reused, so Mike does not fill a list by hand.
+- **Needs check**: One request id goes to the bridge for each message. Repeated
+  `yes`, retries, and timeouts cannot send twice. An unclear result says so and
+  offers `check send` or `cancel`.
+- **Needs**: A small bridge app on Mike's Windows PC (`bridge/`), Node.js 20+,
+  Chrome or Edge, manual sign-in to TextNow and Messenger once on that PC, a
+  free ngrok tunnel, and `BRIDGE_URL` plus `BRIDGE_TOKEN` on the server. Keep
+  the PC and bridge window open when sending. No paid server is used.
+
+### v1.8.0 fixes
+
+- **Fixed (needs live check on Mike's PC)**: Drive picture search. When Mike
+  names a Drive folder and asks for a picture (for example `i want a piture of
+  hailey from my google drive`), the bot lists every image file in that folder
+  by mime type, newest first, with no file-name filter. Names such as
+  `Snapchat-1786501133.jpg` and `received_170315560922491.jpeg` now appear. It
+  says "no image files" only when the folder truly has no images.
+- **Needs check**: Drive picture picking uses the saved Google Contact photo.
+  Contact cards now carry the People API `photos` URL for the saved contact.
+  The bot compares that photo with the newest Drive pictures using Gemini
+  vision and picks a match. When the contact has no saved photo, or no match is
+  confirmed, it says so and asks Mike which picture; it never guesses a face.
+- **Needs check**: Calls and texts show an action card in the Slack DM with the
+  contact name, saved photo (or `No photo saved in Google Contacts.`), the
+  action, and the result. The card goes with the confirmation message and the
+  final result. On the phone path the spoken reply includes the contact's
+  name. `call Jeff` and `call my brother` use a new additive `call` channel on
+  the PC bridge (TextNow call button); messages still use the v1.7.0 TextNow
+  and Messenger channels.
+- **Needs check**: The confirmation rule is unchanged: show the exact contact,
+  number or link, and message (or call target), then wait for `yes`. A repeated
+  `yes` cannot send or call twice.
+
+### v1.9.0 fixes
+
+- **Needs check**: When Mike calls or texts a number with no saved Google
+  Contact, the Slack card still shows with **Information unavailable** in place
+  of the name and photo, and only the number being called or texted. The bot
+  never guesses a name.
+- **Working**: Call and text action cards stay in Slack only. On the phone
+  path the bot reads the saved contact name aloud (or the number when there is
+  no contact).
+- **Working**: GitHub Actions workflow `.github/workflows/container-test.yml`
+  runs on every push to any branch and on pull requests. Job 1 is the offline
+  `Dockerfile.test` gate with no network. Job 2 runs live checks with the
+  network on: Render health, phone webhook with "what time is it", Slack
+  `auth.test`, Dialogflow agent reachable, and Google token refresh. It never
+  sends a real message, call, or order. A green run is what allows a push to
+  Render to go live, per Mike's rule.
+
 ### Windows widget (v1.2.0)
 
 - **Needs check**: Floating Windows voice app. Uses `GET /voice/config`,
@@ -196,6 +262,11 @@ States used below:
   in my Drive". The bot lists the folder first, then filters by name or type.
   It remembers the last folder for "that folder". Read only: it never deletes
   or moves files.
+- **Fixed (v1.8.0, needs live check)**: A picture request for a named folder
+  lists every image by mime type, newest first, with no name filter. The direct
+  picture path compares the saved Google Contact photo to the newest pictures
+  when Gemini is set up; with no saved photo or no match it asks which picture
+  and never guesses a face.
 - **Working** (with a valid token, checked live 12/27): file search.
 - **Working scope check (12/29)**: The live Google token already has
   `drive.readonly` and `drive.file`, so no reconnect is needed right now. If a
@@ -222,10 +293,23 @@ States used below:
 
 ### Contacts
 
-- **Broken** (checked live 12/27): Contact lookup returns HTTP 403 "missing
-  the needed scope." The code is ready; the live refresh token needs
-  `contacts.readonly`.
-- **Needs**: Re-consent and a fresh `GOOGLE_REFRESH_TOKEN`.
+- **Fixed (v1.6.0)**: Contact lookup reads all saved Google Contacts, page by
+  page, not just the first 100. It matches full names, partial names (so
+  "Jeff Andrews" finds the saved contact "Jeff"), relations, phone numbers,
+  emails, and the synonyms in the Dialogflow `contact` entity (so "my brother"
+  finds Jeff by phone). The answer lists the saved phone and email and says
+  plainly when a field is not saved. When more than one contact matches, it
+  asks which one is meant and accepts a number or name reply.
+- **Fixed (v1.6.0)**: Contact questions on Slack text and phone use the direct
+  contact lookup before the AI, so Gemini timeouts no longer block them. The
+  AI prompt now says Google Contacts are connected and never to claim it cannot
+  access them.
+- **Scope**: `contacts.readonly` is enough. Other Contacts need the extra
+  `contacts.other.readonly` scope, so that list is not read.
+- **Working with v1.7.0**: The same full Google Contacts lookup is the send
+  list for TextNow texts and Messenger messages. See the PC bridge section.
+- **Added in v1.8.0**: Contact records and action cards carry the saved People
+  API photo URL. Contacts with no saved photo say so plainly.
 
 ### YouTube
 
@@ -433,3 +517,8 @@ live agent has 2,000 intents and 3,017 training phrases (3,013 unique).
    so the first message or call can be slow while it wakes.
 5. The Windows widget and Android app must be tried on Mike's PC and phone after
    this change.
+6. The v1.7.0 PC bridge needs a live check on Mike's PC: sign in to TextNow
+   and Messenger, start the bridge and free ngrok tunnel, set `BRIDGE_URL` and
+   `BRIDGE_TOKEN` on the server, and send one test text and one Messenger
+   message. The TextNow and Messenger page selectors may need a small update
+   if either site changes its layout.

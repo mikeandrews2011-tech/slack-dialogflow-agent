@@ -13,3 +13,5 @@ Dockerfile
 .dockerignore
 case11-voice-widget/node_modules
 case11-voice-widget/dist
+bridge/node_modules
+bridge/data

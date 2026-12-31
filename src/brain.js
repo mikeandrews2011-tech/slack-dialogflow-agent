@@ -454,7 +454,7 @@ export async function answerMessage({
 
   async function tryFastAnswer() {
     if (typeof fastPath !== 'function') {
-      return '';
+      return null;
     }
     const entries = memory?.get(memoryKey) ?? [];
     try {
@@ -466,12 +466,17 @@ export async function answerMessage({
         conversationKey: memoryKey,
       });
       if (fastOutcome?.handled && fastOutcome.reply) {
-        return String(fastOutcome.reply);
+        return {
+          reply: String(fastOutcome.reply),
+          ...(Array.isArray(fastOutcome.blocks)
+            ? { blocks: fastOutcome.blocks }
+            : {}),
+        };
       }
     } catch (error) {
       logger.error('Slack fast path failed: %s', error?.message ?? error);
     }
-    return '';
+    return null;
   }
 
   // Tool requests skip Dialogflow set answers and go straight to the AI.
@@ -480,11 +485,12 @@ export async function answerMessage({
     // A quick calendar read can still use the fast path even when the tool
     // classifier marked the message as a tool job.
     if (aiFirst) {
-      const fastReply = await tryFastAnswer();
-      if (fastReply) {
-        remember(fastReply);
+      const fastOutcome = await tryFastAnswer();
+      if (fastOutcome?.reply) {
+        remember(fastOutcome.reply);
         return {
-          reply: fastReply,
+          reply: fastOutcome.reply,
+          ...(fastOutcome.blocks ? { blocks: fastOutcome.blocks } : {}),
           handled: false,
           dialogflowFailed: false,
           modelFailed: false,
@@ -559,11 +565,12 @@ export async function answerMessage({
 
     // 2. Fast paths: time/date, cached weather, cached news, cached sports,
     // YouTube latest, calendar today/next, and plain arithmetic.
-    const fastReply = await tryFastAnswer();
-    if (fastReply) {
-      remember(fastReply);
+    const fastOutcome = await tryFastAnswer();
+    if (fastOutcome?.reply) {
+      remember(fastOutcome.reply);
       return {
-        reply: fastReply,
+        reply: fastOutcome.reply,
+        ...(fastOutcome.blocks ? { blocks: fastOutcome.blocks } : {}),
         handled: false,
         dialogflowFailed: false,
         modelFailed: false,

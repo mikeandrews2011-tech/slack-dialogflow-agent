@@ -466,21 +466,41 @@ export function createGoogleClient({
     }
   }
 
-  async function listDriveFolderFiles(folderId, { maxResults = 100 } = {}) {
+  async function listDriveFolderFiles(
+    folderId,
+    { maxResults = 100, orderBy = 'modifiedTime desc' } = {},
+  ) {
     const id = String(folderId ?? '').trim();
     if (!id) {
       return { files: [], nextPageToken: null };
     }
     const escapedId = id.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-    const limit = Math.min(Math.max(Number(maxResults) || 100, 1), 100);
-    return driveFetch(DRIVE_API, {
-      query: {
-        q: `'${escapedId}' in parents and trashed = false`,
-        pageSize: String(limit),
-        fields: 'nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink)',
-        orderBy: 'name',
-      },
-    });
+    const limit = Math.min(Math.max(Number(maxResults) || 100, 1), 500);
+    const files = [];
+    let pageToken = '';
+    for (let page = 0; page < 10 && files.length < limit; page += 1) {
+      const data = await driveFetch(DRIVE_API, {
+        query: {
+          q: `'${escapedId}' in parents and trashed = false`,
+          pageSize: String(Math.min(100, limit - files.length)),
+          fields:
+            'nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink,thumbnailLink)',
+          orderBy: orderBy || 'modifiedTime desc',
+          ...(pageToken ? { pageToken } : {}),
+        },
+      });
+      const list = Array.isArray(data?.files) ? data.files : [];
+      files.push(...list);
+      pageToken =
+        typeof data?.nextPageToken === 'string' ? data.nextPageToken : '';
+      if (!pageToken) {
+        break;
+      }
+    }
+    return {
+      files: files.slice(0, limit),
+      nextPageToken: pageToken || null,
+    };
   }
 
   function normalizeYouTubeVideo(item) {
@@ -971,13 +991,167 @@ export function createGoogleClient({
       });
     },
 
-    async listContacts({ pageSize = 1, personFields = 'names' } = {}) {
+    async listContacts({ pageSize = 1, personFields = 'names,photos' } = {}) {
       return apiFetch(PEOPLE_API, {
         query: {
           personFields,
           pageSize: String(pageSize),
         },
       });
+    },
+
+    /** Download one Drive file for photo comparison. Read only. */
+    async downloadDriveFile({
+      fileId,
+      maxBytes = 4 * 1024 * 1024,
+      timeoutMs: callTimeout,
+    } = {}) {
+      const id = String(fileId ?? '').trim();
+      if (!id) {
+        throw new Error('A Drive file id is required.');
+      }
+      const token = await refreshAccessToken();
+      const url =
+        `${DRIVE_API}/${encodeURIComponent(id)}?alt=media`;
+      let response;
+      try {
+        response = await fetchImpl(url, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(
+            Number.isFinite(callTimeout) && callTimeout > 0
+              ? callTimeout
+              : DRIVE_FETCH_TIMEOUT_MS,
+          ),
+        });
+      } catch (error) {
+        throw driveUserError(
+          userError(
+            `Google Drive download failed: ${error?.message ?? error}`,
+            'Google could not be reached right now. Please try again.',
+          ),
+        );
+      }
+      if (!response.ok) {
+        const raw = await response.text().catch(() => '');
+        const info = parseGoogleError(raw);
+        logger.error?.(
+          'Google Drive download failed: %s',
+          JSON.stringify({ httpStatus: response.status, ...info }),
+        );
+        throw driveUserError(apiError(response.status, info));
+      }
+      const declared = Number(response.headers?.get?.('content-length'));
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        throw new Error('Drive image is too large.');
+      }
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.length === 0 || bytes.length > maxBytes) {
+        throw new Error(
+          bytes.length === 0 ? 'Drive image is empty.' : 'Drive image is too large.',
+        );
+      }
+      return {
+        bytes,
+        mimeType:
+          String(response.headers?.get?.('content-type') ?? 'image/jpeg')
+            .split(';')[0]
+            .trim() || 'image/jpeg',
+      };
+    },
+
+    /** Fetch a Google-hosted image URL, such as a People photo or Drive thumbnail. */
+    async fetchImage(url, { maxBytes = 4 * 1024 * 1024 } = {}) {
+      let parsed;
+      try {
+        parsed = new URL(String(url ?? '').trim());
+      } catch {
+        throw new Error('Image URL is not valid.');
+      }
+      const host = parsed.hostname.toLowerCase();
+      const allowed =
+        parsed.protocol === 'https:' &&
+        (host === 'googleusercontent.com' ||
+          host.endsWith('.googleusercontent.com') ||
+          host === 'google.com' ||
+          host.endsWith('.google.com'));
+      if (!allowed) {
+        throw new Error('Image URL is not a Google image host.');
+      }
+      let token = '';
+      if (configured) {
+        try {
+          token = await refreshAccessToken();
+        } catch {
+          token = '';
+        }
+      }
+      const attempts = token
+        ? [{ Authorization: `Bearer ${token}` }, {}]
+        : [{}];
+      let response = null;
+      for (const headers of attempts) {
+        try {
+          response = await fetchImpl(parsed.toString(), {
+            headers,
+            signal: AbortSignal.timeout(DRIVE_FETCH_TIMEOUT_MS),
+          });
+        } catch (error) {
+          throw new Error(`Image download failed: ${error?.message ?? error}`);
+        }
+        if (response.ok || response.status === 429 || response.status >= 500) {
+          break;
+        }
+      }
+      if (!response?.ok) {
+        throw new Error(`Image download returned HTTP ${response?.status ?? 0}.`);
+      }
+      const declared = Number(response.headers?.get?.('content-length'));
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        throw new Error('Image is too large.');
+      }
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.length === 0 || bytes.length > maxBytes) {
+        throw new Error(bytes.length === 0 ? 'Image is empty.' : 'Image is too large.');
+      }
+      return {
+        bytes,
+        mimeType:
+          String(response.headers?.get?.('content-type') ?? 'image/jpeg')
+            .split(';')[0]
+            .trim() || 'image/jpeg',
+      };
+    },
+
+    /** Read saved Google Contacts, following every page token. */
+    async listContactDirectory({
+      maxContacts = 1000,
+      maxPages = 10,
+      timeoutMs: callTimeout,
+    } = {}) {
+      const people = [];
+      let pageToken = '';
+      for (let page = 0; page < maxPages; page += 1) {
+        const data = await apiFetch(PEOPLE_API, {
+          query: {
+            personFields:
+              'names,nicknames,emailAddresses,phoneNumbers,relations,photos',
+            pageSize: '100',
+            sortOrder: 'FIRST_NAME_ASCENDING',
+            ...(pageToken ? { pageToken } : {}),
+          },
+          ...(Number.isFinite(callTimeout) && callTimeout > 0
+            ? { timeoutMs: callTimeout }
+            : {}),
+        });
+        const list = Array.isArray(data?.connections) ? data.connections : [];
+        people.push(...list);
+        pageToken =
+          typeof data?.nextPageToken === 'string' ? data.nextPageToken : '';
+        if (!pageToken || people.length >= maxContacts) {
+          break;
+        }
+      }
+      return people.slice(0, maxContacts);
     },
 
     async searchContacts({ query }) {
@@ -987,7 +1161,8 @@ export function createGoogleClient({
       }
       const data = await apiFetch(PEOPLE_API, {
         query: {
-          personFields: 'names,nicknames,emailAddresses,phoneNumbers,relations',
+          personFields:
+            'names,nicknames,emailAddresses,phoneNumbers,relations,photos',
           pageSize: '100',
           sortOrder: 'FIRST_NAME_ASCENDING',
         },
@@ -1053,13 +1228,17 @@ export function createGoogleClient({
         if (!score) {
           continue;
         }
+        const photoEntry = (Array.isArray(person?.photos) ? person.photos : [])
+          .find((item) => item?.url && item?.default !== true);
         results.push({
           score,
           name: displayName || [given, family].filter(Boolean).join(' ') || nicknames[0] || 'Contact',
+          resourceName: String(person?.resourceName ?? '').trim(),
           givenName: given,
           emails: (person?.emailAddresses ?? []).map((item) => String(item?.value ?? '').trim()).filter(Boolean),
           phones: (person?.phoneNumbers ?? []).map((item) => String(item?.value ?? '').trim()).filter(Boolean),
           relations: relations.map((item) => item.label).filter(Boolean),
+          photoUrl: photoEntry ? String(photoEntry.url).trim() : '',
         });
       }
       return results

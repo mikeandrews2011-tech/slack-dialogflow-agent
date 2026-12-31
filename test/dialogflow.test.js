@@ -89,6 +89,48 @@ test('synthesizeVoice returns null on failure, timeout, or empty text', async ()
   assert.ok(VOICE_SYNTH_TIMEOUT_MS >= 5000 && VOICE_SYNTH_TIMEOUT_MS <= 8000);
 });
 
+test('getContactAliases reads the contact entity once and caches it', async () => {
+  const calls = [];
+  const entityClient = {
+    async listEntityTypes(request) {
+      calls.push(request);
+      return [
+        [
+          {
+            displayName: 'contact',
+            entities: [
+              {
+                value: 'Jeff Andrews',
+                synonyms: ['Jeff', 'brother', '630-696-3304'],
+              },
+            ],
+          },
+        ],
+      ];
+    },
+  };
+  const service = createDialogflowService({
+    projectId: 'demo-project',
+    client: {
+      projectAgentSessionPath(projectId, sessionId) {
+        return `projects/${projectId}/agent/sessions/${sessionId}`;
+      },
+    },
+    entityClient,
+  });
+
+  const aliases = await service.getContactAliases();
+  assert.deepEqual(aliases, [
+    { value: 'Jeff Andrews', synonyms: ['Jeff', 'brother', '630-696-3304'] },
+  ]);
+  assert.deepEqual(calls[0], {
+    parent: 'projects/demo-project/agent',
+    pageSize: 100,
+  });
+  await service.getContactAliases();
+  assert.equal(calls.length, 1);
+});
+
 test('stripSpeakPrefix removes the trigger words and colon', () => {
   assert.equal(SPEAK_INTENT_NAME, 'Speak Text For Voice');
   assert.equal(stripSpeakPrefix('speak this text: Hello there.'), 'Hello there.');

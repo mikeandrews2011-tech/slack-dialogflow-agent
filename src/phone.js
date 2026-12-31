@@ -27,6 +27,7 @@ import {
 } from './sports.js';
 import { parseArithmeticQuestion } from './arithmetic.js';
 import { parseCalendarQuickQuestion } from './calendar-quick.js';
+import { hasPendingContactChoice, parseContactQuestion } from './contacts.js';
 import { CHICAGO_TIME_ZONE, isYouTubeLatestQuestion } from './tools.js';
 import {
   DEFAULT_WEATHER_CITY,
@@ -233,6 +234,7 @@ export function isSlackQuickQuestion(text) {
     parseSportsQuestion(normalized).matched ||
     isYouTubeLatestQuestion(raw) ||
     parseCalendarQuickQuestion(raw).matched ||
+    parseContactQuestion(raw).matched ||
     parseArithmeticQuestion(raw).matched
   );
 }
@@ -477,6 +479,9 @@ export async function runPhoneFastPath({
   readNews,
   youtubeLatestLookup,
   calendarLookup,
+  messageLookup,
+  pictureLookup,
+  contactLookup,
   history = [],
   userId = '',
   readSports = () => ({ fresh: false, hasData: false, ageMs: null, items: [] }),
@@ -485,6 +490,7 @@ export async function runPhoneFastPath({
   lastGameLookup = lookupLastGame,
   sportsTeam = '',
   conversationKey = '',
+  source = '',
   stationListStore = null,
   logger = console,
 } = {}) {
@@ -524,6 +530,70 @@ export async function runPhoneFastPath({
   }
   if (isMorningQuestion(normalized)) {
     return { handled: true, reply: formatMorningReply(now()) };
+  }
+
+  // Drive picture lookup and its numbered choice follow-ups. It lists every
+  // image in the named folder by mime type and never guesses a face.
+  if (typeof pictureLookup === 'function') {
+    try {
+      const picture = await pictureLookup(raw, {
+        conversationKey,
+        history,
+        userId,
+      });
+      if (picture?.handled && picture.reply) {
+        return {
+          handled: true,
+          reply: String(picture.reply),
+          ...(Array.isArray(picture.blocks) ? { blocks: picture.blocks } : {}),
+        };
+      }
+    } catch (error) {
+      logger?.error?.('Drive picture path failed: %s', error?.message ?? error);
+    }
+  }
+
+  // Text, Messenger, and call requests and their yes/no/link follow-ups go
+  // through the direct PC bridge path, never the AI.
+  if (typeof messageLookup === 'function') {
+    try {
+      const outgoing = await messageLookup(raw, {
+        conversationKey,
+        history,
+        userId,
+      });
+      if (outgoing?.handled && outgoing.reply) {
+        return {
+          handled: true,
+          reply: String(outgoing.reply),
+          ...(source !== 'phone' && Array.isArray(outgoing.blocks)
+            ? { blocks: outgoing.blocks }
+            : {}),
+        };
+      }
+    } catch (error) {
+      logger?.error?.('Message send path failed: %s', error?.message ?? error);
+    }
+  }
+
+  // Saved Google Contacts: phone, email, and name questions answer without
+  // Dialogflow or Gemini, so they cannot time out or refuse the lookup.
+  if (
+    typeof contactLookup === 'function' &&
+    (parseContactQuestion(raw).matched || hasPendingContactChoice(conversationKey))
+  ) {
+    try {
+      const contact = await contactLookup(raw, {
+        conversationKey,
+        history,
+        userId,
+      });
+      if (contact?.matched && contact.reply) {
+        return { handled: true, reply: String(contact.reply) };
+      }
+    } catch (error) {
+      logger?.error?.('Contact lookup failed: %s', error?.message ?? error);
+    }
   }
 
   const weather = parseWeatherQuestion(normalized);

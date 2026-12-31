@@ -8,6 +8,7 @@ import { createLinkSummaries } from './links.js';
 import { createMapsService } from './maps.js';
 import { createReminderService, formatReminderText } from './reminders.js';
 import { createStateStore } from './state-store.js';
+import { createMessagingService } from './messaging.js';
 import { createTranslateService } from './translate.js';
 import { createWebBrowser } from './web.js';
 import { createProjectRequestClassifier } from './bot.js';
@@ -122,6 +123,8 @@ function loadConfig(env = process.env) {
     googleRefreshToken: env.GOOGLE_REFRESH_TOKEN?.trim() || undefined,
     googleRedirectUri:
       env.GOOGLE_REDIRECT_URI?.trim() || DEFAULT_GOOGLE_REDIRECT_URI,
+    bridgeUrl: env.BRIDGE_URL?.trim() || '',
+    bridgeToken: env.BRIDGE_TOKEN?.trim() || '',
   };
 }
 
@@ -221,6 +224,17 @@ function main() {
   const stateStore = createStateStore({
     file: process.env.BOT_STATE_FILE?.trim() || 'data/bot-state.json',
   });
+  const messaging = createMessagingService({
+    google,
+    contactAliases:
+      typeof dialogflow.getContactAliases === 'function'
+        ? () => dialogflow.getContactAliases()
+        : undefined,
+    store: stateStore,
+    bridgeUrl: config.bridgeUrl,
+    bridgeToken: config.bridgeToken,
+    logger: console,
+  });
   const maps = createMapsService({
     apiKey:
       process.env.GOOGLE_MAPS_API_KEY?.trim() ||
@@ -267,6 +281,10 @@ function main() {
       todoStore: createTodoStore(),
       stationListStore,
       google,
+      contactAliases:
+        typeof dialogflow.getContactAliases === 'function'
+          ? () => dialogflow.getContactAliases()
+          : undefined,
       maps,
       translator,
       reminderService,
@@ -317,6 +335,7 @@ function main() {
     backupAi,
     eventLogger,
     google,
+    messaging,
     googleAuth: {
       clientId: config.googleClientId,
       clientSecret: config.googleClientSecret,
@@ -410,6 +429,11 @@ function main() {
       config.dialogflowWebhookToken
         ? 'Phone webhook on: POST /dialogflow-webhook (token required).'
         : 'Phone webhook off. Set DIALOGFLOW_WEBHOOK_TOKEN to turn on /dialogflow-webhook.',
+    );
+    console.log(
+      messaging.configured
+        ? `Text/Messenger sends on via PC bridge: ${config.bridgeUrl}`
+        : 'Text/Messenger sends off. Set BRIDGE_URL and BRIDGE_TOKEN, and start the bridge on Mike\'s PC.',
     );
     console.log(
       eventLogger.enabled

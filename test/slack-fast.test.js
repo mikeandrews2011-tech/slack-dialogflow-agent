@@ -5,6 +5,8 @@ import test from 'node:test';
 
 import { createApp } from '../src/app.js';
 import { createPreloadCache } from '../src/cache.js';
+import { createMessagingService } from '../src/messaging.js';
+import { createStateStore } from '../src/state-store.js';
 import { NEWS_STALE_REPLY } from '../src/phone.js';
 import {
   SPORTS_SERVICE_FAILED_REPLY,
@@ -23,6 +25,7 @@ async function startSlackServer({
   webhookOptions = {},
   dialogflowResult,
   google,
+  messaging,
 } = {}) {
   const calls = {
     detectIntentDetailed: [],
@@ -78,6 +81,7 @@ async function startSlackServer({
     ai: aiService,
     backupAi: backupService,
     ...(google ? { google } : {}),
+    ...(messaging ? { messaging } : {}),
     webhookOptions,
     eventLogger: { logEvent: (event) => events.push(event) },
     postMessage: async (message) => {
@@ -372,6 +376,100 @@ test('Slack calendar today and next answers in the fast path with Google Calenda
   assert.equal(calendarCalls.length, 2);
   assert.equal(ctx.calls.ai.length, 0);
   assert.equal(ctx.calls.detectIntentDetailed.length, 2);
+});
+
+test('Slack contact questions answer from Google Contacts without the AI', async (t) => {
+  const google = {
+    configured: true,
+    async listContactDirectory() {
+      return [
+        {
+          names: [{ displayName: 'Jeff', givenName: 'Jeff' }],
+          phoneNumbers: [{ value: '+16306963304' }],
+        },
+      ];
+    },
+  };
+  const ctx = await startSlackServer({
+    ai: async () => {
+      throw new Error('AI should not answer contact questions.');
+    },
+    google,
+    webhookOptions: { now: () => new Date('2026-12-26T20:05:00Z') },
+  });
+  t.after(ctx.close);
+
+  const result = await timedSlack(ctx, 'whats jeff andrews phone number');
+  assert.match(result.reply, /\+16306963304/);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
+});
+
+test('Slack text and Messenger sends confirm first and call the PC bridge once without the AI', async (t) => {
+  const bridgeCalls = [];
+  const bridge = {
+    configured: true,
+    async send(payload) {
+      bridgeCalls.push(payload);
+      return { ok: true, sent: true, duplicate: false };
+    },
+    async status() {
+      return { found: true, status: 'sent', sent: true };
+    },
+  };
+  const messaging = createMessagingService({
+    google: {
+      configured: true,
+      async listContactDirectory() {
+        return [
+          {
+            resourceName: 'people/c123456',
+            names: [{ displayName: 'Jeff', givenName: 'Jeff' }],
+            phoneNumbers: [{ value: '+16306963304' }],
+          },
+        ];
+      },
+    },
+    contactAliases: async () => [
+      { value: 'Jeff Andrews', synonyms: ['Jeff Andrews', 'Jeff', 'brother'] },
+    ],
+    store: createStateStore(),
+    bridge,
+    logger: silentLogger,
+  });
+  const ctx = await startSlackServer({
+    ai: async () => {
+      throw new Error('AI should not answer send requests.');
+    },
+    google: {
+      configured: true,
+      async listContactDirectory() {
+        return [
+          {
+            names: [{ displayName: 'Jeff', givenName: 'Jeff' }],
+            phoneNumbers: [{ value: '+16306963304' }],
+          },
+        ];
+      },
+    },
+    messaging,
+  });
+  t.after(ctx.close);
+
+  const asked = await timedSlack(
+    ctx,
+    'text Jeff Andrews saying I am running late',
+  );
+  assert.match(asked.reply, /Send this text to Jeff Andrews at \+16306963304\?/);
+  assert.equal(bridgeCalls.length, 0);
+
+  const sent = await timedSlack(ctx, 'yes');
+  assert.match(sent.reply, /Sent to Jeff Andrews on TextNow\./);
+  assert.equal(bridgeCalls.length, 1);
+  assert.equal(bridgeCalls[0].body, 'I am running late');
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
 });
 
 test('Slack strong Dialogflow answer still comes before the fast paths', async (t) => {

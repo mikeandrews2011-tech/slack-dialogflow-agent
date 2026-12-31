@@ -10,9 +10,10 @@ COPY test ./test
 COPY scripts ./scripts
 COPY tools ./tools
 COPY downloads ./downloads
+COPY bridge ./bridge
 COPY case11-voice-widget ./case11-voice-widget
 
 ENV NODE_ENV=test
 
-# Server suite first, then the voice widget tests. Run with the network off.
-CMD ["sh", "-c", "npm test && cd case11-voice-widget && npm test"]
+# Server suite, then the PC bridge tests, then the voice widget tests. Run with the network off.
+CMD ["sh", "-c", "npm test && npm --prefix bridge test && cd case11-voice-widget && npm test"]
