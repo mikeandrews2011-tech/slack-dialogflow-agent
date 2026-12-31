@@ -8,6 +8,7 @@ import { createStateStore } from './state-store.js';
 
 export const PICTURE_CHOICE_TTL_MS = 10 * 60 * 1000;
 export const MAX_SLACK_PICTURE_BYTES = 10 * 1024 * 1024;
+const PLURAL_MAX_PICTURES = 3;
 const PICTURE_CHOICE_PREFIX = 'pictureChoice:';
 const MAX_COMPARE_IMAGES = 12;
 
@@ -42,8 +43,7 @@ function cleanText(value) {
 
 function cleanName(value) {
   return cleanText(value)
-    .replace(/^["']|["']$/g, '')
-    .replace(/[?!.,]+$/g, '')
+    .replace(/^[\["']+|[\[\]"'?!.,;:]+$/g, '')
     .replace(/^(?:the|a|an)\s+/i, '')
     .trim();
 }
@@ -178,16 +178,24 @@ function askWhichPicture(name, folderName, images, reason = '') {
 export function parseDrivePictureQuestion(text) {
   const raw = cleanText(text);
   if (!raw) {
-    return { matched: false, name: '' };
+    return { matched: false, name: '', plural: false };
   }
   const pictureWord =
     '(?:piture|pictur|picture|pictures|photo|photos|image|images|pic|pics)';
   const hasDrive = /\bdrive\b/i.test(raw);
   const hasPicture = new RegExp(`\\b${pictureWord}\\b`, 'i').test(raw);
+  const createsPicture = CREATE_PICTURE_RE.test(raw);
   const eventRequest =
-    !CREATE_PICTURE_RE.test(raw) && PICTURE_REQUEST_PREFIX_RE.test(raw);
-  if (!hasPicture || (!hasDrive && !eventRequest)) {
-    return { matched: false, name: '' };
+    !createsPicture && PICTURE_REQUEST_PREFIX_RE.test(raw);
+  const standaloneRequest =
+    !createsPicture &&
+    new RegExp(
+      `^\\s*(?:the\\s+|some\\s+|newest\\s+)?${pictureWord}s?\\s+of\\s+(?!(?:a|an|the|some|this|that)\\b).+$`,
+      'i',
+    ).test(raw);
+  const plural = /\b(?:pictures|photos|images|pics)\b/i.test(raw);
+  if (!hasPicture || (!hasDrive && !eventRequest && !standaloneRequest)) {
+    return { matched: false, name: '', plural: false };
   }
   const patterns = [];
   if (hasDrive) {
@@ -210,6 +218,27 @@ export function parseDrivePictureQuestion(text) {
       ),
     );
   }
+  // Slack show/send/see picture requests, singular or plural, such as
+  // "show me pictures of hailey", "pictures of shyler", "send me a photo of
+  // hailey", and "i want to see hailey photos". Plain make/create requests
+  // stay out. "find a picture ..." is not included so web lookups stay AI.
+  if (!createsPicture) {
+    const verb = '(?:show|send|get|give|see|view)';
+    patterns.push(
+      new RegExp(
+        `\\b${verb}\\b(?:\\s+me)?(?:\\s+(?:a|an|some|the|newest))?\\s+${pictureWord}s?\\s+(?:of|for)\\s+(.+)$`,
+        'i',
+      ),
+      new RegExp(
+        `\\b${verb}\\b(?:\\s+me)?\\s+(.+?)\\s+${pictureWord}s?\\b`,
+        'i',
+      ),
+      new RegExp(
+        `^\\s*(?:the\\s+|some\\s+|newest\\s+)?${pictureWord}s?\\s+of\\s+(.+)$`,
+        'i',
+      ),
+    );
+  }
   for (const pattern of patterns) {
     const match = raw.match(pattern);
     if (!match) {
@@ -226,9 +255,9 @@ export function parseDrivePictureQuestion(text) {
     ) {
       continue;
     }
-    return { matched: true, name };
+    return { matched: true, name, plural };
   }
-  return { matched: false, name: '' };
+  return { matched: false, name: '', plural: false };
 }
 
 export function isDrivePictureRequest(text) {
@@ -583,6 +612,95 @@ export function createDrivePictureService({
     };
   }
 
+  async function sendNewestPictures({
+    conversationKey,
+    name,
+    folderName,
+    images,
+  }) {
+    saveChoices(conversationKey, name, folderName, images);
+    const candidates = images.filter(isSlackPictureFile);
+    if (candidates.length === 0) {
+      const newest = images[0];
+      const link = driveFileLink(newest);
+      return {
+        handled: true,
+        reply:
+          `The folder "${folderName}" has image files, but none are jpg, png, gif, or webp, so Slack cannot show them as pictures.` +
+          (link ? ` Here is the newest file link: ${link}` : ''),
+      };
+    }
+    const attachments = [];
+    const sent = [];
+    const failures = [];
+    let lastError = null;
+    for (const file of candidates) {
+      if (attachments.length >= PLURAL_MAX_PICTURES) {
+        break;
+      }
+      try {
+        const prepared = await prepareImage(file);
+        attachments.push(pictureAttachment(file, prepared));
+        sent.push({ file, prepared });
+      } catch (error) {
+        lastError = error;
+        failures.push({ file, error });
+        logger?.warn?.(
+          'Drive picture could not be prepared for %s: %s',
+          file?.name ?? file?.id ?? 'picture',
+          error?.message ?? error,
+        );
+      }
+    }
+    if (attachments.length === 0) {
+      const newest = candidates[0];
+      const fileName = cleanText(newest?.name) || 'the picture';
+      const link = driveFileLink(newest);
+      const reasonText =
+        lastError?.code === 'too_large'
+          ? `The newest pictures in the "${folderName}" folder are too large for Slack and have no usable thumbnail, so I could not post them.`
+          : lastError?.code === 'unsupported'
+            ? `The folder "${folderName}" has no jpg, png, gif, or webp pictures that Slack can show.`
+            : `I could not download "${fileName}" from Google Drive, so I could not post it in Slack.`;
+      return {
+        handled: true,
+        reply:
+          reasonText +
+          (link
+            ? ` Here is the newest file link: ${link}`
+            : ` Newest file: ${fileName}.`),
+      };
+    }
+    const fileNames = sent.map(
+      ({ file, prepared }) => cleanText(file?.name) || prepared.filename,
+    );
+    const moreCount = images.length - sent.length;
+    const moreNote = moreCount > 0 ? ' More are in the folder.' : '';
+    const thumbnailNoteText = sent.some(
+      ({ prepared }) => prepared.usedThumbnail,
+    )
+      ? ' Some pictures are too large for Slack, so I sent the Drive thumbnails.'
+      : '';
+    const intro =
+      fileNames.length === 1
+        ? `Here is the newest picture in the "${folderName}" folder: ${fileNames[0]}.`
+        : `Here are the newest pictures in the "${folderName}" folder: ${fileNames.join(', ')}.`;
+    let failureNote = '';
+    if (failures.length > 0) {
+      const failed = failures.map(({ file }) => {
+        const failedName = cleanText(file?.name) || 'a picture';
+        const failedLink = driveFileLink(file);
+        return failedLink ? `${failedName} (${failedLink})` : failedName;
+      });
+      failureNote = ` I could not download ${failed.join(', ')}.`;
+    }
+    return {
+      handled: true,
+      reply: `${intro}${moreNote}${thumbnailNoteText}${failureNote}`,
+      images: attachments,
+    };
+  }
+
   async function chooseWithPhoto({
     conversationKey,
     contact,
@@ -784,6 +902,17 @@ export function createDrivePictureService({
         handled: true,
         reply: `The folder "${folderName}" has ${allFiles.length} files, but no image files.`,
       };
+    }
+
+    // Plural show/send/see requests post up to three of the newest real images
+    // from the folder. They keep folder order and never use a bare link list.
+    if (parsed.plural) {
+      return sendNewestPictures({
+        conversationKey,
+        name,
+        folderName,
+        images,
+      });
     }
 
     if (contactLookupFailed) {

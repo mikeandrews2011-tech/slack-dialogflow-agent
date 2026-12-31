@@ -1053,39 +1053,82 @@ export async function processSlackEvent(
   const songExtraNote =
     'For the song, I can send a link or make it here as a project request.';
 
-  async function replyToSlack(replyText, comment, cardBlocks, image) {
-    if (image && image.bytes?.length) {
-      const imageLink = image.link ? ` Here is the file link: ${image.link}` : '';
+  async function replyToSlack(replyText, comment, cardBlocks, image, images) {
+    const attachments = Array.isArray(images)
+      ? images.filter((item) => item?.bytes?.length)
+      : image?.bytes?.length
+        ? [image]
+        : [];
+    if (attachments.length > 0) {
+      const links = attachments
+        .map((item) => item.link)
+        .filter(Boolean);
+      const linkText = links.length
+        ? ` ${links.length === 1 ? 'Here is the file link:' : 'File links:'} ${links.join(' ')}`
+        : '';
       if (typeof uploadFile === 'function') {
-        try {
-          await uploadFile({
-            channel: message.channel,
-            threadTs: message.threadTs,
-            filename: image.filename || 'picture.jpg',
-            title: image.title || image.filename || 'Drive picture',
-            content: Buffer.isBuffer(image.bytes)
-              ? image.bytes
-              : Buffer.from(image.bytes),
-            contentType: image.contentType || 'image/jpeg',
-            initialComment: replyText,
-          });
-          return;
-        } catch (error) {
-          logger.error(
-            'Slack picture upload failed: %s',
-            error?.message ?? error,
-          );
+        const failures = [];
+        let uploaded = 0;
+        for (const attachment of attachments) {
+          try {
+            await uploadFile({
+              channel: message.channel,
+              threadTs: message.threadTs,
+              filename: attachment.filename || 'picture.jpg',
+              title:
+                attachment.title || attachment.filename || 'Drive picture',
+              content: Buffer.isBuffer(attachment.bytes)
+                ? attachment.bytes
+                : Buffer.from(attachment.bytes),
+              contentType: attachment.contentType || 'image/jpeg',
+              ...(uploaded === 0 ? { initialComment: replyText } : {}),
+            });
+            uploaded += 1;
+          } catch (error) {
+            logger.error(
+              'Slack picture upload failed: %s',
+              error?.message ?? error,
+            );
+            failures.push(attachment);
+          }
+        }
+        if (uploaded === 0) {
+          const failureLine =
+            attachments.length === 1
+              ? 'I could not post the picture in Slack.'
+              : 'I could not post the pictures in Slack.';
           await postMessage({
             channel: message.channel,
-            text: `${replyText}\nI could not post the picture in Slack.${imageLink}`,
+            text: `${replyText}\n${failureLine}${linkText}`,
             threadTs: message.threadTs,
           });
           return;
         }
+        if (failures.length > 0) {
+          const failedLinks = failures
+            .map((item) => item.link)
+            .filter(Boolean);
+          const failedLinkText = failedLinks.length
+            ? ` ${failedLinks.length === 1 ? 'Here is the file link:' : 'File links:'} ${failedLinks.join(' ')}`
+            : '';
+          const failedNames = failures
+            .map((item) => item.title || item.filename || 'a picture')
+            .join(', ');
+          await postMessage({
+            channel: message.channel,
+            text: `I could not post ${failedNames} in Slack.${failedLinkText}`,
+            threadTs: message.threadTs,
+          });
+        }
+        return;
       }
+      const failureLine =
+        attachments.length === 1
+          ? 'I could not post the picture in Slack.'
+          : 'I could not post the pictures in Slack.';
       await postMessage({
         channel: message.channel,
-        text: `${replyText}\nI could not post the picture in Slack.${imageLink}`,
+        text: `${replyText}\n${failureLine}${linkText}`,
         threadTs: message.threadTs,
       });
       return;
@@ -1391,6 +1434,7 @@ export async function processSlackEvent(
       undefined,
       outcome?.blocks,
       outcome?.image,
+      outcome?.images,
     );
   } catch (error) {
     logger.error('Slack reply failed: %s', error?.message ?? error);

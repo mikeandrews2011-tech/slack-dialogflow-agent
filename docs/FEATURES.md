@@ -139,6 +139,18 @@ States used below:
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
 
+### v1.12.0 fixes
+
+- **Working**: Slack show/send/see picture requests, singular or plural, now post
+  real image files into the Slack DM and never a bare link list. Examples:
+  "show me pictures of hailey", "pictures of shyler", "send me a photo of
+  hailey", and "i want to see hailey photos". A plural request posts up to the
+  3 newest pictures from the named folder as separate uploads, with one short
+  caption line that names the folder and the file names, and says more are in
+  the folder. A singular request keeps the newest-picture behavior and offers
+  other pictures. Folder order stays newest first with all images and no name
+  filter. The 10 MB thumbnail handling stays. The phone path stays text only.
+
 ### v1.11.0 fixes
 
 - **Working**: Version and update questions ("what version are you", "what

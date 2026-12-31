@@ -472,6 +472,9 @@ export async function answerMessage({
             ? { blocks: fastOutcome.blocks }
             : {}),
           ...(fastOutcome.image ? { image: fastOutcome.image } : {}),
+          ...(Array.isArray(fastOutcome.images)
+            ? { images: fastOutcome.images }
+            : {}),
         };
       }
     } catch (error) {
@@ -493,6 +496,9 @@ export async function answerMessage({
           reply: fastOutcome.reply,
           ...(fastOutcome.blocks ? { blocks: fastOutcome.blocks } : {}),
           ...(fastOutcome.image ? { image: fastOutcome.image } : {}),
+          ...(Array.isArray(fastOutcome.images)
+            ? { images: fastOutcome.images }
+            : {}),
           handled: false,
           dialogflowFailed: false,
           modelFailed: false,
@@ -574,6 +580,9 @@ export async function answerMessage({
         reply: fastOutcome.reply,
         ...(fastOutcome.blocks ? { blocks: fastOutcome.blocks } : {}),
         ...(fastOutcome.image ? { image: fastOutcome.image } : {}),
+        ...(Array.isArray(fastOutcome.images)
+          ? { images: fastOutcome.images }
+          : {}),
         handled: false,
         dialogflowFailed: false,
         modelFailed: false,

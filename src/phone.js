@@ -561,6 +561,11 @@ export async function runPhoneFastPath({
           ...(source !== 'phone' && picture.image
             ? { image: picture.image }
             : {}),
+          ...(source !== 'phone' &&
+          Array.isArray(picture.images) &&
+          picture.images.length > 0
+            ? { images: picture.images }
+            : {}),
         };
       }
     } catch (error) {
