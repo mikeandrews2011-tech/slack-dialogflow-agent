@@ -386,16 +386,26 @@ export function createApp({
         }
         return drive ?? { handled: false, reply: '' };
       },
-      contactLookup: (question, options = {}) =>
-        answerContactQuick({
+      contactLookup: async (question, options = {}) => {
+        if (typeof messaging?.loadLinks === 'function') {
+          try {
+            await messaging.loadLinks();
+          } catch {
+            // Saved links are optional for a contact answer.
+          }
+        }
+        return answerContactQuick({
           text: question,
           google: googleClient,
           contactAliases:
             typeof dialogflow?.getContactAliases === 'function'
               ? () => dialogflow.getContactAliases()
               : undefined,
+          messengerLinkFor: (contact) =>
+            messaging?.getMessengerLink?.(contact)?.url ?? '',
           ...options,
-        }),
+        });
+      },
       stationListStore,
       readSports: () => preloadCache.readSports(),
       sportsFetch: (opts) => preloadCache.getSports(opts),

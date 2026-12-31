@@ -31,30 +31,30 @@ test('version questions match the supported phrases only', () => {
 test('version reply reads package.json and the Render commit', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.17.0',
+      version: '1.18.0',
       latestChange:
-        "Pasted Messenger links send the waiting message, and names match only the saved contact.",
+        "Contact cards show saved Messenger links, Facebook means Messenger, and google contacts lists names fast.",
     },
     env: { RENDER_GIT_COMMIT: FULL_SHA },
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.17.0.\nLive on Render, commit 0ed9b62.\nLatest change: Pasted Messenger links send the waiting message, and names match only the saved contact.',
+    'CASE11 bot v1.18.0.\nLive on Render, commit 0ed9b62.\nLatest change: Contact cards show saved Messenger links, Facebook means Messenger, and google contacts lists names fast.',
   );
 });
 
 test('version reply says the version without a commit when none is set', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.17.0',
+      version: '1.18.0',
       latestChange:
-        "Pasted Messenger links send the waiting message, and names match only the saved contact.",
+        "Contact cards show saved Messenger links, Facebook means Messenger, and google contacts lists names fast.",
     },
     env: {},
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.17.0.\nLatest change: Pasted Messenger links send the waiting message, and names match only the saved contact.',
+    'CASE11 bot v1.18.0.\nLatest change: Contact cards show saved Messenger links, Facebook means Messenger, and google contacts lists names fast.',
   );
   assert.doesNotMatch(reply, /commit/i);
 });
@@ -71,7 +71,7 @@ test('phone fast path answers version questions as text only from the build', as
     assert.equal(outcome.handled, true);
     assert.equal(
       outcome.reply,
-      'CASE11 bot v1.17.0.\nLive on Render, commit 0ed9b62.\nLatest change: Pasted Messenger links send the waiting message, and names match only the saved contact.',
+      'CASE11 bot v1.18.0.\nLive on Render, commit 0ed9b62.\nLatest change: Contact cards show saved Messenger links, Facebook means Messenger, and google contacts lists names fast.',
     );
     assert.equal(outcome.image, undefined);
     assert.equal(outcome.blocks, undefined);
@@ -82,7 +82,7 @@ test('phone fast path answers version questions as text only from the build', as
       conversationKey: 'D-1',
     });
     assert.equal(changed.handled, true);
-    assert.match(changed.reply, /^CASE11 bot v1\.17\.0\./);
+    assert.match(changed.reply, /^CASE11 bot v1\.18\.0\./);
   } finally {
     if (saved === undefined) {
       delete process.env.RENDER_GIT_COMMIT;

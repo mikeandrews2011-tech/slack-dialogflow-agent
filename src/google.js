@@ -875,8 +875,8 @@ export function createGoogleClient({
       return { id: file.id, name: file.name ?? raw };
     },
 
-    async readSheet({ spreadsheetId, sheet }) {
-      const range = sheet ? `${sheet}!A1:Z20` : 'A1:Z20';
+    async readSheet({ spreadsheetId, sheet, range: customRange }) {
+      const range = customRange || (sheet ? `${sheet}!A1:Z20` : 'A1:Z20');
       return apiFetch(
         `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}`,
         { query: { majorDimension: 'ROWS' } },
