@@ -19,7 +19,7 @@ const PNG_BYTES = Buffer.from([
 test('Drive picture parser accepts the misspelled piture request', () => {
   assert.deepEqual(
     parseDrivePictureQuestion('i want a piture of hailey from my google drive'),
-    { matched: true, name: 'hailey' },
+    { matched: true, name: 'hailey', plural: false },
   );
   assert.equal(
     parseDrivePictureQuestion('i want a picture of aiden from my google drive').name,
@@ -27,11 +27,33 @@ test('Drive picture parser accepts the misspelled piture request', () => {
   );
   assert.deepEqual(
     parseDrivePictureQuestion('i need a pic of hailey at aidens birthday'),
-    { matched: true, name: 'hailey' },
+    { matched: true, name: 'hailey', plural: false },
   );
   assert.equal(parseDrivePictureQuestion('make me a picture of a cat').matched, false);
   assert.equal(
     parseDrivePictureQuestion('make me a picture of a cat at the beach').matched,
+    false,
+  );
+});
+
+test('Drive picture parser accepts singular and plural show, send, and see wording', () => {
+  const cases = [
+    ['show me pictures of hailey]', 'hailey', true],
+    ['show me pictures of shyler', 'shyler', true],
+    ['pictures of shyler', 'shyler', true],
+    ['send me a photo of hailey', 'hailey', false],
+    ['i want to see hailey photos', 'hailey', true],
+    ['show me a picture of hailey', 'hailey', false],
+  ];
+  for (const [text, name, plural] of cases) {
+    assert.deepEqual(
+      parseDrivePictureQuestion(text),
+      { matched: true, name, plural },
+      text,
+    );
+  }
+  assert.equal(
+    parseDrivePictureQuestion('find a picture of Jeff Andrews in Minnesota').matched,
     false,
   );
 });
@@ -188,6 +210,70 @@ test('Drive picture picks the matching picture and returns the real image', asyn
   assert.equal(outcome.image.link, 'https://drive.google.com/file/d/new/view');
   assert.ok(outcome.image.bytes.length > 0);
   assert.equal(outcome.image.bytes.subarray(0, 3).toString('hex'), 'ffd8ff');
+});
+
+test('plural show pictures request posts up to the 3 newest real images', async () => {
+  const files = [
+    {
+      id: 'one',
+      name: 'oldest.jpg',
+      mimeType: 'image/jpeg',
+      size: '1000',
+      modifiedTime: '2026-01-01T00:00:00Z',
+      webViewLink: 'https://drive.google.com/file/d/one/view',
+    },
+    {
+      id: 'four',
+      name: 'newest.jpg',
+      mimeType: 'image/jpeg',
+      size: '1000',
+      modifiedTime: '2026-12-04T00:00:00Z',
+      webViewLink: 'https://drive.google.com/file/d/four/view',
+    },
+    {
+      id: 'two',
+      name: 'third.jpg',
+      mimeType: 'image/jpeg',
+      size: '1000',
+      modifiedTime: '2026-12-02T00:00:00Z',
+      webViewLink: 'https://drive.google.com/file/d/two/view',
+    },
+    {
+      id: 'three',
+      name: 'second.jpg',
+      mimeType: 'image/jpeg',
+      size: '1000',
+      modifiedTime: '2026-12-03T00:00:00Z',
+      webViewLink: 'https://drive.google.com/file/d/three/view',
+    },
+  ];
+  const service = createDrivePictureService({
+    google: fakeGoogle({ contacts: [], files }),
+    logger: silentLogger,
+  });
+
+  const outcome = await service.handle('show me pictures of hailey]', {
+    conversationKey: 'D-plural',
+  });
+  assert.equal(outcome.handled, true);
+  assert.equal(outcome.image, undefined);
+  assert.equal(outcome.images.length, 3);
+  assert.deepEqual(
+    outcome.images.map((item) => item.filename),
+    ['newest.jpg', 'second.jpg', 'third.jpg'],
+  );
+  assert.match(
+    outcome.reply,
+    /Here are the newest pictures in the "Hailey" folder: newest\.jpg, second\.jpg, third\.jpg\./,
+  );
+  assert.match(outcome.reply, /More are in the folder\./);
+  assert.doesNotMatch(outcome.reply, /drive\.google\.com\/file/);
+  for (const attachment of outcome.images) {
+    assert.equal(
+      attachment.bytes.subarray(0, 3).toString('hex'),
+      'ffd8ff',
+    );
+  }
 });
 
 test('Drive picture sends the newest picture when no contact photo is saved', async () => {
@@ -390,4 +476,78 @@ test('Phone fast path drops the image and keeps only the text reply', async () =
   });
   assert.equal(slack.handled, true);
   assert.equal(slack.image.filename, 'pic.jpg');
+});
+
+test('Phone fast path drops plural images and Slack keeps the image list', async () => {
+  const image = {
+    filename: 'pic.jpg',
+    contentType: 'image/jpeg',
+    bytes: JPEG_BYTES,
+  };
+  const pictureLookup = async () => ({
+    handled: true,
+    reply:
+      'Here are the newest pictures in the "Hailey" folder: a.jpg, b.jpg. More are in the folder.',
+    images: [image, image],
+  });
+
+  const phone = await runPhoneFastPath({
+    text: 'show me pictures of hailey',
+    pictureLookup,
+    conversationKey: 'call-1',
+    source: 'phone',
+  });
+  assert.equal(phone.handled, true);
+  assert.match(phone.reply, /More are in the folder/);
+  assert.equal(phone.images, undefined);
+  assert.equal(phone.image, undefined);
+
+  const slack = await runPhoneFastPath({
+    text: 'show me pictures of hailey',
+    pictureLookup,
+    conversationKey: 'D-1',
+    source: 'slack',
+  });
+  assert.equal(slack.handled, true);
+  assert.equal(slack.images.length, 2);
+});
+
+test('plural show pictures download failure falls back to the newest file link', async () => {
+  const files = [
+    {
+      id: 'broken-new',
+      name: 'broken-new.jpg',
+      mimeType: 'image/jpeg',
+      modifiedTime: '2026-12-02T00:00:00Z',
+      webViewLink: 'https://drive.google.com/file/d/broken-new/view',
+    },
+    {
+      id: 'broken-old',
+      name: 'broken-old.jpg',
+      mimeType: 'image/jpeg',
+      modifiedTime: '2026-12-01T00:00:00Z',
+      webViewLink: 'https://drive.google.com/file/d/broken-old/view',
+    },
+  ];
+  const service = createDrivePictureService({
+    google: fakeGoogle({
+      contacts: [],
+      files,
+      downloadDriveFile() {
+        throw new Error('network down');
+      },
+    }),
+    logger: silentLogger,
+  });
+
+  const outcome = await service.handle('pictures of shyler', {
+    conversationKey: 'D-plural-fail',
+  });
+  assert.equal(outcome.handled, true);
+  assert.equal(outcome.images, undefined);
+  assert.match(outcome.reply, /I could not download "broken-new\.jpg" from Google Drive/);
+  assert.match(
+    outcome.reply,
+    /https:\/\/drive\.google\.com\/file\/d\/broken-new\/view/,
+  );
 });

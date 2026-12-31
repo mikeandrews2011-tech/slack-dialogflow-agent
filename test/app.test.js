@@ -1222,6 +1222,109 @@ test('Slack version questions answer from the running build before Dialogflow', 
   assert.equal(ctx.calls.postMessage.length, 1);
   assert.equal(
     ctx.calls.postMessage[0].text,
-    'CASE11 bot v1.11.0.\nLive on Render, commit 0ed9b62.\nLatest change: Google Drive photos now post as real images in Slack.',
+    'CASE11 bot v1.12.0.\nLive on Render, commit 0ed9b62.\nLatest change: Show pictures requests now post up to three real images in Slack.',
+  );
+});
+
+test('Slack plural show pictures uploads up to three real images with one caption', async (t) => {
+  const imageBytes = Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+  ]);
+  const caption =
+    'Here are the newest pictures in the "Hailey" folder: a.jpg, b.jpg, c.jpg. More are in the folder.';
+  const makeImage = (name) => ({
+    filename: name,
+    title: name,
+    bytes: imageBytes,
+    contentType: 'image/jpeg',
+    link: `https://drive.google.com/file/d/${name}/view`,
+  });
+  const pictureService = {
+    isPending: () => false,
+    async handle() {
+      return {
+        handled: true,
+        reply: caption,
+        images: [makeImage('a.jpg'), makeImage('b.jpg'), makeImage('c.jpg')],
+      };
+    },
+  };
+  const ctx = await startTestServer({ pictureService });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-pic-plural-1', text: 'show me pictures of hailey]' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.detectIntent.length, 0);
+  assert.equal(ctx.calls.uploadFile.length, 3);
+  assert.deepEqual(
+    ctx.calls.uploadFile.map((upload) => upload.filename),
+    ['a.jpg', 'b.jpg', 'c.jpg'],
+  );
+  for (const upload of ctx.calls.uploadFile) {
+    assert.equal(upload.channel, 'D1');
+    assert.deepEqual(upload.content, imageBytes);
+  }
+  assert.equal(ctx.calls.uploadFile[0].initialComment, caption);
+  assert.equal(ctx.calls.uploadFile[1].initialComment, undefined);
+  assert.equal(ctx.calls.uploadFile[2].initialComment, undefined);
+  assert.equal(ctx.calls.postMessage.length, 0);
+});
+
+test('Slack plural picture upload failure falls back to the file links', async (t) => {
+  const caption =
+    'Here are the newest pictures in the "Hailey" folder: a.jpg, b.jpg. More are in the folder.';
+  const pictureService = {
+    isPending: () => false,
+    async handle() {
+      return {
+        handled: true,
+        reply: caption,
+        images: [
+          {
+            filename: 'a.jpg',
+            title: 'a.jpg',
+            bytes: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+            contentType: 'image/jpeg',
+            link: 'https://drive.google.com/file/d/a/view',
+          },
+          {
+            filename: 'b.jpg',
+            title: 'b.jpg',
+            bytes: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+            contentType: 'image/jpeg',
+            link: 'https://drive.google.com/file/d/b/view',
+          },
+        ],
+      };
+    },
+  };
+  const ctx = await startTestServer({
+    pictureService,
+    uploadFile: async () => {
+      throw new Error('missing_scope');
+    },
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-pic-plural-fail-1', text: 'show me pictures of hailey' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.uploadFile.length, 2);
+  assert.equal(ctx.calls.postMessage.length, 1);
+  assert.match(ctx.calls.postMessage[0].text, /I could not post the pictures in Slack/);
+  assert.match(
+    ctx.calls.postMessage[0].text,
+    /https:\/\/drive\.google\.com\/file\/d\/a\/view/,
+  );
+  assert.match(
+    ctx.calls.postMessage[0].text,
+    /https:\/\/drive\.google\.com\/file\/d\/b\/view/,
   );
 });

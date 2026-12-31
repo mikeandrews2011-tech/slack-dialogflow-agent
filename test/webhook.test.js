@@ -1253,9 +1253,9 @@ test('phone webhook answers version questions without Dialogflow or the AI', asy
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.deepEqual(Object.keys(data), ['fulfillmentText', 'fulfillmentMessages']);
-  assert.match(data.fulfillmentText, /CASE11 bot v1\.11\.0\./);
+  assert.match(data.fulfillmentText, /CASE11 bot v1\.12\.0\./);
   assert.match(data.fulfillmentText, /Live on Render, commit 0ed9b62\./);
-  assert.match(data.fulfillmentText, /Latest change: Google Drive photos now post as real images in Slack\./);
+  assert.match(data.fulfillmentText, /Latest change: Show pictures requests now post up to three real images in Slack\./);
   assert.deepEqual(data.fulfillmentMessages, [
     {
       platform: 'TELEPHONY',
