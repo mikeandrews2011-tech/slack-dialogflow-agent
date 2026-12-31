@@ -15,7 +15,7 @@ jobs:
       - name: Download and apply patch
         run: |
           set -euo pipefail
-          curl -fsSL 'https://tmpfiles.org/dl/weeUAHMKUQnw/v116.patch.gz' -o /tmp/v116.patch.gz
+          curl -fsSL 'https://tmpfiles.org/dl/1798700603.cecdab5f4311259c/weeUAHMKUQnw/v116.patch.gz' -o /tmp/v116.patch.gz
           echo '8c9143bdb87f49e1f0424018efba91874f51ebee718e964a07c962543b897ba8  /tmp/v116.patch.gz' | sha256sum -c -
           gzip -dc /tmp/v116.patch.gz | git apply --index
           git rm .github/workflows/apply-v116.yml
