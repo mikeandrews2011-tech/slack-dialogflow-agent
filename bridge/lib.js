@@ -9,7 +9,7 @@ import {
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const BRIDGE_VERSION = '1.7.0';
+export const BRIDGE_VERSION = '1.8.0';
 
 const MESSENGER_HOSTS = new Set([
   'messenger.com',

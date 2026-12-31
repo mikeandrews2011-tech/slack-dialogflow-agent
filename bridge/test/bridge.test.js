@@ -7,6 +7,11 @@ import test from 'node:test';
 
 import { createBridgeServer } from '../server.js';
 import { isMessengerUrl, validateSendRequest } from '../lib.js';
+import {
+  createTextNowDriver,
+  NEW_MESSAGE_SELECTORS,
+  RECIPIENT_SELECTORS,
+} from '../drivers/textnow.js';
 
 const TOKEN = 'test-bridge-token';
 
@@ -88,7 +93,7 @@ test('bridge rejects a missing token and sends one message once for one request 
 
   const health = await fetch(`${bridge.baseUrl}/health`);
   assert.equal(health.status, 200);
-  assert.equal((await health.json()).version, '1.7.0');
+  assert.equal((await health.json()).version, '1.8.0');
 
   const denied = await postSend(bridge.baseUrl, payload(), '');
   assert.equal(denied.status, 401);
@@ -221,4 +226,120 @@ test('bridge status reports sent and missing request ids', async (t) => {
     headers: { 'x-bridge-token': TOKEN },
   });
   assert.equal((await missing.json()).found, false);
+});
+
+test('TextNow driver looks for the New Text button and fails fast with a clear error', async () => {
+  assert.ok(NEW_MESSAGE_SELECTORS.includes('button:has-text("New Text")'));
+  assert.ok(NEW_MESSAGE_SELECTORS.includes('button[aria-label="New Text"]'));
+  assert.ok(
+    RECIPIENT_SELECTORS.includes('input[placeholder*="name or number" i]'),
+  );
+
+  const tried = [];
+  const page = {
+    setDefaultTimeout() {},
+    async goto() {},
+    url: () => 'https://www.textnow.com/messaging',
+    async waitForTimeout() {},
+    locator(selector) {
+      tried.push(selector);
+      const locator = {
+        first: () => locator,
+        async isVisible() {
+          return false;
+        },
+        async waitFor() {
+          throw new Error('not visible');
+        },
+      };
+      return locator;
+    },
+  };
+  const driver = createTextNowDriver({
+    dataDir: '/tmp/unused',
+    getPageImpl: async () => page,
+  });
+  const started = Date.now();
+  await assert.rejects(
+    () =>
+      driver.send({
+        to: { name: 'Jeff', phone: '+16306963304' },
+        body: 'hello there',
+      }),
+    /Could not find the TextNow New Text or new message button/,
+  );
+  assert.ok(Date.now() - started < 1000);
+  assert.ok(tried.includes('button:has-text("New Text")'));
+});
+
+test('TextNow driver clicks New Text, fills the recipient and composer, and sends', async () => {
+  let clickedNewText = false;
+  let filledRecipient = '';
+  let filledBody = '';
+  let clickedSend = false;
+  const visible = new Set([
+    'button:has-text("New Text")',
+    'input[placeholder*="name or number" i]',
+    'textarea[placeholder*="message" i]',
+    'button[aria-label*="Send" i]',
+  ]);
+  const page = {
+    setDefaultTimeout() {},
+    async goto() {},
+    url: () => 'https://www.textnow.com/messaging',
+    async waitForTimeout() {},
+    locator(selector) {
+      const locator = {
+        first: () => locator,
+        async isVisible() {
+          return visible.has(selector);
+        },
+        async waitFor() {
+          if (!visible.has(selector)) {
+            throw new Error('not visible');
+          }
+        },
+        async click() {
+          if (selector === 'button:has-text("New Text")') {
+            clickedNewText = true;
+          }
+          if (selector === 'button[aria-label*="Send" i]') {
+            clickedSend = true;
+          }
+        },
+        async fill(value) {
+          if (selector.startsWith('input')) {
+            filledRecipient = value;
+          }
+          if (selector.startsWith('textarea')) {
+            filledBody = value;
+          }
+        },
+        async evaluate() {
+          return 'textarea';
+        },
+      };
+      return locator;
+    },
+    keyboard: {
+      async press() {},
+      async insertText() {},
+    },
+    getByText() {
+      return { async count() { return 1; } };
+    },
+  };
+  const driver = createTextNowDriver({
+    dataDir: '/tmp/unused',
+    getPageImpl: async () => page,
+  });
+  const result = await driver.send({
+    to: { name: 'Jeff', phone: '+16306963304' },
+    body: 'hello there',
+  });
+  assert.equal(result.verified, true);
+  assert.equal(clickedNewText, true);
+  assert.equal(filledRecipient, '+16306963304');
+  assert.equal(filledBody, 'hello there');
+  assert.equal(clickedSend, true);
 });

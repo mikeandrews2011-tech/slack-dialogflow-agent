@@ -472,6 +472,81 @@ test('Slack text and Messenger sends confirm first and call the PC bridge once w
   assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
 });
 
+test('Slack send waits past the short reply deadline and posts a working note first', async (t) => {
+  const bridgeCalls = [];
+  const bridge = {
+    configured: true,
+    async send(payload) {
+      bridgeCalls.push(payload);
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+      return { ok: true, sent: true, duplicate: false };
+    },
+    async status() {
+      return { found: true, status: 'sent', sent: true };
+    },
+  };
+  const messaging = createMessagingService({
+    google: {
+      configured: true,
+      async listContactDirectory() {
+        return [
+          {
+            resourceName: 'people/c123456',
+            names: [{ displayName: 'Jeff', givenName: 'Jeff' }],
+            phoneNumbers: [{ value: '+16306963304' }],
+          },
+        ];
+      },
+    },
+    contactAliases: async () => [
+      { value: 'Jeff Andrews', synonyms: ['Jeff Andrews', 'Jeff', 'brother'] },
+    ],
+    store: createStateStore(),
+    bridge,
+    logger: silentLogger,
+  });
+  const ctx = await startSlackServer({
+    ai: async () => {
+      throw new Error('AI should not answer send requests.');
+    },
+    google: {
+      configured: true,
+      async listContactDirectory() {
+        return [
+          {
+            names: [{ displayName: 'Jeff', givenName: 'Jeff' }],
+            phoneNumbers: [{ value: '+16306963304' }],
+          },
+        ];
+      },
+    },
+    messaging,
+    webhookOptions: { slackReplyDeadlineMs: 800 },
+  });
+  t.after(ctx.close);
+
+  const asked = await timedSlack(
+    ctx,
+    'text Jeff Andrews saying I am running late',
+  );
+  assert.match(asked.reply, /Send this text to Jeff Andrews at \+16306963304\?/);
+  assert.equal(bridgeCalls.length, 0);
+
+  const sent = await timedSlack(ctx, 'yes');
+  assert.equal(sent.reply, 'Sent to Jeff Andrews on TextNow.');
+  assert.ok(sent.elapsed >= 1100, `send took ${sent.elapsed} ms`);
+  assert.equal(bridgeCalls.length, 1);
+  assert.match(
+    ctx.calls.postMessage.find((item) =>
+      /Sending the text to Jeff Andrews on TextNow through the PC bridge/.test(
+        item.text,
+      ),
+    )?.text ?? '',
+    /about 90 seconds/,
+  );
+  assert.equal(ctx.calls.postMessage.at(-1).text, sent.reply);
+});
+
 test('Slack strong Dialogflow answer still comes before the fast paths', async (t) => {
   const ctx = await startSlackServer({
     dialogflowResult: {

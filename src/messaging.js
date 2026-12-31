@@ -17,7 +17,9 @@ export const BRIDGE_NOT_CONFIGURED_REPLY =
   'The PC bridge is not set up yet. Add BRIDGE_URL and BRIDGE_TOKEN on the server, and start the bridge on your PC.';
 export const MESSAGING_TTL_MS = 10 * 60 * 1000;
 export const MAX_MESSAGE_BODY_CHARS = 1000;
-export const DEFAULT_BRIDGE_TIMEOUT_MS = 10000;
+// A real TextNow send opens the page and checks the chat, so allow about 90
+// seconds. The phone path still answers right away and checks in background.
+export const DEFAULT_BRIDGE_TIMEOUT_MS = 90000;
 export const PHONE_BRIDGE_WAIT_MS = 1500;
 
 const MESSAGING_STATE_PREFIX = 'messaging:';
@@ -649,6 +651,18 @@ function confirmResult(draft, prefix = '') {
   };
 }
 
+function buildWorkingReply(draft) {
+  const unavailable = isInformationUnavailableContact(draft?.contact);
+  const name = unavailable ? draft.phone : draft.contact?.name ?? 'the contact';
+  if (draft?.channel === 'call') {
+    return `Calling ${name} through the PC bridge now. This can take up to about 90 seconds. I will not call twice. Say "check send" to check.`;
+  }
+  if (draft?.channel === 'messenger') {
+    return `Sending the Messenger message to ${name} through the PC bridge now. This can take up to about 90 seconds. I will not send it twice. Say "check send" to check.`;
+  }
+  return `Sending the text to ${name} on TextNow through the PC bridge now. This can take up to about 90 seconds. I will not send it twice. Say "check send" to check.`;
+}
+
 function buildChoiceReply(contacts, query) {
   const lines = contacts.map(
     (contact, index) =>
@@ -907,7 +921,7 @@ export function createMessagingService({
     return bridgeTimeoutMs;
   }
 
-  async function runSend(conversationKey, state, source) {
+  async function runSend(conversationKey, state, source, { notify } = {}) {
     const draft = state.draft;
     const isCall = draft.channel === 'call';
     writeState(conversationKey, { ...state, mode: 'sending', draft });
@@ -924,6 +938,14 @@ export function createMessagingService({
     const infoUnavailable = isInformationUnavailableContact(draft.contact);
     const name = infoUnavailable ? draft.phone : draft.contact.name;
     const callTarget = infoUnavailable ? name : `${name} at ${draft.phone}`;
+
+    if (source !== 'phone' && typeof notify === 'function') {
+      try {
+        await notify(buildWorkingReply(draft));
+      } catch {
+        // A missing progress note must not stop the send.
+      }
+    }
 
     const sendPromise = (async () => {
       let result;
@@ -1224,7 +1246,7 @@ export function createMessagingService({
     };
   }
 
-  async function retryUnknown(conversationKey, state, source) {
+  async function retryUnknown(conversationKey, state, source, { notify } = {}) {
     const draft = state.draft;
     const label = channelLabel(draft.channel);
     const name = isInformationUnavailableContact(draft.contact)
@@ -1234,6 +1256,13 @@ export function createMessagingService({
       return { handled: true, reply: BRIDGE_NOT_CONFIGURED_REPLY };
     }
     writeState(conversationKey, { ...state, mode: 'sending', draft });
+    if (source !== 'phone' && typeof notify === 'function') {
+      try {
+        await notify(buildWorkingReply(draft));
+      } catch {
+        // A missing progress note must not stop the send.
+      }
+    }
     let result;
     try {
       result = await bridgeClient.send(
@@ -1291,7 +1320,7 @@ export function createMessagingService({
     };
   }
 
-  async function handleLocked(text, { conversationKey, source = 'slack' } = {}) {
+  async function handleLocked(text, { conversationKey, source = 'slack', notify } = {}) {
     const raw = textValue(text);
     if (!raw || !conversationKey) {
       return { handled: false, reply: '' };
@@ -1355,7 +1384,7 @@ export function createMessagingService({
         return checkSend(conversationKey, state, source);
       }
       if (isSendNow(raw)) {
-        return retryUnknown(conversationKey, state, source);
+        return retryUnknown(conversationKey, state, source, { notify });
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
@@ -1492,7 +1521,7 @@ export function createMessagingService({
         return { handled: true, reply: 'Canceled. I did not send it.' };
       }
       if (isYes(raw)) {
-        const result = await runSend(conversationKey, state, source);
+        const result = await runSend(conversationKey, state, source, { notify });
         return {
           handled: true,
           reply: result.reply,
