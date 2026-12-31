@@ -1089,6 +1089,32 @@ const TRANSLATE_TOOL_DECLARATION = {
   },
 };
 
+const MESSAGE_TOOL_DECLARATION = {
+  name: 'message_send',
+  description:
+    'Send a text on TextNow or a Messenger message to a saved Google Contact. Use this tool for every request to text or message someone, even when the user leaves out words like saying. Pass the contact name the user typed, the channel, and the message body when known. It asks for a missing body, channel, or Messenger link. For Mike in his Slack direct message it sends right away with no confirmation step; never ask the user to confirm a text or Messenger message.',
+  parameters: {
+    type: 'OBJECT',
+    properties: {
+      contact: {
+        type: 'STRING',
+        description: 'The name of the person to message, as the user typed it.',
+      },
+      channel: {
+        type: 'STRING',
+        description:
+          'textnow for a text message, or messenger for a Facebook Messenger message. Leave empty when unclear.',
+      },
+      body: {
+        type: 'STRING',
+        description:
+          'The exact message text to send. Leave empty when the user did not give it.',
+      },
+    },
+    required: ['contact'],
+  },
+};
+
 const LINK_TOOL_DECLARATIONS = [
   {
     name: 'link_summary',
@@ -1211,6 +1237,7 @@ export function createToolbox({
   reminderService,
   linkSummaries,
   stateStore,
+  messaging,
   ownerSlackUserId = 'UCPJ17CKW',
   youtubeTranscript = fetchYouTubeTranscript,
   now = () => new Date(),
@@ -2779,6 +2806,36 @@ export function createToolbox({
         return { result: formatReminderConfirmation(reminder, timeZone), direct: true };
       }
 
+      case 'message_send': {
+        if (!messaging || typeof messaging.request !== 'function') {
+          return {
+            result: 'Texting and Messenger are not set up right now.',
+            direct: true,
+          };
+        }
+        const contact = collapse(args?.contact ?? args?.name ?? '', 80);
+        if (!contact) {
+          return { result: 'Who should I message?', direct: true };
+        }
+        const outcome = await messaging.request({
+          query: contact,
+          channel: collapse(args?.channel ?? '', 40),
+          body: String(args?.body ?? '').trim().slice(0, 1000),
+          conversationKey: context?.conversationKey || userId || '',
+          source:
+            typeof context?.source === 'string' && context.source
+              ? context.source
+              : 'tool',
+          isDm: context?.isDm === true,
+          userId,
+          notify: context?.notify,
+        });
+        return {
+          result: String(outcome?.reply || 'I could not send that right now.'),
+          direct: true,
+        };
+      }
+
       case 'link_summary': {
         const url = String(args?.url ?? args?.link ?? '').trim();
         if (!url) {
@@ -2924,6 +2981,9 @@ export function createToolbox({
       ...(maps ? [MAPS_TOOL_DECLARATION] : []),
       ...(translator ? [TRANSLATE_TOOL_DECLARATION] : []),
       ...(linkSummaries ? LINK_TOOL_DECLARATIONS : []),
+      ...(messaging && typeof messaging.request === 'function'
+        ? [MESSAGE_TOOL_DECLARATION]
+        : []),
     ],
 
     handleConfirmation,
