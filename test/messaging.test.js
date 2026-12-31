@@ -6,6 +6,7 @@ import {
   BRIDGE_NOT_CONFIGURED_REPLY,
   createMessagingService,
   DEFAULT_BRIDGE_TIMEOUT_MS,
+  hasMessengerChatLink,
   isMessageSendRequest,
   normalizeMessengerUrl,
   parseCallRequest,
@@ -558,6 +559,109 @@ test('Slack keeps action cards and the phone path keeps only the spoken contact 
   assert.equal(phone.handled, true);
   assert.match(phone.reply, /Call Jeff Andrews at \+16306963304\?/);
   assert.equal(phone.blocks, undefined);
+});
+
+test('Slack wrapped Messenger e2ee link is saved for the contact and sent on Messenger', async () => {
+  const wrapped = '<https://www.messenger.com/e2ee/t/7895966793757937|Messenger>';
+  assert.equal(
+    normalizeMessengerUrl(wrapped),
+    'https://www.messenger.com/e2ee/t/7895966793757937',
+  );
+  assert.equal(hasMessengerChatLink(wrapped), true);
+  assert.equal(hasMessengerChatLink('https://m.me/jeffandrews'), true);
+  assert.equal(hasMessengerChatLink('<https://example.com/page|Page>'), false);
+
+  const { messaging, bridge } = makeService();
+  const needLink = await messaging.handle(
+    'message Jeff Andrews on Messenger saying happy birthday',
+    { conversationKey: 'D-e2ee' },
+  );
+  assert.match(needLink.reply, /I do not have a Messenger chat link saved for Jeff Andrews/);
+
+  const saved = await messaging.handle(wrapped, {
+    conversationKey: 'D-e2ee',
+  });
+  assert.match(saved.reply, /Saved the Messenger link for Jeff Andrews/);
+  assert.match(
+    saved.reply,
+    /Send this Messenger message to Jeff Andrews on Messenger \(https:\/\/www\.messenger\.com\/e2ee\/t\/7895966793757937\)/,
+  );
+  assert.equal(bridge.calls.send.length, 0);
+
+  const sent = await messaging.handle('yes', { conversationKey: 'D-e2ee' });
+  assert.equal(sent.reply, 'Sent to Jeff Andrews on Messenger.');
+  assert.equal(bridge.calls.send.length, 1);
+  assert.equal(bridge.calls.send[0].channel, 'messenger');
+  assert.equal(
+    bridge.calls.send[0].to.chatUrl,
+    'https://www.messenger.com/e2ee/t/7895966793757937',
+  );
+  assert.equal(bridge.calls.send[0].body, 'happy birthday');
+});
+
+test('a Messenger link still saves after the 10 minute draft state expires', async () => {
+  let current = Date.parse('2026-12-30T15:00:00Z');
+  const bridge = fakeBridge();
+  const messaging = createMessagingService({
+    google: fakeGoogle(),
+    contactAliases: async () => aliases,
+    store: createStateStore(),
+    bridge,
+    logger: silentLogger,
+    contactTimeoutMs: 500,
+    bridgeTimeoutMs: 500,
+    now: () => current,
+  });
+
+  const asked = await messaging.handle(
+    'message Jeff on Messenger saying hello',
+    { conversationKey: 'D-expire' },
+  );
+  assert.match(asked.reply, /I do not have a Messenger chat link saved/);
+
+  current += 11 * 60 * 1000;
+  const saved = await messaging.handle('<https://m.me/jeffandrews|Messenger>', {
+    conversationKey: 'D-expire',
+  });
+  assert.match(saved.reply, /Saved the Messenger link for Jeff Andrews/);
+  assert.match(saved.reply, /Send this Messenger message to Jeff Andrews on Messenger \(https:\/\/m\.me\/jeffandrews\)/);
+  assert.match(saved.reply, /hello/);
+  assert.equal(bridge.calls.send.length, 0);
+
+  const sent = await messaging.handle('send it', { conversationKey: 'D-expire' });
+  assert.equal(sent.reply, 'Sent to Jeff Andrews on Messenger.');
+  assert.equal(bridge.calls.send.length, 1);
+  assert.equal(bridge.calls.send[0].to.chatUrl, 'https://m.me/jeffandrews');
+});
+
+test('a Messenger link with no contact is not summarized and does not send', async () => {
+  const { messaging, bridge } = makeService();
+  const reply = await messaging.handle(
+    '<https://www.messenger.com/e2ee/t/7895966793757937|Messenger>',
+    { conversationKey: 'D-nolink' },
+  );
+  assert.equal(reply.handled, true);
+  assert.match(reply.reply, /I need a contact for that Messenger link/);
+  assert.equal(bridge.calls.send.length, 0);
+});
+
+test('a bridge reply that is not sent true is reported as not sent', async () => {
+  const bridge = fakeBridge({
+    async sendImpl() {
+      return { ok: true, sent: false, error: 'Messenger was not signed in.' };
+    },
+  });
+  const { messaging } = makeService({ bridge });
+
+  const savedLink = await messaging.handle(
+    'message Jeff on Messenger saying hi <https://m.me/jeffandrews|Messenger>',
+    { conversationKey: 'D-nosent' },
+  );
+  assert.match(savedLink.reply, /Send this Messenger message to Jeff Andrews on Messenger \(https:\/\/m\.me\/jeffandrews\)/);
+
+  const sent = await messaging.handle('yes', { conversationKey: 'D-nosent' });
+  assert.doesNotMatch(sent.reply, /Sent to Jeff/);
+  assert.match(sent.reply, /I could not send it: Messenger was not signed in\. It was not sent\./);
 });
 
 test('the phone fast path uses the messaging path before the AI', async () => {

@@ -4,11 +4,23 @@ const MAX_LINK_CONTEXTS = 200;
 const LINK_CONTEXT_TTL_MS = 2 * 60 * 60 * 1000;
 
 /**
+ * Remove Slack's link wrapping: <https://example.com|label> becomes
+ * https://example.com, and bare <https://example.com> is unwrapped too.
+ * Slack also escapes & as &amp; inside these links.
+ */
+export function unwrapSlackLinks(text) {
+  return String(text ?? '').replace(
+    /<((?:https?:\/\/|mailto:)[^<>|\s]+)(?:\|[^<>]*)?>/gi,
+    (match, url) => url.replace(/&amp;/gi, '&'),
+  );
+}
+
+/**
  * Return the URL when the message is a pasted link (or "summarize <link>").
  * Other messages that merely mention a link return empty so the AI can decide.
  */
 export function extractBareUrl(text) {
-  const raw = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const raw = unwrapSlackLinks(text).replace(/\s+/g, ' ').trim();
   if (!raw) {
     return '';
   }

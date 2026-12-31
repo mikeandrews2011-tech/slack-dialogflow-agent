@@ -24,7 +24,7 @@ import {
 import { talkLiveBlocks } from './talk-live.js';
 import { isDrivePictureRequest } from './drive-pictures.js';
 import { isVersionQuestion } from './version.js';
-import { isMessageSendRequest } from './messaging.js';
+import { hasMessengerChatLink, isMessageSendRequest } from './messaging.js';
 import { isYouTubeLatestQuestion } from './tools.js';
 import {
   isSlackQuickQuestion,
@@ -1046,6 +1046,7 @@ export async function processSlackEvent(
   const pendingContactChoice = hasPendingContactChoice(message.conversationKey);
   const messageQuick =
     isMessageSendRequest(inputText) ||
+    hasMessengerChatLink(inputText) ||
     (typeof isMessagePending === 'function' &&
       isMessagePending(message.conversationKey));
   const pictureQuick = isDrivePictureRequest(inputText) || pendingPicture;
@@ -1280,6 +1281,7 @@ export async function processSlackEvent(
           hasPendingContactChoice(message.conversationKey);
         const messageRequest =
           isMessageSendRequest(text) ||
+          hasMessengerChatLink(text) ||
           (typeof isMessagePending === 'function' &&
             isMessagePending(message.conversationKey));
         const pictureRequestNow =

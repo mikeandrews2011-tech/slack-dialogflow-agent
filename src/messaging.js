@@ -11,6 +11,7 @@ import {
   isInformationUnavailableContact,
 } from './cards.js';
 import { GOOGLE_NOT_CONNECTED_REPLY } from './google.js';
+import { unwrapSlackLinks } from './links.js';
 import { createStateStore } from './state-store.js';
 
 export const BRIDGE_NOT_CONFIGURED_REPLY =
@@ -24,6 +25,10 @@ export const PHONE_BRIDGE_WAIT_MS = 1500;
 
 const MESSAGING_STATE_PREFIX = 'messaging:';
 const MESSENGER_LINKS_KEY = 'messengerLinks';
+// Keep the contact that is waiting for a Messenger link for one day, so a
+// pasted link still saves after the 10 minute draft state expires.
+const MESSENGER_PENDING_KEY = 'messengerPendingLinks';
+const MESSENGER_PENDING_TTL_MS = 24 * 60 * 60 * 1000;
 
 const CONFIRM_YES = new Set([
   'yes',
@@ -379,11 +384,11 @@ export function isCallRequest(text) {
  * Accept only a real Messenger or Facebook chat link. Never invent one.
  */
 export function normalizeMessengerUrl(value) {
-  const raw = String(value ?? '').trim();
+  const raw = unwrapSlackLinks(String(value ?? '')).trim();
   if (!raw || raw.length > 500) {
     return '';
   }
-  const candidate = raw.match(/https?:\/\/[^\s<>"']+/i)?.[0] ?? '';
+  const candidate = raw.match(/https?:\/\/[^\s<>"'|]+/i)?.[0] ?? '';
   if (!candidate) {
     return '';
   }
@@ -431,8 +436,16 @@ export function normalizeMessengerUrl(value) {
 
 function extractUrl(value) {
   return (
-    String(value ?? '').match(/https?:\/\/[^\s<>"']+/i)?.[0] ?? ''
+    unwrapSlackLinks(value).match(/https?:\/\/[^\s<>"'|]+/i)?.[0] ?? ''
   );
+}
+
+/**
+ * True when the text holds a real Messenger chat link, including a Slack
+ * wrapped link such as <https://www.messenger.com/e2ee/t/123|Messenger>.
+ */
+export function hasMessengerChatLink(text) {
+  return Boolean(normalizeMessengerUrl(extractUrl(text)));
 }
 
 /** Stable key for a contact's saved Messenger chat link. */
@@ -858,6 +871,51 @@ export function createMessagingService({
       : {};
   }
 
+  function readPendingLinks() {
+    const value = store.get(MESSENGER_PENDING_KEY, {});
+    return value && typeof value === 'object' && !Array.isArray(value)
+      ? value
+      : {};
+  }
+
+  function rememberPendingLink(conversationKey, draft) {
+    if (!conversationKey || !draft?.contact) {
+      return;
+    }
+    const pending = readPendingLinks();
+    pending[conversationKey] = {
+      draft: { ...draft, chatUrl: '' },
+      savedAt: now(),
+      expiresAt: now() + MESSENGER_PENDING_TTL_MS,
+    };
+    store.set(MESSENGER_PENDING_KEY, pending);
+  }
+
+  function takePendingLink(conversationKey) {
+    const pending = readPendingLinks();
+    const entry = pending[conversationKey];
+    if (!entry) {
+      return null;
+    }
+    delete pending[conversationKey];
+    store.set(MESSENGER_PENDING_KEY, pending);
+    if (Number(entry.expiresAt ?? 0) <= now()) {
+      return null;
+    }
+    return entry.draft?.contact ? { ...entry.draft, chatUrl: '' } : null;
+  }
+
+  function clearPendingLink(conversationKey) {
+    if (!conversationKey) {
+      return;
+    }
+    const pending = readPendingLinks();
+    if (Object.prototype.hasOwnProperty.call(pending, conversationKey)) {
+      delete pending[conversationKey];
+      store.set(MESSENGER_PENDING_KEY, pending);
+    }
+  }
+
   function getMessengerLink(contact) {
     const links = readLinks();
     return links[contactKey(contact)] ?? null;
@@ -963,13 +1021,14 @@ export function createMessagingService({
         writeState(conversationKey, { ...state, mode: 'confirm', draft });
         return isCall
           ? `I could not place the call: ${
-              textValue(error?.message) || 'the bridge failed'
+              textValue(error?.message).replace(/[.]+$/, '') || 'the bridge failed'
             }. It was not started. Reply yes to try again, or no to cancel.`
           : `I could not send it: ${
-              textValue(error?.message) || 'the bridge failed'
+              textValue(error?.message).replace(/[.]+$/, '') || 'the bridge failed'
             }. It was not sent. Reply yes to try again, or no to cancel.`;
       }
-      if (result?.ok) {
+      if (result?.ok && result?.sent === true) {
+        clearPendingLink(conversationKey);
         writeState(conversationKey, {
           ...state,
           mode: 'sent',
@@ -1000,10 +1059,10 @@ export function createMessagingService({
       writeState(conversationKey, { ...state, mode: 'confirm', draft });
       return isCall
         ? `I could not place the call: ${
-            textValue(result?.error) || 'the PC bridge reported a problem'
+            textValue(result?.error).replace(/[.]+$/, '') || 'the PC bridge reported a problem'
           }. It was not started. Reply yes to try again, or no to cancel.`
         : `I could not send it: ${
-            textValue(result?.error) || 'the PC bridge reported a problem'
+            textValue(result?.error).replace(/[.]+$/, '') || 'the PC bridge did not confirm it was sent'
           }. It was not sent. Reply yes to try again, or no to cancel.`;
     })();
 
@@ -1104,17 +1163,20 @@ export function createMessagingService({
     }
     if (!url) {
       writeState(conversationKey, { mode: 'need_link', draft });
+      rememberPendingLink(conversationKey, draft);
       return {
         handled: true,
         reply: `I do not have a Messenger chat link saved for ${name}. Open the chat with ${name} on Messenger, copy the link, and paste it here once. I will save it and ask before sending.`,
       };
     }
     draft.chatUrl = url;
+    saveMessengerLink(contact, url);
+    clearPendingLink(conversationKey);
     writeState(conversationKey, { mode: 'confirm', draft });
     return confirmResult(draft);
   }
 
-  async function startRequest(conversationKey, parsed, source) {
+  async function startRequest(conversationKey, parsed, source, { linkUrl = '' } = {}) {
     if (!bridgeClient) {
       return { handled: true, reply: BRIDGE_NOT_CONFIGURED_REPLY };
     }
@@ -1142,8 +1204,11 @@ export function createMessagingService({
       body: parsed.body,
       contact: null,
       phone: '',
-      chatUrl: '',
+      chatUrl: linkUrl,
     };
+    if (linkUrl && !draft.channel) {
+      draft.channel = 'messenger';
+    }
     let contacts;
     try {
       contacts = await lookupContacts(parsed.query);
@@ -1195,6 +1260,9 @@ export function createMessagingService({
       };
     }
     draft.contact = simpleContact(contacts[0]);
+    if (draft.chatUrl) {
+      saveMessengerLink(draft.contact, draft.chatUrl);
+    }
     return continueDraft(conversationKey, draft, source);
   }
 
@@ -1284,7 +1352,8 @@ export function createMessagingService({
         reply: `The PC bridge still did not answer. I will not send it again automatically. Say "check send" or "cancel".`,
       };
     }
-    if (result?.ok) {
+    if (result?.ok && result?.sent === true) {
+      clearPendingLink(conversationKey);
       writeState(conversationKey, {
         ...state,
         mode: 'sent',
@@ -1315,25 +1384,48 @@ export function createMessagingService({
     return {
       handled: true,
       reply: `I could not send it: ${
-        textValue(result?.error) || 'the PC bridge reported a problem'
+        textValue(result?.error).replace(/[.]+$/, '') || 'the PC bridge did not confirm it was sent'
       }. It was not sent. Reply yes to try again, or no to cancel.`,
     };
   }
 
   async function handleLocked(text, { conversationKey, source = 'slack', notify } = {}) {
-    const raw = textValue(text);
-    if (!raw || !conversationKey) {
+    const unwrapped = textValue(unwrapSlackLinks(text));
+    if (!unwrapped || !conversationKey) {
       return { handled: false, reply: '' };
     }
+    const linkMatch = unwrapped.match(/https?:\/\/[^\s<>"'|]+/i);
+    const linkUrl = linkMatch ? normalizeMessengerUrl(linkMatch[0]) : '';
+    const withoutLink = linkMatch
+      ? textValue(unwrapped.replace(linkMatch[0], ' '))
+      : unwrapped;
+    const raw = linkUrl && withoutLink ? withoutLink : unwrapped;
     const state = readState(conversationKey);
     const messageParsed = parseMessageRequest(raw);
     const parsedNew = messageParsed.matched ? messageParsed : parseCallRequest(raw);
 
     if (!state) {
-      if (!parsedNew.matched) {
-        return { handled: false, reply: '' };
+      if (parsedNew.matched) {
+        return startRequest(conversationKey, parsedNew, source, { linkUrl });
       }
-      return startRequest(conversationKey, parsedNew, source);
+      if (linkUrl) {
+        const pendingDraft = takePendingLink(conversationKey);
+        if (pendingDraft) {
+          pendingDraft.chatUrl = linkUrl;
+          saveMessengerLink(pendingDraft.contact, linkUrl);
+          writeState(conversationKey, { mode: 'confirm', draft: pendingDraft });
+          return confirmResult(
+            pendingDraft,
+            `Saved the Messenger link for ${pendingDraft.contact.name}. `,
+          );
+        }
+        return {
+          handled: true,
+          reply:
+            'I need a contact for that Messenger link. Tell me who to message on Messenger first, for example "message Jeff on Messenger saying hello", then paste the link.',
+        };
+      }
+      return { handled: false, reply: '' };
     }
 
     if (state.mode === 'sent') {
@@ -1424,25 +1516,26 @@ export function createMessagingService({
     if (state.mode === 'need_link') {
       if (isNo(raw)) {
         clearState(conversationKey);
+        clearPendingLink(conversationKey);
         return { handled: true, reply: 'Canceled. I did not send it.' };
       }
-      const candidate = extractUrl(raw);
-      if (candidate) {
-        const url = normalizeMessengerUrl(candidate);
-        if (!url) {
-          return {
-            handled: true,
-            reply:
-              'That does not look like a Messenger chat link. It should start with https://www.messenger.com/t/, https://m.me/, or https://www.facebook.com/messages/. Paste the chat link, or say cancel.',
-          };
-        }
-        saveMessengerLink(state.draft.contact, url);
-        state.draft.chatUrl = url;
+      if (linkUrl) {
+        saveMessengerLink(state.draft.contact, linkUrl);
+        state.draft.chatUrl = linkUrl;
+        clearPendingLink(conversationKey);
         writeState(conversationKey, { mode: 'confirm', draft: state.draft });
         return confirmResult(
           state.draft,
           `Saved the Messenger link for ${state.draft.contact.name}. `,
         );
+      }
+      const candidate = extractUrl(raw);
+      if (candidate) {
+        return {
+          handled: true,
+          reply:
+            'That does not look like a Messenger chat link. It should start with https://www.messenger.com/t/, https://m.me/, or https://www.facebook.com/messages/. Paste the chat link, or say cancel.',
+        };
       }
       if (parsedNew.matched) {
         clearState(conversationKey);
@@ -1519,6 +1612,15 @@ export function createMessagingService({
       if (isNo(raw)) {
         clearState(conversationKey);
         return { handled: true, reply: 'Canceled. I did not send it.' };
+      }
+      if (linkUrl && state.draft?.channel === 'messenger') {
+        saveMessengerLink(state.draft.contact, linkUrl);
+        state.draft.chatUrl = linkUrl;
+        writeState(conversationKey, { mode: 'confirm', draft: state.draft });
+        return confirmResult(
+          state.draft,
+          `Saved the Messenger link for ${state.draft.contact.name}. `,
+        );
       }
       if (isYes(raw)) {
         const result = await runSend(conversationKey, state, source, { notify });

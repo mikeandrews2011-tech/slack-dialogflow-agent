@@ -29,7 +29,7 @@ import { isVersionQuestion } from './version.js';
 import { createWebPictureService } from './web-pictures.js';
 import { isHelpRequest } from './help.js';
 import { createPhotoMatcher } from './photo-match.js';
-import { isMessageSendRequest } from './messaging.js';
+import { hasMessengerChatLink, isMessageSendRequest } from './messaging.js';
 import { DOWNLOAD_FILES, renderDownloadsPage } from './downloads.js';
 import {
   DIALOGFLOW_SET_ANSWER_MIN_CONFIDENCE,
@@ -1062,6 +1062,7 @@ export function createApp({
         hasPendingContactChoice(request.session);
       const messageQuick =
         isMessageSendRequest(rawRequestText) ||
+        hasMessengerChatLink(rawRequestText) ||
         (typeof messaging?.isPending === 'function' &&
           messaging.isPending(request.session));
       const pictureQuick =
