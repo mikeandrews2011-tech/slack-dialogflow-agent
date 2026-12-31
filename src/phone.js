@@ -29,6 +29,7 @@ import { parseArithmeticQuestion } from './arithmetic.js';
 import { parseCalendarQuickQuestion } from './calendar-quick.js';
 import { hasPendingContactChoice, parseContactQuestion } from './contacts.js';
 import { CHICAGO_TIME_ZONE, isYouTubeLatestQuestion } from './tools.js';
+import { buildVersionReply, isVersionQuestion } from './version.js';
 import {
   DEFAULT_WEATHER_CITY,
   formatWeatherReply,
@@ -481,6 +482,7 @@ export async function runPhoneFastPath({
   calendarLookup,
   messageLookup,
   pictureLookup,
+  versionLookup,
   contactLookup,
   history = [],
   userId = '',
@@ -520,6 +522,14 @@ export async function runPhoneFastPath({
     if (!selection.open) {
       return { handled: true, reply: STATION_PICK_NO_LIST_REPLY };
     }
+  }
+
+  // Version and latest-update questions answer from the running build, never
+  // from Dialogflow or the AI.
+  if (isVersionQuestion(raw)) {
+    const reply =
+      typeof versionLookup === 'function' ? versionLookup() : buildVersionReply();
+    return { handled: true, reply: String(reply) };
   }
 
   if (isTimeQuestion(normalized)) {

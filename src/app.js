@@ -25,6 +25,7 @@ import {
   createDrivePictureService,
   isDrivePictureRequest,
 } from './drive-pictures.js';
+import { isVersionQuestion } from './version.js';
 import { isHelpRequest } from './help.js';
 import { createPhotoMatcher } from './photo-match.js';
 import { isMessageSendRequest } from './messaging.js';
@@ -1032,9 +1033,14 @@ export function createApp({
         isDrivePictureRequest(rawRequestText) ||
         (typeof pictureService?.isPending === 'function' &&
           pictureService.isPending(request.session));
+      const versionQuick = isVersionQuestion(rawRequestText);
       if (
         isTelephony &&
-        (!toolJobRequest || contactQuick || messageQuick || pictureQuick)
+        (!toolJobRequest ||
+          contactQuick ||
+          messageQuick ||
+          pictureQuick ||
+          versionQuick)
       ) {
         const fastOutcome = await withDeadline(
           Promise.resolve().then(() =>

@@ -1,6 +1,7 @@
 {
   "name": "slack-dialogflow-bot",
-  "version": "1.0.0",
+  "version": "1.11.0",
+  "latestChange": "Google Drive photos now post as real images in Slack.",
   "private": true,
   "description": "Slack Events API bot that replies with a Google Dialogflow ES agent.",
   "type": "module",
