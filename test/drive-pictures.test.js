@@ -52,9 +52,9 @@ test('Drive picture parser accepts singular and plural show, send, and see wordi
       text,
     );
   }
-  assert.equal(
-    parseDrivePictureQuestion('find a picture of Jeff Andrews in Minnesota').matched,
-    false,
+  assert.deepEqual(
+    parseDrivePictureQuestion('find a picture of Jeff Andrews in Minnesota'),
+    { matched: true, name: 'Jeff Andrews in Minnesota', plural: false },
   );
 });
 

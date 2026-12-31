@@ -40,6 +40,8 @@ async function startTestServer({
   webhookOptions,
   google,
   pictureService,
+  webPictureService,
+  webPictureFetch,
 } = {}) {
   const calls = { detectIntentDetailed: [], ai: [], handleConfirmation: [], backupAi: [], postMessage: [] };
   const events = [];
@@ -92,6 +94,8 @@ async function startTestServer({
     dialogflowWebhookToken: webhookToken,
     ...(google ? { google } : {}),
     ...(pictureService ? { pictureService } : {}),
+    ...(webPictureService ? { webPictureService } : {}),
+    ...(webPictureFetch ? { webPictureFetch } : {}),
     webhookOptions,
     eventLogger: { logEvent: (event) => events.push(event) },
     logger: logger ?? { error() {}, warn() {} },
@@ -1253,9 +1257,98 @@ test('phone webhook answers version questions without Dialogflow or the AI', asy
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.deepEqual(Object.keys(data), ['fulfillmentText', 'fulfillmentMessages']);
-  assert.match(data.fulfillmentText, /CASE11 bot v1\.12\.0\./);
+  assert.match(data.fulfillmentText, /CASE11 bot v1\.13\.0\./);
   assert.match(data.fulfillmentText, /Live on Render, commit 0ed9b62\./);
-  assert.match(data.fulfillmentText, /Latest change: Show pictures requests now post up to three real images in Slack\./);
+  assert.match(data.fulfillmentText, /Latest change: Web photo requests now post real photos in Slack\./);
+  assert.deepEqual(data.fulfillmentMessages, [
+    {
+      platform: 'TELEPHONY',
+      telephonySynthesizeSpeech: { text: data.fulfillmentText },
+    },
+  ]);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+});
+
+test('phone web picture request stays text only and skips Dialogflow and the AI', async (t) => {
+  const thumb =
+    'https://upload.wikimedia.org/wikipedia/commons/thumb/a/a0/George_Clooney_2016.jpg/1000px-George_Clooney_2016.jpg';
+  const sourcePage =
+    'https://commons.wikimedia.org/wiki/File:George_Clooney_2016.jpg';
+  const jpegBytes = Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+  ]);
+  const webPictureFetch = async (url) => {
+    const value = String(url);
+    if (value.startsWith('https://en.wikipedia.org/w/api.php')) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: [
+              {
+                title: 'George Clooney',
+                index: 1,
+                pageimage: 'George_Clooney_2016.jpg',
+                thumbnail: { source: thumb },
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (value.startsWith('https://commons.wikimedia.org/w/api.php')) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            pages: [
+              {
+                imageinfo: [
+                  { thumburl: thumb, url: thumb, descriptionurl: sourcePage },
+                ],
+              },
+            ],
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (value === thumb) {
+      return new Response(jpegBytes, {
+        status: 200,
+        headers: { 'content-type': 'image/jpeg' },
+      });
+    }
+    if (value === sourcePage) {
+      return new Response('<html>source</html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    }
+    throw new Error(`Unexpected URL: ${value}`);
+  };
+  const ctx = await startTestServer({
+    webPictureFetch,
+    detectIntentDetailed: async () => ({
+      reply: 'Dialogflow should not be used.',
+      isFallback: false,
+    }),
+    ai: async () => 'AI should not be used.',
+  });
+  t.after(ctx.close);
+
+  const response = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'i need a picture of george clooney',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.deepEqual(Object.keys(data), ['fulfillmentText', 'fulfillmentMessages']);
+  assert.equal(data.fulfillmentText, 'George Clooney, photo from Wikimedia Commons.');
   assert.deepEqual(data.fulfillmentMessages, [
     {
       platform: 'TELEPHONY',
