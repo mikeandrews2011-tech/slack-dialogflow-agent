@@ -39,6 +39,7 @@ async function startTestServer({
   logger,
   webhookOptions,
   google,
+  pictureService,
 } = {}) {
   const calls = { detectIntentDetailed: [], ai: [], handleConfirmation: [], backupAi: [], postMessage: [] };
   const events = [];
@@ -90,6 +91,7 @@ async function startTestServer({
     },
     dialogflowWebhookToken: webhookToken,
     ...(google ? { google } : {}),
+    ...(pictureService ? { pictureService } : {}),
     webhookOptions,
     eventLogger: { logEvent: (event) => events.push(event) },
     logger: logger ?? { error() {}, warn() {} },
@@ -1169,6 +1171,43 @@ test('phone webhook sends yes to the pending draft for the same call', async (t)
     ctx.calls.handleConfirmation[0].conversationKey,
   );
   assert.equal(ctx.events.at(-1).meta.path, 'confirmation');
+});
+
+test('Phone Drive picture reply stays text only with no image attachment', async (t) => {
+  const pictureService = {
+    isPending: () => false,
+    async handle() {
+      return {
+        handled: true,
+        reply: 'Here is the newest picture in the "Hailey" folder: pic.jpg.',
+        image: {
+          filename: 'pic.jpg',
+          contentType: 'image/jpeg',
+          bytes: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+        },
+      };
+    },
+  };
+  const ctx = await startTestServer({ pictureService });
+  t.after(ctx.close);
+
+  const response = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'i want a picture of hailey from my google drive',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.deepEqual(Object.keys(data), ['fulfillmentText', 'fulfillmentMessages']);
+  assert.match(data.fulfillmentText, /Here is the newest picture in the "Hailey" folder/);
+  assert.deepEqual(data.fulfillmentMessages, [
+    {
+      platform: 'TELEPHONY',
+      telephonySynthesizeSpeech: { text: data.fulfillmentText },
+    },
+  ]);
 });
 
 test('cleanSpokenText removes links and keeps short sentences', () => {

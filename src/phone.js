@@ -545,7 +545,12 @@ export async function runPhoneFastPath({
         return {
           handled: true,
           reply: String(picture.reply),
-          ...(Array.isArray(picture.blocks) ? { blocks: picture.blocks } : {}),
+          ...(source !== 'phone' && Array.isArray(picture.blocks)
+            ? { blocks: picture.blocks }
+            : {}),
+          ...(source !== 'phone' && picture.image
+            ? { image: picture.image }
+            : {}),
         };
       }
     } catch (error) {
