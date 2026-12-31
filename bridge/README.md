@@ -1,4 +1,4 @@
-# CASE11 PC bridge (v1.7.0, calls added in bot v1.8.0)
+# CASE11 PC bridge (v1.8.0, calls added in bot v1.8.0)
 
 This small app runs on Mike's Windows PC. It lets the CASE11 bot send texts
 through TextNow, place calls through the TextNow call button, and send
@@ -64,9 +64,9 @@ you say `check send` or `cancel`.
   `login-bridge.cmd` again and sign in.
 - `ngrok was not found`: install ngrok, or run `ngrok http 4317` in another
   window and set `BRIDGE_URL` on Render to the https address it shows.
-- TextNow changed its page: the bridge may say it cannot find the new message
-  box or call button. Update the selectors near the top of `drivers/textnow.js`
-  or `drivers/textnow-call.js`.
+- TextNow changed its page: the bridge may say it cannot find the New Text
+  button or message box. Update the selectors near the top of
+  `drivers/textnow.js` or `drivers/textnow-call.js`.
 - The free ngrok address can change each time ngrok restarts. If it changes,
   update `BRIDGE_URL` in Render.
 - Keep the PC awake and the bridge window open when you send.

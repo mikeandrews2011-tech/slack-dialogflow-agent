@@ -85,6 +85,10 @@ const DEFAULT_MEMORY_TTL_MS = 30 * 60 * 1000;
 // Hard cap for one Slack message so a slow model or tool cannot take longer
 // than 15 seconds before the user sees a reply.
 export const SLACK_REPLY_DEADLINE_MS = 14500;
+// A real text, Messenger message, or call can take up to about 90 seconds on
+// the PC bridge. The bot posts a short working note right away, then waits for
+// the bridge result and posts that as a second message.
+export const SLACK_MESSAGE_SEND_DEADLINE_MS = 100000;
 
 async function withSlackDeadline(task, ms) {
   let timer;
@@ -1329,11 +1333,26 @@ export async function processSlackEvent(
           slackPriority: true,
           conversationKey: message.conversationKey,
           source: 'slack',
+          notify: async (note) => {
+            try {
+              await postMessage({
+                channel: message.channel,
+                text: String(note),
+                threadTs: message.threadTs,
+              });
+            } catch (error) {
+              logger.warn(
+                'Slack progress note failed: %s',
+                error?.message ?? error,
+              );
+            }
+          },
           ...(sportsTeam ? { sportsTeam } : {}),
         });
       };
-      const replyDeadlineMs =
-        Number.isFinite(slackReplyDeadlineMs) && slackReplyDeadlineMs > 0
+      const replyDeadlineMs = messageQuick
+        ? SLACK_MESSAGE_SEND_DEADLINE_MS
+        : Number.isFinite(slackReplyDeadlineMs) && slackReplyDeadlineMs > 0
           ? slackReplyDeadlineMs
           : SLACK_REPLY_DEADLINE_MS;
       // YouTube latest and quick calendar reads still ask Dialogflow first,

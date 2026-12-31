@@ -1226,7 +1226,7 @@ test('Slack version questions answer from the running build before Dialogflow', 
   assert.equal(ctx.calls.postMessage.length, 1);
   assert.equal(
     ctx.calls.postMessage[0].text,
-    'CASE11 bot v1.13.0.\nLive on Render, commit 0ed9b62.\nLatest change: Web photo requests now post real photos in Slack.',
+    'CASE11 bot v1.14.0.\nLive on Render, commit 0ed9b62.\nLatest change: Text sends find the TextNow New Text button and wait up to 90 seconds for the PC bridge.',
   );
 });
 

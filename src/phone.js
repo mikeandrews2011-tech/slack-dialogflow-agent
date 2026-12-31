@@ -481,6 +481,7 @@ export async function runPhoneFastPath({
   youtubeLatestLookup,
   calendarLookup,
   messageLookup,
+  notify,
   pictureLookup,
   versionLookup,
   contactLookup,
@@ -581,6 +582,7 @@ export async function runPhoneFastPath({
         conversationKey,
         history,
         userId,
+        ...(typeof notify === 'function' ? { notify } : {}),
       });
       if (outgoing?.handled && outgoing.reply) {
         return {

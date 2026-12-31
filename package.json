@@ -1,7 +1,7 @@
 {
   "name": "slack-dialogflow-bot",
-  "version": "1.13.0",
-  "latestChange": "Web photo requests now post real photos in Slack.",
+  "version": "1.14.0",
+  "latestChange": "Text sends find the TextNow New Text button and wait up to 90 seconds for the PC bridge.",
   "private": true,
   "description": "Slack Events API bot that replies with a Google Dialogflow ES agent.",
   "type": "module",

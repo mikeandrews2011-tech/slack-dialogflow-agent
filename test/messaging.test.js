@@ -5,6 +5,7 @@ import { createStateStore } from '../src/state-store.js';
 import {
   BRIDGE_NOT_CONFIGURED_REPLY,
   createMessagingService,
+  DEFAULT_BRIDGE_TIMEOUT_MS,
   isMessageSendRequest,
   normalizeMessengerUrl,
   parseCallRequest,
@@ -49,14 +50,15 @@ function fakeGoogle(people = [jeffRaw()]) {
 }
 
 function fakeBridge({ sendImpl, statusImpl } = {}) {
-  const calls = { send: [], status: [] };
+  const calls = { send: [], sendOptions: [], status: [] };
   return {
     configured: true,
     calls,
-    async send(payload) {
+    async send(payload, options = {}) {
       calls.send.push(payload);
+      calls.sendOptions.push(options);
       if (sendImpl) {
-        return sendImpl(payload, calls.send.length);
+        return sendImpl(payload, calls.send.length, options);
       }
       return { ok: true, sent: true, duplicate: false };
     },
@@ -160,6 +162,58 @@ test('text send asks for confirmation first, sends once, and blocks a second yes
   const again = await messaging.handle('yes', { conversationKey: 'D-text' });
   assert.match(again.reply, /already sent to Jeff Andrews on TextNow/);
   assert.equal(bridge.calls.send.length, 1);
+});
+
+test('Slack text send waits up to 90 seconds and posts a plain working note', async () => {
+  assert.equal(DEFAULT_BRIDGE_TIMEOUT_MS, 90000);
+  const calls = { send: [], sendOptions: [] };
+  let releaseSend;
+  const bridge = {
+    configured: true,
+    async send(payload, options) {
+      calls.send.push(payload);
+      calls.sendOptions.push(options);
+      await new Promise((resolve) => {
+        releaseSend = resolve;
+      });
+      return { ok: true, sent: true, duplicate: false };
+    },
+    async status() {
+      return { found: true, status: 'sent', sent: true };
+    },
+  };
+  const notes = [];
+  const messaging = createMessagingService({
+    google: fakeGoogle(),
+    contactAliases: async () => aliases,
+    store: createStateStore(),
+    bridge,
+    logger: silentLogger,
+  });
+
+  const asked = await messaging.handle('text Jeff saying hi', {
+    conversationKey: 'D-long',
+  });
+  assert.match(asked.reply, /Send this text to Jeff Andrews/);
+  assert.equal(calls.send.length, 0);
+
+  const pending = messaging.handle('yes', {
+    conversationKey: 'D-long',
+    notify: async (text) => notes.push(text),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(calls.send.length, 1);
+  assert.equal(calls.sendOptions[0].timeoutMs, 90000);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /Sending the text to Jeff Andrews on TextNow/);
+  assert.match(notes[0], /about 90 seconds/);
+  assert.match(notes[0], /will not send it twice/);
+  assert.match(notes[0], /check send/);
+
+  releaseSend();
+  const sent = await pending;
+  assert.match(sent.reply, /Sent to Jeff Andrews on TextNow\./);
+  assert.equal(calls.send.length, 1);
 });
 
 test('an unclear name asks which contact and never sends before confirmation', async () => {

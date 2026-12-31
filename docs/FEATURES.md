@@ -139,6 +139,22 @@ States used below:
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
 
+### v1.14.0 fixes
+
+- **Working**: The PC bridge TextNow driver now looks for the current "New
+  Text" button first, then the older "New Message" and "New chat" names. It
+  also matches more recipient search box placeholders. The driver fails fast:
+  it opens the page with a 25 second limit, checks all selectors inside short
+  total waits, and gives a clear error when the New Text button or message box
+  is missing.
+- **Working**: Slack text sends now wait up to about 90 seconds for the PC
+  bridge instead of giving up early. While the bridge works, Slack gets one
+  plain line that says the text is going out, that it can take about 90
+  seconds, and that it will not send twice. The final line says if it was sent
+  or not. The one request id rule stays, and `check send` and `send now` work
+  as before. The phone path still answers right away and checks in background.
+  The bridge version is 1.8.0.
+
 ### v1.13.0 fixes
 
 - **Working**: Slack web photo requests such as "i need a picture of george
