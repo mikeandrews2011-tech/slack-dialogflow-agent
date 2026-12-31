@@ -44,6 +44,7 @@ async function startTestServer({
   urlFetch,
   urlLookup,
   linkCheckTimeoutMs,
+  pictureService,
 } = {}) {
   const calls = {
     detectIntent: [],
@@ -154,6 +155,7 @@ async function startTestServer({
       : {}),
     ...(urlLookup ? { urlLookup } : {}),
     ...(linkCheckTimeoutMs ? { linkCheckTimeoutMs } : {}),
+    ...(pictureService ? { pictureService } : {}),
     logger: silentLogger,
   });
 
@@ -945,6 +947,95 @@ test('bot messages with voice clips are still ignored', async (t) => {
   assert.equal(ctx.calls.downloadFile.length, 0);
   assert.equal(ctx.calls.transcribe.length, 0);
   assert.equal(ctx.calls.postMessage.length, 0);
+});
+
+test('Slack Drive picture uploads the real image file to the DM', async (t) => {
+  const imageBytes = Buffer.from([
+    0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+  ]);
+  const pictureService = {
+    isPending: () => false,
+    async handle() {
+      return {
+        handled: true,
+        reply: 'Here is the newest picture in the "Hailey" folder: pic.jpg.',
+        image: {
+          filename: 'pic.jpg',
+          title: 'pic.jpg',
+          bytes: imageBytes,
+          contentType: 'image/jpeg',
+          link: 'https://drive.google.com/file/d/pic/view',
+        },
+      };
+    },
+  };
+  const ctx = await startTestServer({ pictureService });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({
+      eventId: 'Ev-pic-upload-1',
+      text: 'i want a picture of hailey from my google drive',
+    }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.uploadFile.length, 1);
+  const upload = ctx.calls.uploadFile[0];
+  assert.equal(upload.channel, 'D1');
+  assert.equal(upload.threadTs, undefined);
+  assert.equal(upload.filename, 'pic.jpg');
+  assert.equal(upload.contentType, 'image/jpeg');
+  assert.deepEqual(upload.content, imageBytes);
+  assert.equal(
+    upload.initialComment,
+    'Here is the newest picture in the "Hailey" folder: pic.jpg.',
+  );
+  assert.equal(ctx.calls.postMessage.length, 0);
+});
+
+test('Slack Drive picture upload failure falls back to the file link', async (t) => {
+  const pictureService = {
+    isPending: () => false,
+    async handle() {
+      return {
+        handled: true,
+        reply: 'Here is the newest picture in the "Hailey" folder: pic.jpg.',
+        image: {
+          filename: 'pic.jpg',
+          title: 'pic.jpg',
+          bytes: Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+          contentType: 'image/jpeg',
+          link: 'https://drive.google.com/file/d/pic/view',
+        },
+      };
+    },
+  };
+  const ctx = await startTestServer({
+    pictureService,
+    uploadFile: async () => {
+      throw new Error('missing_scope');
+    },
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({
+      eventId: 'Ev-pic-upload-fail-1',
+      text: 'i want a picture of hailey from my google drive',
+    }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.uploadFile.length, 1);
+  assert.equal(ctx.calls.postMessage.length, 1);
+  assert.match(ctx.calls.postMessage[0].text, /I could not post the picture in Slack/);
+  assert.match(
+    ctx.calls.postMessage[0].text,
+    /https:\/\/drive\.google\.com\/file\/d\/pic\/view/,
+  );
 });
 
 test('Slack AI reply with a made-up URL is replaced by an honest line', async (t) => {

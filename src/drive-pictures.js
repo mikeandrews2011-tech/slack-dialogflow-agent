@@ -7,8 +7,21 @@ import { GOOGLE_NOT_CONNECTED_REPLY } from './google.js';
 import { createStateStore } from './state-store.js';
 
 export const PICTURE_CHOICE_TTL_MS = 10 * 60 * 1000;
+export const MAX_SLACK_PICTURE_BYTES = 10 * 1024 * 1024;
 const PICTURE_CHOICE_PREFIX = 'pictureChoice:';
 const MAX_COMPARE_IMAGES = 12;
+
+const SLACK_PICTURE_TYPES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+]);
+const SLACK_PICTURE_EXTENSION = /\.(?:jpe?g|png|gif|webp)$/i;
+const CREATE_PICTURE_RE = /\b(?:make|create|draw|generate|design|render)\b/i;
+const PICTURE_REQUEST_PREFIX_RE =
+  /\b(?:i\s+(?:want|need|would like)|can you (?:send|get|show)|send me|show me|get me|give me)\b/i;
 
 const ORDINALS = new Map([
   ['first', 1],
@@ -40,6 +53,80 @@ function isImageFile(file) {
   return mime.startsWith('image/') || mime === 'application/vnd.google-apps.drawing';
 }
 
+function isSlackPictureFile(file) {
+  const mime = String(file?.mimeType ?? '')
+    .toLowerCase()
+    .split(';')[0]
+    .trim();
+  const name = cleanText(file?.name);
+  if (mime === 'application/vnd.google-apps.drawing') {
+    return false;
+  }
+  if (mime) {
+    return SLACK_PICTURE_TYPES.has(mime);
+  }
+  return SLACK_PICTURE_EXTENSION.test(name);
+}
+
+function sniffImageMime(bytes) {
+  const buffer = Buffer.from(bytes ?? []);
+  if (
+    buffer.length >= 3 &&
+    buffer[0] === 0xff &&
+    buffer[1] === 0xd8 &&
+    buffer[2] === 0xff
+  ) {
+    return 'image/jpeg';
+  }
+  if (
+    buffer.length >= 8 &&
+    buffer
+      .subarray(0, 8)
+      .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  ) {
+    return 'image/png';
+  }
+  if (buffer.length >= 6) {
+    const head = buffer.subarray(0, 6).toString('ascii');
+    if (head === 'GIF87a' || head === 'GIF89a') {
+      return 'image/gif';
+    }
+  }
+  if (
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return '';
+}
+
+function pictureFilename(file, mimeType) {
+  const name = cleanText(file?.name) || 'picture';
+  const originalExt = (name.match(/\.([a-z0-9]+)$/i)?.[1] ?? '').toLowerCase();
+  const typeExt =
+    mimeType === 'image/png'
+      ? 'png'
+      : mimeType === 'image/gif'
+        ? 'gif'
+        : mimeType === 'image/webp'
+          ? 'webp'
+          : originalExt === 'jpeg'
+            ? 'jpeg'
+            : 'jpg';
+  const base = name.replace(/\.[^.]+$/, '') || 'picture';
+  return `${base}.${typeExt}`;
+}
+
+function driveFileLink(file) {
+  const direct = cleanText(file?.webViewLink) || cleanText(file?.link);
+  if (direct) {
+    return direct;
+  }
+  return file?.id ? `https://drive.google.com/file/d/${file.id}/view` : '';
+}
+
 function modifiedTimeValue(file) {
   const value = Date.parse(String(file?.modifiedTime ?? ''));
   return Number.isFinite(value) ? value : 0;
@@ -59,8 +146,11 @@ function pictureFromFile(file) {
   return {
     id: String(file?.id ?? ''),
     name: cleanText(file?.name) || 'Picture',
-    link: String(file?.webViewLink ?? ''),
+    link: driveFileLink(file),
     modifiedTime: String(file?.modifiedTime ?? ''),
+    mimeType: String(file?.mimeType ?? ''),
+    size: String(file?.size ?? ''),
+    thumbnailLink: String(file?.thumbnailLink ?? ''),
   };
 }
 
@@ -72,9 +162,7 @@ function listPicturesReply(images, limit = 5) {
 }
 
 function askWhichPicture(name, folderName, images, reason = '') {
-  const intro = reason
-    ? `${reason} `
-    : '';
+  const intro = reason ? `${reason} ` : '';
   const list = listPicturesReply(images);
   return `${intro}The folder "${folderName}" has ${images.length} picture${
     images.length === 1 ? '' : 's'
@@ -83,7 +171,8 @@ function askWhichPicture(name, folderName, images, reason = '') {
 
 /**
  * Find a request for a picture of a person from Google Drive, such as
- * "i want a picture of hailey from my google drive". A plain request to make
+ * "i want a picture of hailey from my google drive" or
+ * "i need a pic of hailey at aidens birthday". A plain request to make
  * a picture is not a Drive lookup and does not match.
  */
 export function parseDrivePictureQuestion(text) {
@@ -91,30 +180,44 @@ export function parseDrivePictureQuestion(text) {
   if (!raw) {
     return { matched: false, name: '' };
   }
-  if (!/\bdrive\b/i.test(raw)) {
-    return { matched: false, name: '' };
-  }
   const pictureWord =
     '(?:piture|pictur|picture|pictures|photo|photos|image|images|pic|pics)';
-  if (!new RegExp(`\\b${pictureWord}\\b`, 'i').test(raw)) {
+  const hasDrive = /\bdrive\b/i.test(raw);
+  const hasPicture = new RegExp(`\\b${pictureWord}\\b`, 'i').test(raw);
+  const eventRequest =
+    !CREATE_PICTURE_RE.test(raw) && PICTURE_REQUEST_PREFIX_RE.test(raw);
+  if (!hasPicture || (!hasDrive && !eventRequest)) {
     return { matched: false, name: '' };
   }
-  const patterns = [
-    new RegExp(
-      `\\b${pictureWord}\\s+of\\s+(.+?)\\s+(?:from|in|on)\\s+(?:my\\s+|the\\s+)?(?:google\\s+)?drive(?:\\s+folder)?\\b`,
-      'i',
-    ),
-    new RegExp(
-      `\\b(?:from|in|on)\\s+(?:my\\s+|the\\s+)?(?:google\\s+)?drive(?:\\s+folder)?\\s+(?:for\\s+)?(?:a\\s+)?${pictureWord}s?\\s+of\\s+(.+)$`,
-      'i',
-    ),
-  ];
+  const patterns = [];
+  if (hasDrive) {
+    patterns.push(
+      new RegExp(
+        `\\b${pictureWord}\\s+of\\s+(.+?)\\s+(?:from|in|on)\\s+(?:my\\s+|the\\s+)?(?:google\\s+)?drive(?:\\s+folder)?\\b`,
+        'i',
+      ),
+      new RegExp(
+        `\\b(?:from|in|on)\\s+(?:my\\s+|the\\s+)?(?:google\\s+)?drive(?:\\s+folder)?\\s+(?:for\\s+)?(?:a\\s+)?${pictureWord}s?\\s+of\\s+(.+)$`,
+        'i',
+      ),
+    );
+  }
+  if (eventRequest) {
+    patterns.push(
+      new RegExp(
+        `\\b${pictureWord}s?\\s+of\\s+(.+?)\\s+(?:at|from)\\s+.+$`,
+        'i',
+      ),
+    );
+  }
   for (const pattern of patterns) {
     const match = raw.match(pattern);
     if (!match) {
       continue;
     }
-    const name = cleanName(match[1]);
+    const name = cleanName(match[1])
+      .replace(/\s+(?:at|from)\s+.+$/i, '')
+      .trim();
     if (
       !name ||
       name.length > 60 ||
@@ -174,9 +277,10 @@ async function withTimeout(task, ms) {
 
 /**
  * Direct Drive picture lookup for a named contact folder. It lists every image
- * by mime type, newest first, then uses the saved Google Contact photo to pick
- * a matching picture. With no saved photo or no confirmed match, it asks Mike
- * which picture and never guesses a face.
+ * by mime type, newest first, then picks the matching picture from the saved
+ * Google Contact photo. When no face match is confirmed, it sends the newest
+ * picture in the folder, says which file it is, and offers other pictures.
+ * Slack gets the real image file; the phone path gets text only.
  */
 export function createDrivePictureService({
   google,
@@ -254,12 +358,229 @@ export function createDrivePictureService({
     return null;
   }
 
+  function imageError(message, code) {
+    const error = new Error(message);
+    error.code = code;
+    return error;
+  }
+
+  /**
+   * Download one Drive picture into a Slack-previewable image. It skips files
+   * that are not jpg/png/gif/webp and uses the Drive thumbnail when the full
+   * file is too large for Slack. It never returns non-image bytes.
+   */
+  async function prepareImage(file) {
+    if (!isSlackPictureFile(file)) {
+      throw imageError('Not a Slack preview image type.', 'unsupported');
+    }
+    const declaredSize = Number(file?.size);
+    const tooLarge =
+      Number.isFinite(declaredSize) && declaredSize > MAX_SLACK_PICTURE_BYTES;
+    let directError = null;
+    if (!tooLarge) {
+      if (typeof google?.downloadDriveFile !== 'function' || !file?.id) {
+        directError = imageError(
+          'Google Drive download is not ready.',
+          'download_failed',
+        );
+      } else {
+        try {
+          const downloaded = await google.downloadDriveFile({
+            fileId: file.id,
+            maxBytes: MAX_SLACK_PICTURE_BYTES,
+          });
+          const bytes = downloaded?.bytes?.length
+            ? Buffer.from(downloaded.bytes)
+            : null;
+          if (!bytes || bytes.length === 0) {
+            directError = imageError(
+              'The Drive picture was empty.',
+              'download_failed',
+            );
+          } else if (bytes.length > MAX_SLACK_PICTURE_BYTES) {
+            directError = imageError(
+              'The picture is too large for Slack.',
+              'too_large',
+            );
+          } else {
+            const mimeType = sniffImageMime(bytes);
+            if (mimeType) {
+              return {
+                bytes,
+                contentType: mimeType,
+                filename: pictureFilename(file, mimeType),
+                usedThumbnail: false,
+              };
+            }
+            directError = imageError(
+              'The Drive file is not a jpg, png, gif, or webp picture.',
+              'unsupported',
+            );
+          }
+        } catch (error) {
+          directError = /too large/i.test(String(error?.message ?? error))
+            ? imageError('The picture is too large for Slack.', 'too_large')
+            : imageError('Google Drive download failed.', 'download_failed');
+          logger?.warn?.(
+            'Drive picture download failed for %s: %s',
+            file?.name ?? file?.id ?? 'picture',
+            error?.message ?? error,
+          );
+        }
+      }
+    }
+
+    if (file?.thumbnailLink && typeof google?.fetchImage === 'function') {
+      try {
+        const thumbnail = await google.fetchImage(file.thumbnailLink, {
+          maxBytes: MAX_SLACK_PICTURE_BYTES,
+        });
+        const bytes = thumbnail?.bytes?.length
+          ? Buffer.from(thumbnail.bytes)
+          : null;
+        if (bytes && bytes.length > 0 && bytes.length <= MAX_SLACK_PICTURE_BYTES) {
+          const mimeType = sniffImageMime(bytes);
+          if (mimeType) {
+            return {
+              bytes,
+              contentType: mimeType,
+              filename: pictureFilename(file, mimeType),
+              usedThumbnail: true,
+            };
+          }
+        }
+      } catch (error) {
+        logger?.warn?.(
+          'Drive picture thumbnail failed for %s: %s',
+          file?.name ?? file?.id ?? 'picture',
+          error?.message ?? error,
+        );
+      }
+    }
+
+    if (tooLarge || directError?.code === 'too_large') {
+      throw directError ?? imageError('The picture is too large for Slack.', 'too_large');
+    }
+    throw directError ?? imageError('Google Drive download failed.', 'download_failed');
+  }
+
+  function pictureAttachment(file, prepared) {
+    const fileName = cleanText(file?.name) || prepared.filename;
+    return {
+      filename: prepared.filename,
+      title: fileName,
+      bytes: prepared.bytes,
+      contentType: prepared.contentType,
+      usedThumbnail: prepared.usedThumbnail === true,
+      link: driveFileLink(file),
+    };
+  }
+
+  function thumbnailNote(prepared) {
+    return prepared.usedThumbnail
+      ? ' The full picture is too large for Slack, so I sent the Drive thumbnail.'
+      : '';
+  }
+
+  async function sendChosenPicture({ file, folderName, intro }) {
+    let prepared;
+    try {
+      prepared = await prepareImage(file);
+    } catch (error) {
+      const fileName = cleanText(file?.name) || 'the picture';
+      const link = driveFileLink(file);
+      const reason =
+        error?.code === 'too_large'
+          ? `The picture "${fileName}" is too large for Slack and I could not get a smaller thumbnail.`
+          : error?.code === 'unsupported'
+            ? `The file "${fileName}" is not a jpg, png, gif, or webp picture, so Slack cannot show it as a picture.`
+            : `I could not download "${fileName}" from Google Drive, so I could not post the picture in Slack.`;
+      return {
+        handled: true,
+        reply: `${reason}${link ? ` Here is the file link: ${link}` : ''}`,
+      };
+    }
+    const fileName = cleanText(file?.name) || prepared.filename;
+    const reply =
+      `${intro ? `${intro} ` : ''}${fileName}.` +
+      thumbnailNote(prepared) +
+      ' Reply with a number or file name if you want a different picture.';
+    return {
+      handled: true,
+      reply,
+      image: pictureAttachment(file, prepared),
+    };
+  }
+
   function saveChoices(conversationKey, name, folderName, images) {
     writeState(conversationKey, {
       name,
       folderName,
       choices: images.slice(0, 10).map(pictureFromFile),
     });
+  }
+
+  async function sendNewestPicture({
+    conversationKey,
+    name,
+    folderName,
+    images,
+    reason = '',
+  }) {
+    saveChoices(conversationKey, name, folderName, images);
+    const candidates = images.filter(isSlackPictureFile);
+    const newest = images[0];
+    if (candidates.length === 0) {
+      const link = driveFileLink(newest);
+      return {
+        handled: true,
+        reply:
+          `The folder "${folderName}" has image files, but none are jpg, png, gif, or webp, so Slack cannot show them as pictures.` +
+          (link ? ` Here is the newest file link: ${link}` : ''),
+      };
+    }
+    let lastError = null;
+    for (let index = 0; index < candidates.length; index += 1) {
+      const file = candidates[index];
+      try {
+        const prepared = await prepareImage(file);
+        const fileName = cleanText(file?.name) || prepared.filename;
+        const label = file === images[0] ? 'the newest picture' : 'a picture';
+        const intro = reason ? `${reason} ` : '';
+        const reply =
+          `${intro}Here is ${label} in the "${folderName}" folder: ${fileName}.` +
+          thumbnailNote(prepared) +
+          ' Reply with a number or file name if you want a different picture.';
+        return {
+          handled: true,
+          reply,
+          image: pictureAttachment(file, prepared),
+        };
+      } catch (error) {
+        lastError = error;
+        logger?.warn?.(
+          'Drive picture could not be prepared for %s: %s',
+          file?.name ?? file?.id ?? 'picture',
+          error?.message ?? error,
+        );
+      }
+    }
+    const fileName = cleanText(candidates[0]?.name) || 'the picture';
+    const link = driveFileLink(candidates[0]);
+    const reasonText =
+      lastError?.code === 'too_large'
+        ? `The pictures in the "${folderName}" folder are too large for Slack and have no usable thumbnail, so I could not post one.`
+        : lastError?.code === 'unsupported'
+          ? `The folder "${folderName}" has no jpg, png, gif, or webp pictures that Slack can show.`
+          : `I could not download "${fileName}" from Google Drive, so I could not post it in Slack.`;
+    return {
+      handled: true,
+      reply:
+        reasonText +
+        (link
+          ? ` Here is the newest file link: ${link}`
+          : ` Newest file: ${fileName}.`),
+    };
   }
 
   async function chooseWithPhoto({
@@ -271,28 +592,23 @@ export function createDrivePictureService({
   }) {
     const photoUrl = String(contact?.photoUrl ?? '').trim();
     if (!photoUrl) {
-      saveChoices(conversationKey, name, folderName, images);
-      return {
-        handled: true,
-        reply: askWhichPicture(
-          name,
-          folderName,
-          images,
-          `${name} has no photo saved in Google Contacts, so I cannot compare faces and will not guess.`,
-        ),
-      };
+      return sendNewestPicture({
+        conversationKey,
+        name,
+        folderName,
+        images,
+        reason: `${name} has no photo saved in Google Contacts, so I cannot compare faces and will not guess.`,
+      });
     }
     if (!photoMatcher?.enabled || typeof photoMatcher.match !== 'function') {
-      saveChoices(conversationKey, name, folderName, images);
-      return {
-        handled: true,
-        reply: askWhichPicture(
-          name,
-          folderName,
-          images,
+      return sendNewestPicture({
+        conversationKey,
+        name,
+        folderName,
+        images,
+        reason:
           'Photo matching is not set up right now, so I cannot compare faces and will not guess.',
-        ),
-      };
+      });
     }
     let contactPhoto;
     try {
@@ -305,16 +621,13 @@ export function createDrivePictureService({
         'Contact photo fetch failed: %s',
         error?.message ?? error,
       );
-      saveChoices(conversationKey, name, folderName, images);
-      return {
-        handled: true,
-        reply: askWhichPicture(
-          name,
-          folderName,
-          images,
-          `I could not load the saved Google Contact photo for ${name}, so I cannot compare faces and will not guess.`,
-        ),
-      };
+      return sendNewestPicture({
+        conversationKey,
+        name,
+        folderName,
+        images,
+        reason: `I could not load the saved Google Contact photo for ${name}, so I cannot compare faces and will not guess.`,
+      });
     }
 
     const candidates = [];
@@ -333,16 +646,14 @@ export function createDrivePictureService({
       }
     }
     if (candidates.length === 0) {
-      saveChoices(conversationKey, name, folderName, images);
-      return {
-        handled: true,
-        reply: askWhichPicture(
-          name,
-          folderName,
-          images,
+      return sendNewestPicture({
+        conversationKey,
+        name,
+        folderName,
+        images,
+        reason:
           'I could not read the pictures in that folder, so I cannot compare faces and will not guess.',
-        ),
-      };
+      });
     }
 
     let result;
@@ -353,46 +664,36 @@ export function createDrivePictureService({
       });
     } catch (error) {
       logger?.warn?.('Photo comparison failed: %s', error?.message ?? error);
-      saveChoices(conversationKey, name, folderName, images);
-      return {
-        handled: true,
-        reply: askWhichPicture(
-          name,
-          folderName,
-          images,
-          'I could not compare the photos right now, so I will not guess.',
-        ),
-      };
+      return sendNewestPicture({
+        conversationKey,
+        name,
+        folderName,
+        images,
+        reason: 'I could not compare the photos right now, so I will not guess.',
+      });
     }
     if (Number.isInteger(result?.matchIndex) && result.matchIndex >= 0) {
       const picked = candidates[result.matchIndex]?.file;
       if (picked) {
-        clearState(conversationKey);
-        const link = picked.webViewLink
-          ? ` — ${picked.webViewLink}`
-          : picked.id
-            ? ` — id: ${picked.id}`
-            : '';
-        return {
-          handled: true,
-          reply: `This looks like ${name}: ${cleanText(picked.name) || 'Picture'}${link}`,
-        };
+        saveChoices(conversationKey, name, folderName, images);
+        return sendChosenPicture({
+          file: picked,
+          folderName,
+          intro: `This looks like ${name}:`,
+        });
       }
     }
-    saveChoices(conversationKey, name, folderName, images);
     const checkedNote =
       images.length > maxCompareImages
         ? `I checked the newest ${Math.min(candidates.length, maxCompareImages)} pictures. `
         : '';
-    return {
-      handled: true,
-      reply: askWhichPicture(
-        name,
-        folderName,
-        images,
-        `${checkedNote}I could not confirm a face match with the saved Google Contact photo, so I will not guess.`,
-      ),
-    };
+    return sendNewestPicture({
+      conversationKey,
+      name,
+      folderName,
+      images,
+      reason: `${checkedNote}I could not confirm a face match with the saved Google Contact photo, so I will not guess.`,
+    });
   }
 
   async function handleLocked(text, { conversationKey } = {}) {
@@ -408,12 +709,11 @@ export function createDrivePictureService({
       } else {
         const chosen = pickPictureChoice(raw, state.choices ?? []);
         if (chosen) {
-          clearState(conversationKey);
-          const link = chosen.link ? ` — ${chosen.link}` : chosen.id ? ` — id: ${chosen.id}` : '';
-          return {
-            handled: true,
-            reply: `Picked ${chosen.name}${link}`,
-          };
+          return sendChosenPicture({
+            file: chosen,
+            folderName: state.folderName,
+            intro: `Here is the picture you picked from the "${state.folderName}" folder:`,
+          });
         }
         clearState(conversationKey);
         return { handled: false, reply: '' };
@@ -487,41 +787,32 @@ export function createDrivePictureService({
     }
 
     if (contactLookupFailed) {
-      saveChoices(conversationKey, name, folderName, images);
-      return {
-        handled: true,
-        reply: askWhichPicture(
-          name,
-          folderName,
-          images,
-          `${CONTACTS_FAILED_REPLY} I cannot compare faces, so I will not guess.`,
-        ),
-      };
+      return sendNewestPicture({
+        conversationKey,
+        name,
+        folderName,
+        images,
+        reason: `${CONTACTS_FAILED_REPLY} I cannot compare faces, so I will not guess.`,
+      });
     }
     if (contacts.length > 1) {
-      saveChoices(conversationKey, name, folderName, images);
-      return {
-        handled: true,
-        reply: askWhichPicture(
-          name,
-          folderName,
-          images,
-          `More than one Google Contact matches "${name}", so I cannot tell whose photo to compare and will not guess.`,
-        ),
-      };
+      return sendNewestPicture({
+        conversationKey,
+        name,
+        folderName,
+        images,
+        reason: `More than one Google Contact matches "${name}", so I cannot tell whose photo to compare and will not guess.`,
+      });
     }
     const contact = contacts[0] ?? { name, photoUrl: '' };
     if (contacts.length === 0) {
-      saveChoices(conversationKey, name, folderName, images);
-      return {
-        handled: true,
-        reply: askWhichPicture(
-          name,
-          folderName,
-          images,
-          `I did not find a Google Contact named "${name}", so I have no saved photo to compare and will not guess a face.`,
-        ),
-      };
+      return sendNewestPicture({
+        conversationKey,
+        name,
+        folderName,
+        images,
+        reason: `I did not find a Google Contact named "${name}", so I have no saved photo to compare and will not guess a face.`,
+      });
     }
     return chooseWithPhoto({
       conversationKey,

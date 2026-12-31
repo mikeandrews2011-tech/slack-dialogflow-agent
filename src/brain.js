@@ -471,6 +471,7 @@ export async function answerMessage({
           ...(Array.isArray(fastOutcome.blocks)
             ? { blocks: fastOutcome.blocks }
             : {}),
+          ...(fastOutcome.image ? { image: fastOutcome.image } : {}),
         };
       }
     } catch (error) {
@@ -491,6 +492,7 @@ export async function answerMessage({
         return {
           reply: fastOutcome.reply,
           ...(fastOutcome.blocks ? { blocks: fastOutcome.blocks } : {}),
+          ...(fastOutcome.image ? { image: fastOutcome.image } : {}),
           handled: false,
           dialogflowFailed: false,
           modelFailed: false,
@@ -571,6 +573,7 @@ export async function answerMessage({
       return {
         reply: fastOutcome.reply,
         ...(fastOutcome.blocks ? { blocks: fastOutcome.blocks } : {}),
+        ...(fastOutcome.image ? { image: fastOutcome.image } : {}),
         handled: false,
         dialogflowFailed: false,
         modelFailed: false,

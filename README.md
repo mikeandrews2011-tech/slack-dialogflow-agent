@@ -36,7 +36,7 @@ You need:
 | `src/radio.js` | iHeartRadio station lookup with iHeart's public catalog API, Slack link formatting, and the default iHeartRadio page. |
 | `src/messaging.js` | Confirmation-based text, call, and Messenger actions: full Google Contacts send list, saved Messenger link per contact, idempotent PC bridge calls, and contact action cards. |
 | `src/cards.js` | Slack contact action cards with the saved Google Contact photo, action, and result. |
-| `src/drive-pictures.js` | Named Drive folder picture lookup: all images newest first, photo comparison, and ask-which-picture fallback. |
+| `src/drive-pictures.js` | Named Drive folder picture lookup: all images newest first, photo comparison, and real Slack image upload with newest-picture fallback. |
 | `src/photo-match.js` | Gemini vision compare of the saved contact photo with Drive pictures. |
 | `bridge/` | Small Windows PC bridge that sends through signed-in TextNow and Messenger pages and places TextNow calls, with a free ngrok tunnel. See `bridge/README.md`. |
 | `src/speech.js` | Short voice clips: Gemini TTS first with the existing Gemini key, then Google Translate's free spoken audio endpoint (MP3). |

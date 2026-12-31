@@ -139,6 +139,18 @@ States used below:
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
 
+### v1.10.0 fixes
+
+- **Needs check in Slack**: A Drive picture request in Slack now downloads the
+  chosen jpg, png, gif, or webp image from Google Drive and uploads the real
+  file into the Slack DM, so the picture shows in the chat. It keeps the
+  newest-first folder lookup and saved-contact photo match. With no clear
+  match it sends the newest picture from the folder, says the file name, and
+  offers other pictures by number or name. Files over 10 MB use the Drive
+  thumbnail when one is available, and non-image files are never uploaded.
+  If the download fails, the reply says so and shows the file link. The phone
+  path stays text only and never attaches an image.
+
 ### Windows widget (v1.2.0)
 
 - **Needs check**: Floating Windows voice app. Uses `GET /voice/config`,
@@ -262,11 +274,12 @@ States used below:
   in my Drive". The bot lists the folder first, then filters by name or type.
   It remembers the last folder for "that folder". Read only: it never deletes
   or moves files.
-- **Fixed (v1.8.0, needs live check)**: A picture request for a named folder
-  lists every image by mime type, newest first, with no name filter. The direct
-  picture path compares the saved Google Contact photo to the newest pictures
-  when Gemini is set up; with no saved photo or no match it asks which picture
-  and never guesses a face.
+- **Fixed (v1.8.0, v1.10.0 uploads the image)**: A picture request for a named
+  folder lists every image by mime type, newest first, with no name filter. The
+  direct picture path compares the saved Google Contact photo to the newest
+  pictures when Gemini is set up. With no saved photo or no match it sends the
+  newest picture in the folder, says the file name, and offers others. In Slack
+  the real image file is uploaded to the DM; the phone path stays text only.
 - **Working** (with a valid token, checked live 12/27): file search.
 - **Working scope check (12/29)**: The live Google token already has
   `drive.readonly` and `drive.file`, so no reconnect is needed right now. If a

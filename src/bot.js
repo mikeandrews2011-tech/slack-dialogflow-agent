@@ -1046,7 +1046,43 @@ export async function processSlackEvent(
   const songExtraNote =
     'For the song, I can send a link or make it here as a project request.';
 
-  async function replyToSlack(replyText, comment, cardBlocks) {
+  async function replyToSlack(replyText, comment, cardBlocks, image) {
+    if (image && image.bytes?.length) {
+      const imageLink = image.link ? ` Here is the file link: ${image.link}` : '';
+      if (typeof uploadFile === 'function') {
+        try {
+          await uploadFile({
+            channel: message.channel,
+            threadTs: message.threadTs,
+            filename: image.filename || 'picture.jpg',
+            title: image.title || image.filename || 'Drive picture',
+            content: Buffer.isBuffer(image.bytes)
+              ? image.bytes
+              : Buffer.from(image.bytes),
+            contentType: image.contentType || 'image/jpeg',
+            initialComment: replyText,
+          });
+          return;
+        } catch (error) {
+          logger.error(
+            'Slack picture upload failed: %s',
+            error?.message ?? error,
+          );
+          await postMessage({
+            channel: message.channel,
+            text: `${replyText}\nI could not post the picture in Slack.${imageLink}`,
+            threadTs: message.threadTs,
+          });
+          return;
+        }
+      }
+      await postMessage({
+        channel: message.channel,
+        text: `${replyText}\nI could not post the picture in Slack.${imageLink}`,
+        threadTs: message.threadTs,
+      });
+      return;
+    }
     if (voiceAnswer) {
       // The clip reads only the answer. Any comment text is also only the
       // answer, with no heard echo.
@@ -1340,7 +1376,12 @@ export async function processSlackEvent(
   });
 
   try {
-    await replyToSlack(fallbackReply, undefined, outcome?.blocks);
+    await replyToSlack(
+      fallbackReply,
+      undefined,
+      outcome?.blocks,
+      outcome?.image,
+    );
   } catch (error) {
     logger.error('Slack reply failed: %s', error?.message ?? error);
   }
