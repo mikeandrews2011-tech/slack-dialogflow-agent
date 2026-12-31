@@ -1186,6 +1186,19 @@ export async function processSlackEvent(
     return result.reply;
   }
 
+  // One Slack progress note for fast-path and AI-tool sends.
+  async function postProgressNote(note) {
+    try {
+      await postMessage({
+        channel: message.channel,
+        text: String(note),
+        threadTs: message.threadTs,
+      });
+    } catch (error) {
+      logger.warn('Slack progress note failed: %s', error?.message ?? error);
+    }
+  }
+
   let fallbackReply = '';
   let outcome = null;
   let replyError = null;
@@ -1336,20 +1349,7 @@ export async function processSlackEvent(
           conversationKey: message.conversationKey,
           source: 'slack',
           isDm: message.isDm === true,
-          notify: async (note) => {
-            try {
-              await postMessage({
-                channel: message.channel,
-                text: String(note),
-                threadTs: message.threadTs,
-              });
-            } catch (error) {
-              logger.warn(
-                'Slack progress note failed: %s',
-                error?.message ?? error,
-              );
-            }
-          },
+          notify: postProgressNote,
           ...(sportsTeam ? { sportsTeam } : {}),
         });
       };
@@ -1375,6 +1375,9 @@ export async function processSlackEvent(
           memory,
           verifyAiReply,
           fastPath: runSlackFastPath,
+          source: 'slack',
+          isDm: message.isDm === true,
+          notify: postProgressNote,
           // Slack: strong Dialogflow set answer first, then fast paths, then
           // the AI. Tool requests skip Dialogflow and go to the tools.
           aiFirst: true,

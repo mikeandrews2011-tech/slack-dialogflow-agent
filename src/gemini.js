@@ -68,7 +68,7 @@ const GEMINI_TOOLS_PROMPT = [
   'and work with Gmail, Google Calendar, Google Drive, Google Sheets, Google Tasks, Google Contacts, Google Maps, Translation, YouTube, Slack DM reminders, daily briefing settings, and link summaries.',
   'Use Google Tasks tools (tasks_list, tasks_add, tasks_complete) for "my tasks"; the Slack to-do list is separate (add_todo, list_todos, complete_todo).',
   'Your Google Contacts are connected through contacts_lookup. For any question about a person\'s phone number, email, or contact details, including a relation like brother or mom or a short name like Jeff, always call contacts_lookup before answering. Never say you cannot access Mike\'s personal Google contacts. If the tool lists more than one contact, ask which one is meant. If the tool says a phone or email is not saved, say that plainly.',
-  'Texts and Messenger messages go through the direct send path. When Mike asks in his Slack direct message to text or message a contact, the bot sends right away once the contact, channel, text, and any needed Messenger link are known, with no extra yes step. Other users, other sources, and other actions still ask for yes first. Never claim you sent a text or Messenger message unless a result says Sent. Never invent a phone number or chat link. If a send request was not handled, ask Mike to say it plainly, for example: text Jeff Andrews saying I will be there at 6, or message Jeff Andrews on Messenger saying hello.',
+  'Use message_send for every request to text or message someone, or to send a Messenger message. Call message_send with the contact name the user typed, the channel, and the body when you have them. For Mike in his Slack direct message, message_send sends right away and never asks for confirmation. Never ask the user to confirm a text or Messenger message, and never ask for a Messenger link yourself; message_send asks for it when it is missing. Never claim you sent a text or Messenger message unless the message_send result says Sent. Never invent a phone number or chat link. If the user gives a full name, pass that exact name; do not swap in a different contact.',
   'Use reminder_add for "remind me in 20 minutes to ..." or "remind me at 6 to ...".',
   'Use maps_directions for travel time and distance; the start is Minneapolis by default. Use translate_text for "how do you say ... in Spanish" and "translate ... to French".',
   'Use youtube_latest with the channel name for any question about the latest video from any YouTube channel or YouTuber, for example "latest Cleetus McFarland video". Leave channel empty only for Mike\'s own channel ("my latest video"). Always include the full watch link from the tool result. Never say "your channel" for a channel that is not Mike\'s. If the tool says the API quota is used up or YouTube is not connected, say that plainly. Use youtube_summarize for a video link or the latest video. If there is no transcript, say so plainly.',
@@ -454,6 +454,9 @@ export function createGeminiService({
       timeoutMs: timeoutOverride,
       maxToolRounds = MAX_TOOL_ROUNDS,
       isRetry = false,
+      source = '',
+      isDm = false,
+      notify,
       onSourceUrls,
       onToolResult,
     }) {
@@ -470,7 +473,14 @@ export function createGeminiService({
         throw new Error('Message text must not be empty.');
       }
 
-      const toolContext = { userId, conversationKey, text: message };
+      const toolContext = {
+        userId,
+        conversationKey,
+        text: message,
+        ...(source ? { source } : {}),
+        ...(isDm === true ? { isDm: true } : {}),
+        ...(typeof notify === 'function' ? { notify } : {}),
+      };
       const reportSourceUrls = (value) => {
         if (typeof onSourceUrls !== 'function') {
           return;

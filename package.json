@@ -1,7 +1,7 @@
 {
   "name": "slack-dialogflow-bot",
-  "version": "1.16.0",
-  "latestChange": "In Mike's Slack DM, texts and Messenger messages send right away with no yes step.",
+  "version": "1.17.0",
+  "latestChange": "Pasted Messenger links send the waiting message, and names match only the saved contact.",
   "private": true,
   "description": "Slack Events API bot that replies with a Google Dialogflow ES agent.",
   "type": "module",

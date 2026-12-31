@@ -829,6 +829,80 @@ test('Mike still sends after a Messenger link pastes in after the draft state ex
   assert.equal(bridge.calls.send[0].to.chatUrl, 'https://m.me/jeffandrews');
 });
 
+test('Mary Tomasko does not match Mary Rita and a first-name Mary asks which one', async () => {
+  const maryRita = {
+    resourceName: 'people/maryrita',
+    names: [{ displayName: 'Mary Rita', givenName: 'Mary' }],
+    phoneNumbers: [{ value: '+17632094960' }],
+  };
+  const maryTomasko = {
+    resourceName: 'people/marytomasko',
+    names: [{ displayName: 'Mary Tomasko', givenName: 'Mary', familyName: 'Tomasko' }],
+    phoneNumbers: [{ value: '+15550101010' }],
+  };
+  const asked = await makeService({ people: [maryRita] }).messaging.handle(
+    'send facebook message to mary tomasko',
+    { ...MIKE, conversationKey: 'D-mt-one' },
+  );
+  assert.equal(asked.handled, true);
+  assert.match(asked.reply, /I do not have a saved contact named "mary tomasko"/);
+  assert.doesNotMatch(asked.reply, /Mary Rita/);
+
+  const { messaging, bridge } = makeService({ people: [maryRita, maryTomasko] });
+  const typed = await messaging.handle('send facebook message to mary tomasko', {
+    ...MIKE,
+    conversationKey: 'D-mt-two',
+  });
+  assert.equal(typed.reply, 'What should I say to Mary Tomasko?');
+  assert.equal(bridge.calls.send.length, 0);
+
+  const which = await messaging.handle('message Mary on Messenger saying hi', {
+    ...MIKE,
+    conversationKey: 'D-mary-which',
+  });
+  assert.match(which.reply, /More than one Google Contact matches/);
+  assert.match(which.reply, /1\. Mary Rita/);
+  assert.match(which.reply, /2\. Mary Tomasko/);
+  assert.equal(bridge.calls.send.length, 0);
+});
+
+test('an AI tool request remembers the contact and body for a later bare link paste', async () => {
+  const maryRita = {
+    resourceName: 'people/maryrita',
+    names: [{ displayName: 'Mary Rita', givenName: 'Mary' }],
+    phoneNumbers: [{ value: '+17632094960' }],
+  };
+  const { messaging, bridge } = makeService({
+    people: [maryRita],
+    ownerSlackUserId: 'UCPJ17CKW',
+  });
+  const ask = { ...MIKE, conversationKey: 'D-ai-link' };
+  const needLink = await messaging.request({
+    query: 'Mary Rita',
+    channel: 'messenger',
+    body: 'im doing well',
+    ...ask,
+  });
+  assert.match(needLink.reply, /I do not have a Messenger chat link saved for Mary Rita/);
+  assert.match(needLink.reply, /I will save it and send the message/);
+  assert.equal(bridge.calls.send.length, 0);
+
+  const sent = await messaging.handle(
+    'https://www.messenger.com/e2ee/t/7562315603814193',
+    ask,
+  );
+  assert.equal(
+    sent.reply,
+    'Saved the Messenger link for Mary Rita. Sent to Mary Rita on Messenger.',
+  );
+  assert.equal(bridge.calls.send.length, 1);
+  assert.equal(
+    bridge.calls.send[0].to.chatUrl,
+    'https://www.messenger.com/e2ee/t/7562315603814193',
+  );
+  assert.equal(bridge.calls.send[0].body, 'im doing well');
+});
+
 test('the phone fast path uses the messaging path before the AI', async () => {
   const outcome = await runPhoneFastPath({
     text: 'text Jeff Andrews saying I am running late',

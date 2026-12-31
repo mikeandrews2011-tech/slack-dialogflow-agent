@@ -131,6 +131,40 @@ test('getContactAliases reads the contact entity once and caches it', async () =
   assert.equal(calls.length, 1);
 });
 
+test('detectIntent marks its session as local for a short time', async () => {
+  let current = Date.parse('2026-12-31T08:00:00Z');
+  const client = {
+    projectAgentSessionPath(projectId, sessionId) {
+      return `projects/${projectId}/agent/sessions/${sessionId}`;
+    },
+    async detectIntent() {
+      return [
+        {
+          queryResult: {
+            fulfillmentText: 'Fallback.',
+            fulfillmentMessages: [],
+            intent: { displayName: 'Default Fallback Intent', isFallback: true },
+            intentDetectionConfidence: 0.4,
+          },
+        },
+      ];
+    },
+  };
+  const service = createDialogflowService({
+    projectId: 'slack-bot-518722',
+    client,
+    now: () => current,
+  });
+
+  assert.equal(service.isLocalSession('projects/slack-bot-518722/agent/sessions/abc'), false);
+  await service.detectIntentDetailed({ sessionId: 'abc', text: 'im sending it to you' });
+  assert.equal(service.isLocalSession('projects/slack-bot-518722/agent/sessions/abc'), true);
+  assert.equal(service.isLocalSession('other'), false);
+
+  current += 31 * 1000;
+  assert.equal(service.isLocalSession('projects/slack-bot-518722/agent/sessions/abc'), false);
+});
+
 test('stripSpeakPrefix removes the trigger words and colon', () => {
   assert.equal(SPEAK_INTENT_NAME, 'Speak Text For Voice');
   assert.equal(stripSpeakPrefix('speak this text: Hello there.'), 'Hello there.');

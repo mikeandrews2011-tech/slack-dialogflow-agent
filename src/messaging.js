@@ -381,6 +381,20 @@ export function isCallRequest(text) {
   return parseCallRequest(text).matched;
 }
 
+/** True when the words look like a fresh send command, not a message body. */
+function looksLikeNewSendCommand(value) {
+  const raw = textValue(value);
+  if (!raw) {
+    return false;
+  }
+  if (parseCallRequest(raw).matched) {
+    return true;
+  }
+  return /^(?:(?:please|hey|ok(?:ay)?)\s+)*(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:send|text|message)\s+(?!me\b|us\b|you\b|him\b|her\b|them\b|it\b|back\b)[a-z][a-z'.-]+(?:\s+[a-z][a-z'.-]+){1,}/i.test(
+    raw,
+  );
+}
+
 /**
  * Accept only a real Messenger or Facebook chat link. Never invent one.
  */
@@ -1292,8 +1306,8 @@ export function createMessagingService({
         handled: true,
         reply:
           parsed.channel === 'call'
-            ? `I did not find a Google Contact matching "${parsed.query}". Who should I call?`
-            : `I did not find a Google Contact matching "${parsed.query}". Who should I message?`,
+            ? `I do not have a saved contact named "${parsed.query}". Who should I call?`
+            : `I do not have a saved contact named "${parsed.query}". Who should I message?`,
       };
     }
     if (contacts.length > 1) {
@@ -1468,6 +1482,10 @@ export function createMessagingService({
       if (linkUrl) {
         const pendingDraft = takePendingLink(conversationKey);
         if (pendingDraft) {
+          const linkBody = cleanBody(withoutLink);
+          if (!pendingDraft.body && linkBody) {
+            pendingDraft.body = linkBody;
+          }
           pendingDraft.chatUrl = linkUrl;
           saveMessengerLink(pendingDraft.contact, linkUrl);
           return finishDraft(conversationKey, pendingDraft, source, {
@@ -1556,6 +1574,18 @@ export function createMessagingService({
         clearState(conversationKey);
         return { handled: true, reply: 'Canceled. I did not send it.' };
       }
+      // A new send command while the bot waits for the text starts a new
+      // request instead of becoming the body of the old one.
+      if (parsedNew.matched || looksLikeNewSendCommand(raw)) {
+        clearState(conversationKey);
+        if (parsedNew.matched) {
+          return startRequest(conversationKey, parsedNew, source, {
+            autoSend,
+            notify,
+          });
+        }
+        return { handled: false, reply: '' };
+      }
       const body = cleanBody(raw);
       if (!body) {
         return {
@@ -1586,6 +1616,10 @@ export function createMessagingService({
         return { handled: true, reply: 'Canceled. I did not send it.' };
       }
       if (linkUrl) {
+        const linkBody = cleanBody(withoutLink);
+        if (!state.draft.body && linkBody) {
+          state.draft.body = linkBody;
+        }
         saveMessengerLink(state.draft.contact, linkUrl);
         state.draft.chatUrl = linkUrl;
         clearPendingLink(conversationKey);
@@ -1701,6 +1735,10 @@ export function createMessagingService({
         return { handled: true, reply: 'Canceled. I did not send it.' };
       }
       if (linkUrl && state.draft?.channel === 'messenger') {
+        const linkBody = cleanBody(withoutLink);
+        if (!state.draft.body && linkBody) {
+          state.draft.body = linkBody;
+        }
         saveMessengerLink(state.draft.contact, linkUrl);
         state.draft.chatUrl = linkUrl;
         return finishDraft(conversationKey, state.draft, source, {
@@ -1734,8 +1772,44 @@ export function createMessagingService({
     return { handled: false, reply: '' };
   }
 
+  // A direct request from the AI tool: named contact, channel, and body.
+  // It uses the same drafts, pending link state, and send path as handle().
+  async function requestMessage({
+    conversationKey,
+    query,
+    channel = '',
+    body = '',
+    source = 'tool',
+    isDm = false,
+    userId,
+    notify,
+  } = {}) {
+    const contact = cleanQuery(query).slice(0, 80);
+    if (!contact) {
+      return { handled: true, reply: 'Who should I message?' };
+    }
+    const askedChannel = lowerText(channel);
+    let picked = '';
+    if (/\b(?:messenger|facebook|fb)\b/.test(askedChannel)) {
+      picked = 'messenger';
+    } else if (/\b(?:textnow|text|sms)\b/.test(askedChannel)) {
+      picked = 'textnow';
+    }
+    const autoSend = isOwnerSlackDm({ source, isDm, userId });
+    const parsed = {
+      matched: true,
+      channel: picked,
+      query: contact,
+      body: cleanBody(body),
+    };
+    return withConversationLock(conversationKey, () =>
+      startRequest(conversationKey, parsed, source, { autoSend, notify }),
+    );
+  }
+
   return {
     configured: Boolean(bridgeClient),
+    request: requestMessage,
     handle(text, options = {}) {
       return withConversationLock(options.conversationKey, () =>
         handleLocked(text, options),

@@ -291,6 +291,7 @@ function main() {
       reminderService,
       linkSummaries,
       stateStore,
+      messaging,
       ownerSlackUserId: config.ownerSlackUserId,
       browser: webBrowser,
       lookup: createGroundedSearch({

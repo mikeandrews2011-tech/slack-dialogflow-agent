@@ -100,6 +100,25 @@ export function createDialogflowService({
   const sessionClient = client ?? new SessionsClient(authOptions);
   let entityTypesClient = entityClient ?? null;
   let contactAliasCache = null;
+  // Sessions this server asked Dialogflow about. Dialogflow may call our
+  // fulfillment webhook during detectIntent with the same session; that is a
+  // callback for our own request, not a phone caller.
+  const localSessions = new Map();
+  const LOCAL_SESSION_TTL_MS = 30000;
+
+  function rememberLocalSession(sessionId) {
+    const id = String(sessionId ?? '').trim();
+    if (!id) {
+      return;
+    }
+    const current = now();
+    for (const [key, expiresAt] of localSessions) {
+      if (expiresAt <= current) {
+        localSessions.delete(key);
+      }
+    }
+    localSessions.set(id, current + LOCAL_SESSION_TTL_MS);
+  }
 
   async function getContactAliases({ timeoutMs = CONTACT_ALIAS_TIMEOUT_MS } = {}) {
     if (
@@ -156,6 +175,22 @@ export function createDialogflowService({
   return {
     getContactAliases,
 
+    isLocalSession(session) {
+      const id = String(session ?? '').trim().split('/').pop();
+      if (!id) {
+        return false;
+      }
+      const expiresAt = localSessions.get(id);
+      if (!expiresAt) {
+        return false;
+      }
+      if (expiresAt <= now()) {
+        localSessions.delete(id);
+        return false;
+      }
+      return true;
+    },
+
     async detectIntentDetailed({ sessionId, text }) {
       if (!sessionId) {
         throw new Error('A session ID is required.');
@@ -167,6 +202,7 @@ export function createDialogflowService({
       }
 
       const session = sessionClient.projectAgentSessionPath(projectId, sessionId);
+      rememberLocalSession(sessionId);
       const [response] = await sessionClient.detectIntent({
         session,
         queryInput: {

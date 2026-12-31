@@ -33,6 +33,7 @@ const SESSION = 'projects/slack-bot-518722/agent/sessions/call-1';
 async function startTestServer({
   webhookToken = TOKEN,
   detectIntentDetailed,
+  isLocalSession,
   ai,
   handleConfirmation,
   backupAi,
@@ -55,6 +56,7 @@ async function startTestServer({
         ? detectIntentDetailed(input)
         : { reply: 'Default reply.', isFallback: false };
     },
+    ...(typeof isLocalSession === 'function' ? { isLocalSession } : {}),
   };
 
   let aiService;
@@ -1226,6 +1228,32 @@ test('cleanSpokenText removes links and keeps short sentences', () => {
   assert.equal(tokenMatches('', ''), false);
 });
 
+test('a Dialogflow fulfillment callback for our own Slack session skips the phone webhook path', async (t) => {
+  const ctx = await startTestServer({
+    isLocalSession: (session) =>
+      session === 'projects/slack-bot-518722/agent/sessions/slack-session-1',
+    ai: async () => {
+      throw new Error('AI should not run for a local session callback.');
+    },
+  });
+  t.after(ctx.close);
+
+  const response = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      session: 'projects/slack-bot-518722/agent/sessions/slack-session-1',
+      text: 'im sending it to you',
+      fulfillmentText: 'Fallback.',
+    }),
+  );
+
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.fulfillmentText, 'Fallback.');
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.events.length, 0);
+});
+
 test('phone webhook answers version questions without Dialogflow or the AI', async (t) => {
   const saved = process.env.RENDER_GIT_COMMIT;
   process.env.RENDER_GIT_COMMIT = '0ed9b6256890d03c134a2e6dc4bd509220b4f9d2';
@@ -1257,9 +1285,9 @@ test('phone webhook answers version questions without Dialogflow or the AI', asy
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.deepEqual(Object.keys(data), ['fulfillmentText', 'fulfillmentMessages']);
-  assert.match(data.fulfillmentText, /CASE11 bot v1\.16\.0\./);
+  assert.match(data.fulfillmentText, /CASE11 bot v1\.17\.0\./);
   assert.match(data.fulfillmentText, /Live on Render, commit 0ed9b62\./);
-  assert.match(data.fulfillmentText, /Latest change: In Mike's Slack DM, texts and Messenger messages send right away with no yes step\./);
+  assert.match(data.fulfillmentText, /Latest change: Pasted Messenger links send the waiting message, and names match only the saved contact\./);
   assert.deepEqual(data.fulfillmentMessages, [
     {
       platform: 'TELEPHONY',

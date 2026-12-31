@@ -1226,7 +1226,7 @@ test('Slack version questions answer from the running build before Dialogflow', 
   assert.equal(ctx.calls.postMessage.length, 1);
   assert.equal(
     ctx.calls.postMessage[0].text,
-    'CASE11 bot v1.16.0.\nLive on Render, commit 0ed9b62.\nLatest change: In Mike\'s Slack DM, texts and Messenger messages send right away with no yes step.',
+    'CASE11 bot v1.17.0.\nLive on Render, commit 0ed9b62.\nLatest change: Pasted Messenger links send the waiting message, and names match only the saved contact.',
   );
 });
 

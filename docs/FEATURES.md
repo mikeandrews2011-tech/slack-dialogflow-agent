@@ -89,6 +89,9 @@ States used below:
   channels, the phone path, and calls still show the exact contact, target
   number or chat link, and message text, then wait for `yes`. A missing phone
   or Messenger link is stated plainly. The bot never invents a number or link.
+  A name matches only the saved contact: a different surname such as
+  `Mary Tomasko` never falls back to `Mary Rita`, and a first name that fits
+  more than one contact asks which one.
 - **v1.9.0**: A raw number with no saved Google Contact gets the same Slack
   card with "Information unavailable" and only the number. Call and text cards
   stay in Slack; the phone path reads the contact name aloud.
@@ -143,6 +146,28 @@ States used below:
   `auth.test`, Dialogflow agent reachable, and Google token refresh. It never
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
+
+### v1.17.0 fixes
+
+- **Fixed (needs live check on Mike's PC)**: A Messenger link pasted after the
+  bot asks for it now sends the waiting message at once. The bot keeps the
+  pending contact, channel, and message text across turns on both the
+  fast-path request and the AI-path request. It takes the next
+  `messenger.com/e2ee/t/`, `messenger.com/t/`, or `m.me` link, including a
+  Slack `<url|label>` link, saves it for that contact, and sends the saved
+  text with no new question and no yes step.
+- **Fixed**: The AI now has a `message_send` tool. In Mike's Slack DM the tool
+  sends right away and the prompt and tool results never ask for a
+  confirmation step. The AI prompt no longer tells the model to ask for a
+  Messenger link itself.
+- **Fixed**: A request such as `send facebook message to mary tomasko` matches
+  only a saved contact named Mary Tomasko. It no longer falls back to Mary
+  Rita because the first name Mary matches. The reply uses the name Mike
+  typed. A first name only, when more than one saved contact matches, asks
+  which one and lists them.
+- **Fixed**: A Dialogflow fulfillment callback for a Slack session that the
+  server just asked about no longer runs the phone webhook AI path or writes a
+  `webhook` row in `bot_events`. Slack messages stay on the Slack path.
 
 ### v1.16.0 fixes
 

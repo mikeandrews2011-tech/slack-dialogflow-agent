@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { createGeminiService, createGroundedSearch } from '../src/gemini.js';
+import { createMessagingService } from '../src/messaging.js';
+import { createStateStore } from '../src/state-store.js';
 import {
   createToolbox,
   createTodoStore,
@@ -100,6 +102,97 @@ test('generateReply runs the function-call loop and sends tool results back', as
     toolTurn.parts[0].functionResponse.response.result,
     /2:05 PM CST/,
   );
+});
+
+test('message_send is offered and Mike in his Slack DM sends with no confirm step', async () => {
+  const bridgeCalls = [];
+  const google = {
+    configured: true,
+    async listContactDirectory() {
+      return [
+        {
+          resourceName: 'people/maryrita',
+          names: [{ displayName: 'Mary Rita', givenName: 'Mary' }],
+          phoneNumbers: [{ value: '+17632094960' }],
+        },
+      ];
+    },
+  };
+  const messaging = createMessagingService({
+    google,
+    contactAliases: async () => [],
+    store: createStateStore(),
+    ownerSlackUserId: 'UCPJ17CKW',
+    bridge: {
+      configured: true,
+      async send(payload) {
+        bridgeCalls.push(payload);
+        return { ok: true, sent: true, duplicate: false };
+      },
+      async status() {
+        return { found: true, status: 'sent', sent: true };
+      },
+    },
+    logger: silentLogger,
+  });
+  const toolbox = createToolbox({
+    google,
+    contactAliases: async () => [],
+    messaging,
+    logger: silentLogger,
+  });
+  const requests = [];
+  const service = createGeminiService({
+    apiKey: 'test-gemini-key',
+    toolbox,
+    logger: silentLogger,
+    fetchImpl: async (url, init) => {
+      requests.push(JSON.parse(init.body));
+      return jsonResponse({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  functionCall: {
+                    name: 'message_send',
+                    args: {
+                      contact: 'Mary Rita',
+                      channel: 'textnow',
+                      body: 'hello again',
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
+    },
+  });
+
+  const reply = await service.generateReply({
+    text: 'message mary rita im sending hello again',
+    userId: 'UCPJ17CKW',
+    conversationKey: 'D-prompt',
+    source: 'slack',
+    isDm: true,
+  });
+
+  assert.equal(reply, 'Sent to Mary Rita on TextNow.');
+  assert.doesNotMatch(reply, /confirm|reply yes/i);
+  assert.equal(requests.length, 1);
+  assert.ok(
+    requests[0].tools[0].functionDeclarations.some(
+      (item) => item.name === 'message_send',
+    ),
+  );
+  assert.match(
+    requests[0].systemInstruction.parts[0].text,
+    /never ask the user to confirm a text or Messenger message/i,
+  );
+  assert.equal(bridgeCalls.length, 1);
+  assert.equal(bridgeCalls[0].body, 'hello again');
 });
 
 test('generateReply adds the memory notice after a to-do tool call', async () => {

@@ -129,7 +129,7 @@ function tokenMatch(left, right) {
   return left.startsWith(right) || right.startsWith(left);
 }
 
-function nameMatchScore(displayTokens, queryTokens) {
+function nameMatchScore(displayTokens, queryTokens, { soleName = false } = {}) {
   if (!Array.isArray(displayTokens) || displayTokens.length === 0) {
     return 0;
   }
@@ -137,9 +137,10 @@ function nameMatchScore(displayTokens, queryTokens) {
     return 0;
   }
   // A saved contact with only a first name ("Jeff") matches a full name
-  // ("Jeff Andrews"). Keep the extra words short so a sentence like "a
-  // picture of Jeff Andrews in Minnesota" is not treated as a name.
-  if (displayTokens.length === 1) {
+  // ("Jeff Andrews"). Only the whole display name counts for this. A given
+  // name inside a fuller saved name ("Mary" in "Mary Rita") does not match a
+  // different surname such as "Mary Tomasko".
+  if (displayTokens.length === 1 && soleName) {
     return queryTokens.length <= 3 &&
       queryTokens.some((queryToken) => tokenMatch(queryToken, displayTokens[0]))
       ? 4
@@ -502,10 +503,13 @@ function directScore(person, query) {
     }
   }
   const queryTokens = normalizeNameTokens(value);
+  const personSingleToken = normalizeNameTokens(person.name).length === 1;
   let best = 0;
   for (const part of person.nameParts) {
     const partTokens = normalizeNameTokens(part);
-    const score = nameMatchScore(partTokens, queryTokens);
+    const score = nameMatchScore(partTokens, queryTokens, {
+      soleName: personSingleToken && partTokens.length === 1,
+    });
     if (score > best) {
       best = score;
     }
@@ -575,9 +579,15 @@ function termMatchesPerson(person, term) {
     return person.phones.some((phone) => lastTenDigits(phone) === lastTenDigits(tDigits));
   }
   const termTokens = normalizeNameTokens(t);
-  return (person.fullNames ?? person.nameParts ?? []).some(
-    (part) => nameMatchScore(normalizeNameTokens(part), termTokens) >= 4,
-  );
+  const personSingleToken = normalizeNameTokens(person.name).length === 1;
+  return (person.fullNames ?? person.nameParts ?? []).some((part) => {
+    const partTokens = normalizeNameTokens(part);
+    return (
+      nameMatchScore(partTokens, termTokens, {
+        soleName: personSingleToken && partTokens.length === 1,
+      }) >= 4
+    );
+  });
 }
 
 function isSpecificAliasTerm(term, entryValue) {

@@ -163,6 +163,49 @@ test('a missing field is stated plainly and a miss is honest', async () => {
   assert.match(missing.reply, /I did not find a Google Contact matching "zoe"/);
 });
 
+test('Mary Tomasko does not match Mary Rita and a first-name Mary asks which one', async () => {
+  const maryRita = {
+    names: [{ displayName: 'Mary Rita', givenName: 'Mary' }],
+    phoneNumbers: [{ value: '+17632094960' }],
+  };
+  const maryTomasko = {
+    names: [{ displayName: 'Mary Tomasko', givenName: 'Mary', familyName: 'Tomasko' }],
+    phoneNumbers: [{ value: '+15550101010' }],
+  };
+
+  const oneMary = fakeGoogle([maryRita]);
+  const miss = await answerContactQuick({
+    text: 'whats mary tomasko phone number',
+    google: oneMary,
+    contactAliases: async () => [],
+    conversationKey: 'D-mt-miss',
+  });
+  assert.equal(miss.matched, true);
+  assert.match(miss.reply, /I did not find a Google Contact matching "mary tomasko"/);
+  assert.doesNotMatch(miss.reply, /Mary Rita/);
+  assert.doesNotMatch(miss.reply, /763/);
+
+  const bothMarys = fakeGoogle([maryRita, maryTomasko]);
+  const exact = await answerContactQuick({
+    text: 'whats mary tomasko phone number',
+    google: bothMarys,
+    contactAliases: async () => [],
+    conversationKey: 'D-mt-exact',
+  });
+  assert.match(exact.reply, /Mary Tomasko/);
+  assert.match(exact.reply, /\+15550101010/);
+
+  const firstOnly = await answerContactQuick({
+    text: 'whats mary phone number',
+    google: bothMarys,
+    contactAliases: async () => [],
+    conversationKey: 'D-mary-first',
+  });
+  assert.match(firstOnly.reply, /More than one Google Contact matches/);
+  assert.match(firstOnly.reply, /Mary Rita/);
+  assert.match(firstOnly.reply, /Mary Tomasko/);
+});
+
 test('the contacts_lookup tool uses aliases and reports empty fields', async () => {
   const toolbox = createToolbox({
     google: fakeGoogle([jeffRaw()]),

@@ -994,6 +994,21 @@ export function createApp({
         return;
       }
 
+      // A Dialogflow fulfillment callback for a session this server just asked
+      // about is not a phone caller. Return Dialogflow's own text and skip the
+      // phone webhook path, so a Slack message never runs twice.
+      if (
+        typeof dialogflow?.isLocalSession === 'function' &&
+        dialogflow.isLocalSession(request.session)
+      ) {
+        res.status(200).json({
+          fulfillmentText: String(
+            req.body?.queryResult?.fulfillmentText ?? '',
+          ),
+        });
+        return;
+      }
+
       // Phone gateways send empty queryText on silence and no-input turns.
       // Answer 200 with a short line so Dialogflow does not repeat its
       // static fallback forever.

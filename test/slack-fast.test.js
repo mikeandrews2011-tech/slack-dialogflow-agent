@@ -5,7 +5,9 @@ import test from 'node:test';
 
 import { createApp } from '../src/app.js';
 import { createPreloadCache } from '../src/cache.js';
+import { createGeminiService } from '../src/gemini.js';
 import { createMessagingService } from '../src/messaging.js';
+import { createToolbox } from '../src/tools.js';
 import { createStateStore } from '../src/state-store.js';
 import { NEWS_STALE_REPLY } from '../src/phone.js';
 import {
@@ -691,6 +693,157 @@ test('Mike in his Slack DM sends a text straight away with no yes step', async (
   assert.equal(bridgeCalls[0].body, 'I am running late');
   assert.equal(ctx.calls.ai.length, 0);
   assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
+});
+
+test('Mike follows the full Messenger flow on the AI path and a delayed link paste sends at once', async (t) => {
+  const bridgeCalls = [];
+  const bridge = {
+    configured: true,
+    async send(payload) {
+      bridgeCalls.push(payload);
+      return { ok: true, sent: true, duplicate: false };
+    },
+    async status() {
+      return { found: true, status: 'sent', sent: true };
+    },
+  };
+  const google = {
+    configured: true,
+    async listContactDirectory() {
+      return [
+        {
+          resourceName: 'people/maryrita',
+          names: [{ displayName: 'Mary Rita', givenName: 'Mary' }],
+          phoneNumbers: [{ value: '+17632094960' }],
+        },
+        {
+          resourceName: 'people/marytomasko',
+          names: [
+            { displayName: 'Mary Tomasko', givenName: 'Mary', familyName: 'Tomasko' },
+          ],
+          phoneNumbers: [{ value: '+15550101010' }],
+        },
+      ];
+    },
+  };
+  const contactAliases = async () => [];
+  const messaging = createMessagingService({
+    google,
+    contactAliases,
+    store: createStateStore(),
+    bridge,
+    ownerSlackUserId: 'UCPJ17CKW',
+    logger: silentLogger,
+  });
+  const toolbox = createToolbox({
+    google,
+    contactAliases,
+    messaging,
+    logger: silentLogger,
+  });
+  const geminiRequests = [];
+  const gemini = createGeminiService({
+    apiKey: 'test-gemini-key',
+    toolbox,
+    logger: silentLogger,
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      geminiRequests.push(body);
+      const lastPart = body.contents.at(-1).parts.at(-1);
+      if (
+        typeof lastPart?.text === 'string' &&
+        /message mary rita im doing well/i.test(lastPart.text)
+      ) {
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      functionCall: {
+                        name: 'message_send',
+                        args: {
+                          contact: 'Mary Rita',
+                          channel: 'messenger',
+                          body: 'im doing well',
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: 'The message to Mary Rita was already sent.' }],
+              },
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    },
+  });
+  const ctx = await startSlackServer({
+    ai: (input) => gemini.generateReply(input),
+    messaging,
+  });
+  t.after(ctx.close);
+  const mike = { user: 'UCPJ17CKW' };
+
+  // 1. A Facebook message request asks for the text and names the typed contact.
+  const first = await timedSlack(ctx, 'send facebook message to mary tomasko', mike);
+  assert.equal(first.reply, 'What should I say to Mary Tomasko?');
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
+
+  // 2. The AI path asks once for the Messenger link for Mary Rita.
+  const second = await timedSlack(ctx, 'message mary rita im doing well', mike);
+  assert.match(second.reply, /I do not have a Messenger chat link saved for Mary Rita/);
+  assert.match(second.reply, /I will save it and send the message/);
+  assert.doesNotMatch(second.reply, /confirm|reply yes/i);
+  assert.equal(ctx.events.at(-1).meta.path, 'ai');
+  assert.equal(bridgeCalls.length, 0);
+  assert.ok(
+    geminiRequests[0].tools[0].functionDeclarations.some(
+      (item) => item.name === 'message_send',
+    ),
+  );
+  const promptText = geminiRequests[0].systemInstruction.parts[0].text;
+  assert.match(promptText, /never ask the user to confirm a text or Messenger message/i);
+  assert.doesNotMatch(promptText, /reply yes to send/i);
+
+  // 3. The delayed link paste is unwrapped, saved for Mary Rita, and sent at once.
+  const third = await timedSlack(
+    ctx,
+    '<https://www.messenger.com/e2ee/t/7562315603814193|messenger.com/e2ee/t/7562315603814193>',
+    mike,
+  );
+  assert.equal(
+    third.reply,
+    'Saved the Messenger link for Mary Rita. Sent to Mary Rita on Messenger.',
+  );
+  assert.equal(bridgeCalls.length, 1);
+  assert.equal(bridgeCalls[0].channel, 'messenger');
+  assert.equal(
+    bridgeCalls[0].to.chatUrl,
+    'https://www.messenger.com/e2ee/t/7562315603814193',
+  );
+  assert.equal(bridgeCalls[0].body, 'im doing well');
+  assert.equal(ctx.events.at(-1).meta.path, 'fast_path');
+
+  // 4. A later line never asks for confirmation and never sends again.
+  const fourth = await timedSlack(ctx, 'im sending it to you', mike);
+  assert.doesNotMatch(fourth.reply, /confirm|reply yes/i);
+  assert.equal(bridgeCalls.length, 1);
 });
 
 test('Slack strong Dialogflow answer still comes before the fast paths', async (t) => {
