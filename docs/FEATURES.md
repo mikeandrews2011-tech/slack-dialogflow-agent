@@ -139,6 +139,16 @@ States used below:
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
 
+### v1.11.0 fixes
+
+- **Working**: Version and update questions ("what version are you", "what
+  is the current update", "what update are you on", "what changed in the
+  last update") answer in 1 to 3 short lines on both Slack and the phone path.
+  The answer reads the version and latest change from `package.json` and the
+  commit from the Render `RENDER_GIT_COMMIT` value. If no commit is present,
+  it gives the version without a commit line. It never uses Dialogflow or the
+  knowledge base. The phone path reads the same text aloud.
+
 ### v1.10.0 fixes
 
 - **Needs check in Slack**: A Drive picture request in Slack now downloads the

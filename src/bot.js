@@ -23,6 +23,7 @@ import {
 } from './contacts.js';
 import { talkLiveBlocks } from './talk-live.js';
 import { isDrivePictureRequest } from './drive-pictures.js';
+import { isVersionQuestion } from './version.js';
 import { isMessageSendRequest } from './messaging.js';
 import { isYouTubeLatestQuestion } from './tools.js';
 import {
@@ -323,7 +324,8 @@ export function parseProjectRequest(text) {
   if (
     isToolJobRequest(value) ||
     isMediaLookupRequest(value) ||
-    isDrivePictureRequest(value)
+    isDrivePictureRequest(value) ||
+    isVersionQuestion(value)
   ) {
     return null;
   }
@@ -930,8 +932,9 @@ export async function processSlackEvent(
     typeof isPicturePending === 'function' &&
     isPicturePending(message.conversationKey);
   const pictureRequest = isDrivePictureRequest(messageText) || pendingPicture;
+  const versionRequest = isVersionQuestion(messageText);
   const projectRequest =
-    message.isDm && !pictureRequest
+    message.isDm && !pictureRequest && !versionRequest
       ? await resolveProjectRequest(messageText, {
           classifier: projectClassifier,
         })
@@ -1042,7 +1045,11 @@ export async function processSlackEvent(
     (typeof isMessagePending === 'function' &&
       isMessagePending(message.conversationKey));
   const pictureQuick = isDrivePictureRequest(inputText) || pendingPicture;
-  const mixedToolJob = messageQuick || pictureQuick ? null : splitMixedToolJob(inputText);
+  const versionQuick = isVersionQuestion(inputText);
+  const mixedToolJob =
+    messageQuick || pictureQuick || versionQuick
+      ? null
+      : splitMixedToolJob(inputText);
   const songExtraNote =
     'For the song, I can send a link or make it here as a project request.';
 
@@ -1232,12 +1239,14 @@ export async function processSlackEvent(
           isDrivePictureRequest(text) ||
           (typeof isPicturePending === 'function' &&
             isPicturePending(message.conversationKey));
+        const versionRequestNow = isVersionQuestion(text);
         if (
           job &&
           !parseCalendarQuickQuestion(text).matched &&
           !contactRequest &&
           !messageRequest &&
-          !pictureRequestNow
+          !pictureRequestNow &&
+          !versionRequestNow
         ) {
           return { handled: false, reply: '' };
         }
@@ -1311,7 +1320,8 @@ export async function processSlackEvent(
               contactQuick ||
               pendingContactChoice ||
               messageQuick ||
-              pictureQuick) &&
+              pictureQuick ||
+              versionQuick) &&
             !quickDialogflowFirst,
           ...(loadHistory ? { loadHistory } : {}),
           ...(linkSummaries ? { linkSummaries } : {}),

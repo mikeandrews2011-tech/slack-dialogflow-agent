@@ -1221,3 +1221,47 @@ test('cleanSpokenText removes links and keeps short sentences', () => {
   assert.equal(tokenMatches('abc', 'abd'), false);
   assert.equal(tokenMatches('', ''), false);
 });
+
+test('phone webhook answers version questions without Dialogflow or the AI', async (t) => {
+  const saved = process.env.RENDER_GIT_COMMIT;
+  process.env.RENDER_GIT_COMMIT = '0ed9b6256890d03c134a2e6dc4bd509220b4f9d2';
+  t.after(() => {
+    if (saved === undefined) {
+      delete process.env.RENDER_GIT_COMMIT;
+    } else {
+      process.env.RENDER_GIT_COMMIT = saved;
+    }
+  });
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => {
+      throw new Error('Dialogflow should not be used for version');
+    },
+    ai: async () => {
+      throw new Error('AI should not be used for version');
+    },
+  });
+  t.after(ctx.close);
+
+  const response = await postWebhook(
+    ctx.baseUrl,
+    webhookBody({
+      text: 'what version are you',
+      source: TELEPHONY_SOURCE,
+    }),
+  );
+
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.deepEqual(Object.keys(data), ['fulfillmentText', 'fulfillmentMessages']);
+  assert.match(data.fulfillmentText, /CASE11 bot v1\.11\.0\./);
+  assert.match(data.fulfillmentText, /Live on Render, commit 0ed9b62\./);
+  assert.match(data.fulfillmentText, /Latest change: Google Drive photos now post as real images in Slack\./);
+  assert.deepEqual(data.fulfillmentMessages, [
+    {
+      platform: 'TELEPHONY',
+      telephonySynthesizeSpeech: { text: data.fulfillmentText },
+    },
+  ]);
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+});

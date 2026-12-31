@@ -1191,3 +1191,37 @@ test('passes recent thread messages to the model for follow-ups', async (t) => {
     },
   ]);
 });
+
+test('Slack version questions answer from the running build before Dialogflow', async (t) => {
+  const saved = process.env.RENDER_GIT_COMMIT;
+  process.env.RENDER_GIT_COMMIT = '0ed9b6256890d03c134a2e6dc4bd509220b4f9d2';
+  t.after(() => {
+    if (saved === undefined) {
+      delete process.env.RENDER_GIT_COMMIT;
+    } else {
+      process.env.RENDER_GIT_COMMIT = saved;
+    }
+  });
+  const ctx = await startTestServer({
+    detectIntentDetailed: async () => ({
+      reply: 'I do not have information about the current update version.',
+      isFallback: false,
+    }),
+    ai: async () => 'AI answer should not be used.',
+  });
+  t.after(ctx.close);
+
+  await sendSlackRequest(
+    ctx.baseUrl,
+    dmPayload({ eventId: 'Ev-version-1', text: 'what version are you' }),
+  );
+  await ctx.app.locals.waitForIdle();
+
+  assert.equal(ctx.calls.detectIntentDetailed.length, 0);
+  assert.equal(ctx.calls.ai.length, 0);
+  assert.equal(ctx.calls.postMessage.length, 1);
+  assert.equal(
+    ctx.calls.postMessage[0].text,
+    'CASE11 bot v1.11.0.\nLive on Render, commit 0ed9b62.\nLatest change: Google Drive photos now post as real images in Slack.',
+  );
+});
