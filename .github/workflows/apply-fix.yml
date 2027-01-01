@@ -2,6 +2,8 @@ name: Apply v1.19.1 fix
 on:
   push:
     branches: [fix/v1.19.1]
+permissions:
+  contents: write
 jobs:
   apply:
     runs-on: ubuntu-latest
