@@ -31,30 +31,30 @@ test('version questions match the supported phrases only', () => {
 test('version reply reads package.json and the Render commit', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.19.0',
+      version: '1.19.1',
       latestChange:
-        "Messenger picture sending is built in, and the PC bridge updates itself on the next start.",
+        'The PC bridge update file now downloads from the working link.',
     },
     env: { RENDER_GIT_COMMIT: FULL_SHA },
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.19.0.\nLive on Render, commit 0ed9b62.\nLatest change: Messenger picture sending is built in, and the PC bridge updates itself on the next start.',
+    'CASE11 bot v1.19.1.\nLive on Render, commit 0ed9b62.\nLatest change: The PC bridge update file now downloads from the working link.',
   );
 });
 
 test('version reply says the version without a commit when none is set', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.19.0',
+      version: '1.19.1',
       latestChange:
-        "Messenger picture sending is built in, and the PC bridge updates itself on the next start.",
+        'The PC bridge update file now downloads from the working link.',
     },
     env: {},
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.19.0.\nLatest change: Messenger picture sending is built in, and the PC bridge updates itself on the next start.',
+    'CASE11 bot v1.19.1.\nLatest change: The PC bridge update file now downloads from the working link.',
   );
   assert.doesNotMatch(reply, /commit/i);
 });
@@ -71,7 +71,7 @@ test('phone fast path answers version questions as text only from the build', as
     assert.equal(outcome.handled, true);
     assert.equal(
       outcome.reply,
-      'CASE11 bot v1.19.0.\nLive on Render, commit 0ed9b62.\nLatest change: Messenger picture sending is built in, and the PC bridge updates itself on the next start.',
+      'CASE11 bot v1.19.1.\nLive on Render, commit 0ed9b62.\nLatest change: The PC bridge update file now downloads from the working link.',
     );
     assert.equal(outcome.image, undefined);
     assert.equal(outcome.blocks, undefined);
@@ -82,7 +82,7 @@ test('phone fast path answers version questions as text only from the build', as
       conversationKey: 'D-1',
     });
     assert.equal(changed.handled, true);
-    assert.match(changed.reply, /^CASE11 bot v1\.19\.0\./);
+    assert.match(changed.reply, /^CASE11 bot v1\.19\.1\./);
   } finally {
     if (saved === undefined) {
       delete process.env.RENDER_GIT_COMMIT;

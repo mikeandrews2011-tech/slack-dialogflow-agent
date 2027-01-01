@@ -548,6 +548,22 @@ export function createApp({
     res.json(getBridgeManifest());
   });
 
+  // Old UPDATE-BRIDGE.cmd copies downloaded from /bridge/files/update-bridge.js.
+  // Keep this route so those copies still work.
+  app.get('/bridge/files/:file', (req, res) => {
+    const text = getBridgeFile(req.params.file);
+    if (text === null) {
+      res.status(404).type('text/plain').send('Not found.');
+      return;
+    }
+    res.set({
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.status(200).send(text);
+  });
+
   app.get('/bridge/file', (req, res) => {
     const rel = typeof req.query.path === 'string' ? req.query.path : '';
     const text = getBridgeFile(rel);

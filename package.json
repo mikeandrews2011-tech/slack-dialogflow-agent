@@ -1,7 +1,7 @@
 {
   "name": "slack-dialogflow-bot",
-  "version": "1.19.0",
-  "latestChange": "Messenger picture sending is built in, and the PC bridge updates itself on the next start.",
+  "version": "1.19.1",
+  "latestChange": "The PC bridge update file now downloads from the working link.",
   "private": true,
   "description": "Slack Events API bot that replies with a Google Dialogflow ES agent.",
   "type": "module",
