@@ -1226,7 +1226,7 @@ test('Slack version questions answer from the running build before Dialogflow', 
   assert.equal(ctx.calls.postMessage.length, 1);
   assert.equal(
     ctx.calls.postMessage[0].text,
-    'CASE11 bot v1.19.0.\nLive on Render, commit 0ed9b62.\nLatest change: Messenger picture sending is built in, and the PC bridge updates itself on the next start.',
+    'CASE11 bot v1.19.1.\nLive on Render, commit 0ed9b62.\nLatest change: The PC bridge update file now downloads from the working link.',
   );
 });
 

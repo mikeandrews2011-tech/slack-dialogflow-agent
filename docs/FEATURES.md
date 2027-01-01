@@ -152,6 +152,16 @@ States used below:
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
 
+### v1.19.1 fixes
+
+- **Working**: `UPDATE-BRIDGE.cmd` now downloads `update-bridge.js` from
+  `/bridge/file?path=update-bridge.js` (the same route the manifest uses).
+  The old v1.19.0 file used `/bridge/files/update-bridge.js`, which gave 404.
+  The server also keeps `/bridge/files/:file` as an alias, so old cmd copies
+  already on the PC still work. The cmd runs `update-bridge.js` first, which
+  updates `start-bridge.cmd` and `package.json` before the cmd calls
+  `start-bridge.cmd`. Bridge version is 1.9.1.
+
 ### v1.19.0 fixes
 
 - **Needs check on Mike's PC (bridge 1.9.0)**: Messenger picture sending is
@@ -273,7 +283,7 @@ States used below:
   seconds, and that it will not send twice. The final line says if it was sent
   or not. The one request id rule stays, and `check send` and `send now` work
   as before. The phone path still answers right away and checks in background.
-  The bridge version is 1.9.0.
+  The bridge version is 1.9.1.
 
 ### v1.13.0 fixes
 

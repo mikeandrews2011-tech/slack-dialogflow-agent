@@ -111,7 +111,7 @@ test('bridge rejects a missing token and sends one message once for one request 
 
   const health = await fetch(`${bridge.baseUrl}/health`);
   assert.equal(health.status, 200);
-  assert.equal((await health.json()).version, '1.9.0');
+  assert.equal((await health.json()).version, '1.9.1');
 
   const denied = await postSend(bridge.baseUrl, payload(), '');
   assert.equal(denied.status, 401);
@@ -483,7 +483,9 @@ test('bridge updater downloads changed files and skips unsafe paths', async (t) 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, 'lib.js'), 'old lib');
   const newLib = 'new lib\n';
+  const newStart = '@echo off\ncall npm start\n';
   const sha = createHash('sha256').update(newLib).digest('hex');
+  const startSha = createHash('sha256').update(newStart).digest('hex');
   const server = createServer((req, res) => {
     if (req.url === '/bridge/manifest') {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -492,6 +494,7 @@ test('bridge updater downloads changed files and skips unsafe paths', async (t) 
           version: '9.9.9',
           files: [
             { path: 'lib.js', url: '/bridge/file?path=lib.js', sha256: sha },
+            { path: 'start-bridge.cmd', url: '/bridge/file?path=start-bridge.cmd', sha256: startSha },
             { path: '../evil.js', url: '/bridge/file?path=evil.js', sha256: sha },
           ],
         }),
@@ -501,6 +504,11 @@ test('bridge updater downloads changed files and skips unsafe paths', async (t) 
     if (req.url === '/bridge/file?path=lib.js') {
       res.writeHead(200, { 'content-type': 'text/plain' });
       res.end(newLib);
+      return;
+    }
+    if (req.url === '/bridge/file?path=start-bridge.cmd') {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end(newStart);
       return;
     }
     res.writeHead(404);
@@ -517,8 +525,11 @@ test('bridge updater downloads changed files and skips unsafe paths', async (t) 
   });
   assert.equal(result.updated, true);
   assert.equal(result.version, '9.9.9');
-  assert.deepEqual(result.files, ['lib.js']);
+  assert.deepEqual(result.files, ['lib.js', 'start-bridge.cmd']);
   assert.equal(readFileSync(join(dir, 'lib.js'), 'utf8'), newLib);
+  // start-bridge.cmd is written before updateBridge returns, so the cmd file
+  // can call it safely right after the updater exits.
+  assert.equal(readFileSync(join(dir, 'start-bridge.cmd'), 'utf8'), newStart);
   assert.equal(existsSync(join(dir, '..', 'evil.js')), false);
 });
 

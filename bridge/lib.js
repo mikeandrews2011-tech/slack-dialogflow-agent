@@ -9,7 +9,7 @@ import {
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const BRIDGE_VERSION = '1.9.0';
+export const BRIDGE_VERSION = '1.9.1';
 export const MAX_BRIDGE_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 export const DEFAULT_ATTACHMENT_HOSTS = ['slack-bot-luu5.onrender.com'];
 

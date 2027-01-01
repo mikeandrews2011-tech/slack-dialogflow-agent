@@ -1285,9 +1285,9 @@ test('phone webhook answers version questions without Dialogflow or the AI', asy
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.deepEqual(Object.keys(data), ['fulfillmentText', 'fulfillmentMessages']);
-  assert.match(data.fulfillmentText, /CASE11 bot v1\.19\.0\./);
+  assert.match(data.fulfillmentText, /CASE11 bot v1\.19\.1\./);
   assert.match(data.fulfillmentText, /Live on Render, commit 0ed9b62\./);
-  assert.match(data.fulfillmentText, /Latest change: Messenger picture sending is built in, and the PC bridge updates itself on the next start\./);
+  assert.match(data.fulfillmentText, /Latest change: The PC bridge update file now downloads from the working link\./);
   assert.deepEqual(data.fulfillmentMessages, [
     {
       platform: 'TELEPHONY',

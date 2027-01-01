@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import test from 'node:test';
 
@@ -454,16 +454,31 @@ test('the bridge update routes publish the bridge version, manifest, and files',
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
   const version = await (await fetch(`${baseUrl}/bridge/version`)).json();
-  assert.equal(version.version, '1.9.0');
+  assert.equal(version.version, '1.9.1');
 
   const manifest = await (await fetch(`${baseUrl}/bridge/manifest`)).json();
-  assert.equal(manifest.version, '1.9.0');
+  assert.equal(manifest.version, '1.9.1');
   const lib = manifest.files.find((file) => file.path === 'lib.js');
   assert.ok(lib);
   assert.match(lib.sha256, /^[0-9a-f]{64}$/);
   const file = await fetch(`${baseUrl}${lib.url}`);
   assert.equal(file.status, 200);
-  assert.match(await file.text(), /BRIDGE_VERSION = '1\.9\.0'/);
+  assert.match(await file.text(), /BRIDGE_VERSION = '1\.9\.1'/);
+
+  // Every file link in the manifest must work. The updater uses these links.
+  for (const item of manifest.files) {
+    const response = await fetch(`${baseUrl}${item.url}`);
+    assert.equal(response.status, 200, item.path);
+    const text = await response.text();
+    const digest = createHash('sha256').update(text).digest('hex');
+    assert.equal(digest, item.sha256, item.path);
+  }
+  const startBridge = manifest.files.find((item) => item.path === 'start-bridge.cmd');
+  assert.ok(startBridge);
+  assert.match(
+    await (await fetch(`${baseUrl}${startBridge.url}`)).text(),
+    /call npm start/,
+  );
 
   const denied = await fetch(
     `${baseUrl}/bridge/file?path=${encodeURIComponent('../.env')}`,
@@ -472,7 +487,21 @@ test('the bridge update routes publish the bridge version, manifest, and files',
 
   const cmd = await fetch(`${baseUrl}/bridge/UPDATE-BRIDGE.cmd`);
   assert.equal(cmd.status, 200);
-  assert.match(await cmd.text(), /update-bridge\.js/);
+  const cmdText = await cmd.text();
+  assert.match(cmdText, /\/bridge\/file\?path=update-bridge\.js/);
+  assert.doesNotMatch(cmdText, /\/bridge\/files\//);
+  const updaterLink = cmdText.match(/https:\/\/\S+?update-bridge\.js/)[0];
+  const updaterResponse = await fetch(updaterLink.replace('https://slack-bot-luu5.onrender.com', baseUrl));
+  assert.equal(updaterResponse.status, 200);
+  assert.match(await updaterResponse.text(), /updateBridge/);
+  assert.ok(cmdText.indexOf('node update-bridge.js') < cmdText.indexOf('call start-bridge.cmd'));
+
+  // The old v1.19.0 cmd file used /bridge/files/update-bridge.js. That link
+  // must keep working for copies already on the PC.
+  const oldLink = await fetch(`${baseUrl}/bridge/files/update-bridge.js`);
+  assert.equal(oldLink.status, 200);
+  assert.match(await oldLink.text(), /updateBridge/);
+  assert.equal((await fetch(`${baseUrl}/bridge/files/.env`)).status, 404);
 });
 
 test('Slack DM picture attachment is downloaded and sent to Jeff on Messenger', async (t) => {
