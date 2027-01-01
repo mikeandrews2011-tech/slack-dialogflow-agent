@@ -480,6 +480,7 @@ export async function runPhoneFastPath({
   readNews,
   youtubeLatestLookup,
   calendarLookup,
+  pcLookup,
   messageLookup,
   notify,
   picture,
@@ -495,6 +496,7 @@ export async function runPhoneFastPath({
   lastGameLookup = lookupLastGame,
   sportsTeam = '',
   conversationKey = '',
+  channel = '',
   source = '',
   isDm = false,
   stationListStore = null,
@@ -544,6 +546,32 @@ export async function runPhoneFastPath({
   }
   if (isMorningQuestion(normalized)) {
     return { handled: true, reply: formatMorningReply(now()) };
+  }
+
+  // PC actions for Mike's own Slack DM. Other users, other channels, and the
+  // phone line get a plain refusal from the PC service before any bridge call.
+  if (typeof pcLookup === 'function') {
+    try {
+      const pcOutcome = await pcLookup(raw, {
+        conversationKey,
+        history,
+        userId,
+        channel,
+        ...(source ? { source } : {}),
+        ...(isDm === true ? { isDm: true } : {}),
+      });
+      if (pcOutcome?.handled && pcOutcome.reply) {
+        return {
+          handled: true,
+          reply: String(pcOutcome.reply),
+          ...(source !== 'phone' && pcOutcome.image
+            ? { image: pcOutcome.image }
+            : {}),
+        };
+      }
+    } catch (error) {
+      logger?.error?.('PC action path failed: %s', error?.message ?? error);
+    }
   }
 
   // Drive picture lookup and its numbered choice follow-ups. It lists every

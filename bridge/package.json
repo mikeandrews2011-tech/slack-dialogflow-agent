@@ -1,8 +1,8 @@
 {
   "name": "case11-pc-bridge",
-  "version": "1.9.2",
+  "version": "1.10.0",
   "private": true,
-  "description": "CASE11 PC bridge for TextNow and Messenger sends.",
+  "description": "CASE11 PC bridge for text, Messenger, and PC actions.",
   "type": "module",
   "engines": {
     "node": ">=20"

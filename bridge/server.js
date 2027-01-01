@@ -5,6 +5,10 @@ import { pathToFileURL } from 'node:url';
 
 import { resolveAttachment } from './attachment.js';
 import {
+  DEFAULT_BRIDGE_OWNER_SLACK_USER_ID,
+  validatePcRequest,
+} from './pc-actions.js';
+import {
   BRIDGE_VERSION,
   bridgeDir,
   defaultDataDir,
@@ -65,6 +69,8 @@ export function createBridgeServer({
   fetchImpl = fetch,
   attachmentHosts = [],
   attachmentEnv = process.env,
+  pcActions = null,
+  ownerSlackUserId = DEFAULT_BRIDGE_OWNER_SLACK_USER_ID,
 } = {}) {
   if (!token) {
     throw new Error('BRIDGE_TOKEN is required.');
@@ -279,6 +285,7 @@ export function createBridgeServer({
           ok: true,
           service: 'case11-pc-bridge',
           version: BRIDGE_VERSION,
+          pcActions: Boolean(pcActions),
         });
         return;
       }
@@ -308,6 +315,32 @@ export function createBridgeServer({
         const payload = await readJsonBody(req);
         const result = await handleSend(payload);
         sendJson(res, result.status, result.body);
+        return;
+      }
+
+      if (req.method === 'POST' && url.pathname === '/pc') {
+        const payload = await readJsonBody(req);
+        const checked = validatePcRequest(payload, { ownerSlackUserId });
+        if (!checked.ok) {
+          sendJson(res, checked.status, { ok: false, error: checked.error });
+          return;
+        }
+        if (!pcActions || typeof pcActions.run !== 'function') {
+          sendJson(res, 503, {
+            ok: false,
+            error: 'PC actions are not ready on this PC.',
+          });
+          return;
+        }
+        try {
+          const result = await pcActions.run(checked.value);
+          sendJson(res, 200, { ok: true, ...(result ?? {}) });
+        } catch (error) {
+          sendJson(res, 200, {
+            ok: false,
+            error: String(error?.message ?? error ?? 'PC action failed.'),
+          });
+        }
         return;
       }
 
@@ -357,6 +390,7 @@ async function main() {
   const { createTextNowDriver } = await import('./drivers/textnow.js');
   const { createTextNowCallDriver } = await import('./drivers/textnow-call.js');
   const { createMessengerDriver } = await import('./drivers/messenger.js');
+  const { createPcActions } = await import('./pc-actions.js');
   const dataDir = defaultDataDir();
   const drivers = {
     textnow: createTextNowDriver({ dataDir }),
@@ -368,11 +402,17 @@ async function main() {
     drivers,
     dataDir,
     logger: console,
+    pcActions: createPcActions(),
+    ownerSlackUserId:
+      process.env.BRIDGE_OWNER_SLACK_USER_ID?.trim() ||
+      DEFAULT_BRIDGE_OWNER_SLACK_USER_ID,
   });
 
   server.listen(port, '127.0.0.1', () => {
     console.log(`CASE11 PC bridge ${BRIDGE_VERSION} listening on http://127.0.0.1:${port}`);
-    console.log('Keep this window open while you send texts or Messenger messages.');
+    console.log(
+      'Keep this window open while you send texts, Messenger messages, or PC actions.',
+    );
   });
 
   let ngrokProcess = null;

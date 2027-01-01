@@ -36,6 +36,7 @@ import {
 } from './picture-memory.js';
 import { isVersionQuestion } from './version.js';
 import { hasMessengerChatLink, isMessageSendRequest } from './messaging.js';
+import { isPcActionRequest } from './pc.js';
 import { isYouTubeLatestQuestion } from './tools.js';
 import {
   isSlackQuickQuestion,
@@ -1122,8 +1123,9 @@ export async function processSlackEvent(
     pendingPicture ||
     pictureFollowUpQuick;
   const versionQuick = isVersionQuestion(inputText);
+  const pcQuick = isPcActionRequest(inputText);
   const mixedToolJob =
-    messageQuick || pictureQuick || versionQuick
+    messageQuick || pictureQuick || versionQuick || pcQuick
       ? null
       : splitMixedToolJob(inputText);
   const songExtraNote =
@@ -1391,6 +1393,7 @@ export async function processSlackEvent(
         const pictureFollowUpNow =
           message.isDm && isPictureFollowUpText(effectiveText);
         const job = isToolJobRequest(effectiveText);
+        const pcRequestNow = isPcActionRequest(effectiveText);
         const contactRequest =
           parseContactQuestion(effectiveText).matched ||
           hasPendingContactChoice(message.conversationKey);
@@ -1413,7 +1416,8 @@ export async function processSlackEvent(
           !contactRequest &&
           !messageRequest &&
           !pictureRequestNow &&
-          !versionRequestNow
+          !versionRequestNow &&
+          !pcRequestNow
         ) {
           return { handled: false, reply: '' };
         }
@@ -1455,6 +1459,7 @@ export async function processSlackEvent(
           conversationKey: message.conversationKey,
           source: 'slack',
           isDm: message.isDm === true,
+          channel: message.channel,
           notify: postProgressNote,
           ...(sportsTeam ? { sportsTeam } : {}),
           ...slackPicture,
@@ -1555,7 +1560,8 @@ export async function processSlackEvent(
               pendingContactChoice ||
               messageQuick ||
               pictureQuick ||
-              versionQuick) &&
+              versionQuick ||
+              pcQuick) &&
             !quickDialogflowFirst,
           ...(loadHistory ? { loadHistory } : {}),
           ...(linkSummaries ? { linkSummaries } : {}),

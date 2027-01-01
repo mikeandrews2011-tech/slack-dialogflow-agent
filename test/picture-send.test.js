@@ -479,16 +479,17 @@ test('the bridge update routes publish the bridge version, manifest, and files',
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
   const version = await (await fetch(`${baseUrl}/bridge/version`)).json();
-  assert.equal(version.version, '1.9.2');
+  assert.equal(version.version, '1.10.0');
 
   const manifest = await (await fetch(`${baseUrl}/bridge/manifest`)).json();
-  assert.equal(manifest.version, '1.9.2');
+  assert.equal(manifest.version, '1.10.0');
+  assert.ok(manifest.files.some((file) => file.path === 'pc-actions.js'));
   const lib = manifest.files.find((file) => file.path === 'lib.js');
   assert.ok(lib);
   assert.match(lib.sha256, /^[0-9a-f]{64}$/);
   const file = await fetch(`${baseUrl}${lib.url}`);
   assert.equal(file.status, 200);
-  assert.match(await file.text(), /BRIDGE_VERSION = '1\.9\.2'/);
+  assert.match(await file.text(), /BRIDGE_VERSION = '1\.10\.0'/);
 
   // Every file link in the manifest must work. The updater uses these links.
   for (const item of manifest.files) {
