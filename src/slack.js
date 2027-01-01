@@ -7,6 +7,7 @@ const SLACK_GET_UPLOAD_URL =
   'https://slack.com/api/files.getUploadURLExternal';
 const SLACK_COMPLETE_UPLOAD_URL =
   'https://slack.com/api/files.completeUploadExternal';
+const SLACK_FILES_LIST_URL = 'https://slack.com/api/files.list';
 const MAX_SLACK_FILE_BYTES = 20 * 1024 * 1024;
 
 /**
@@ -174,6 +175,37 @@ export async function slackAuthTest({
     signal: AbortSignal.timeout(timeoutMs),
   });
   return readSlackResult(response, 'auth.test');
+}
+
+/**
+ * List recent Slack files that the bot can see. Needs the files:read scope.
+ * Used to find a named picture that was already posted in Mike's Slack DM.
+ */
+export async function listSlackFiles({
+  token,
+  count = 100,
+  page = 1,
+  fetchImpl = fetch,
+  timeoutMs = 8000,
+} = {}) {
+  const value = typeof token === 'string' ? token.trim() : '';
+  if (!value) {
+    throw new Error('A Slack bot token is required to list files.');
+  }
+  const response = await fetchImpl(SLACK_FILES_LIST_URL, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${value}`,
+      'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+    },
+    body: new URLSearchParams({
+      count: String(Math.max(1, Math.min(100, Number(count) || 100))),
+      page: String(Math.max(1, Number(page) || 1)),
+    }).toString(),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const result = await readSlackResult(response, 'files.list');
+  return Array.isArray(result.files) ? result.files : [];
 }
 
 /**

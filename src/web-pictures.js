@@ -1,4 +1,5 @@
 import { parseDrivePictureQuestion } from './drive-pictures.js';
+import { isPictureSendRequest } from './picture-send.js';
 import { BROWSER_USER_AGENT } from './web.js';
 
 export const WEB_PICTURE_MAX_BYTES = 10 * 1024 * 1024;
@@ -83,6 +84,11 @@ function displayTitle(value) {
 export function parseWebPictureQuestion(text) {
   const raw = cleanText(text);
   if (!raw || /\bdrive\b/i.test(raw)) {
+    return { matched: false, name: '' };
+  }
+  // A request to send a picture to a contact is handled by the picture-send
+  // path. Never swap in a stock web photo for it.
+  if (isPictureSendRequest(raw)) {
     return { matched: false, name: '' };
   }
   const parsed = parseDrivePictureQuestion(raw);

@@ -1226,7 +1226,7 @@ test('Slack version questions answer from the running build before Dialogflow', 
   assert.equal(ctx.calls.postMessage.length, 1);
   assert.equal(
     ctx.calls.postMessage[0].text,
-    'CASE11 bot v1.19.1.\nLive on Render, commit 0ed9b62.\nLatest change: The PC bridge update file now downloads from the working link.',
+    'CASE11 bot v1.19.2.\nLive on Render, commit 0ed9b62.\nLatest change: Named pictures in your Slack chat now send to Messenger, and stock photos are never used for them.',
   );
 });
 

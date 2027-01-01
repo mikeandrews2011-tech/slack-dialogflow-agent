@@ -133,9 +133,10 @@ The Bot User OAuth Token from Slack is the only credential sent to Slack. The Go
 
 1. In the app settings, open **OAuth & Permissions**.
 2. Scroll to **Scopes** > **Bot Token Scopes**.
-3. Add exactly these four scopes:
+3. Add exactly these five scopes:
    - `app_mentions:read` — lets the bot see channel mentions of itself.
    - `chat:write` — lets the bot post replies.
+   - `files:read` — lets the bot find named pictures already posted in your Slack DM.
    - `files:write` — lets the bot upload voice clips as audio files.
    - `im:history` — lets the bot see direct messages sent to it.
 
@@ -147,7 +148,7 @@ Do not add a User Token scope. You do not need Socket Mode or an app-level token
 2. Open **OAuth & Permissions**, select **Install to Workspace** (or **Install App**), and approve the request.
 3. Copy **Bot User OAuth Token**. It starts with `xoxb-`. This goes in `SLACK_BOT_TOKEN`.
 
-If you change scopes later, reinstall the app and copy the token again. Voice clips need the `files:write` scope. If the bot was installed before this scope was added, add it, reinstall the app, copy the new Bot User OAuth Token into `SLACK_BOT_TOKEN` on Render, and redeploy.
+If you change scopes later, reinstall the app and copy the token again. Voice clips need the `files:write` scope. Named chat pictures need the `files:read` scope. If the bot was installed before a scope was added, add it, reinstall the app, copy the new Bot User OAuth Token into `SLACK_BOT_TOKEN` on Render, and redeploy.
 
 The slash command `/invite @Dialogflow Bot` adds the bot to a channel. Mentions only reach the bot in channels that contain the bot.
 
@@ -502,7 +503,7 @@ No real Slack or Google credentials are used by the tests. A live end-to-end run
 | `GOOGLE_APPLICATION_CREDENTIALS points to a file that does not exist` | Put the service account JSON at the exact path in `.env`, or use `GOOGLE_SERVICE_ACCOUNT_JSON`. |
 | Slack shows the Request URL is not verified | Make sure the server and tunnel are running, the URL ends in `/slack/events`, and `SLACK_SIGNING_SECRET` is the Signing Secret for this Slack app. Check the server log. |
 | Slack API error `invalid_auth` or `not_authed` | `SLACK_BOT_TOKEN` is wrong or incomplete. Copy the Bot User OAuth Token again. |
-| Slack API error `missing_scope` | Add all three bot scopes, reinstall the app, copy the new bot token into `.env`, and restart the server. |
+| Slack API error `missing_scope` | Add all bot scopes, including `files:read` for named chat pictures, reinstall the app, copy the new bot token into `.env`, and restart the server. |
 | Dialogflow error `PERMISSION_DENIED` | The service account needs **Dialogflow API Client** on the same project as the agent. Check `DIALOGFLOW_PROJECT_ID`. |
 | Dialogflow error `NOT_FOUND` or no agent | Confirm the project ID belongs to the project that contains the imported Dialogflow ES agent. |
 | Dialogflow language error | Set `DIALOGFLOW_LANGUAGE_CODE` to the agent default language (`en` for the starter agent). |

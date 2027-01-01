@@ -959,6 +959,7 @@ export function createMessagingService({
   mediaStore = null,
   publicBaseUrl = '',
   pictureResolver = null,
+  slackPictureResolver = null,
 } = {}) {
   const ownerId = textValue(ownerSlackUserId);
   const pictureBytes = new Map();
@@ -1796,11 +1797,50 @@ export function createMessagingService({
           };
         }
         pictureInput = resolved;
+      } else if (parsed.pictureName) {
+        const name = textValue(parsed.pictureName);
+        if (typeof slackPictureResolver !== 'function') {
+          return {
+            handled: true,
+            reply: `I looked for a picture named "${name}" in your Slack chat, but chat picture lookup is not set up. The picture was not sent.`,
+          };
+        }
+        let resolved;
+        try {
+          resolved = await withTimeout(
+            Promise.resolve().then(() =>
+              slackPictureResolver(name, {
+                channel:
+                  source === 'slack'
+                    ? conversationKey.split(':')[0]
+                    : '',
+              }),
+            ),
+            10000,
+          );
+        } catch (error) {
+          return {
+            handled: true,
+            reply: `I looked for a picture named "${name}" in your Slack chat, but I could not read the chat pictures: ${
+              textValue(error?.message ?? error).replace(/[.]+$/, '') || 'Slack error'
+            }. The picture was not sent.`,
+          };
+        }
+        if (!resolved?.ok || !resolved?.bytes?.length) {
+          return {
+            handled: true,
+            reply: `${
+              textValue(resolved?.error).replace(/[.]+$/, '') ||
+              `I looked for a picture named "${name}" in your Slack chat, but I found no match`
+            }. The picture was not sent.`,
+          };
+        }
+        pictureInput = resolved;
       } else {
         return {
           handled: true,
           reply:
-            'Attach the picture in the same Slack message, or tell me whose picture to send. The picture was not sent.',
+            'Attach the picture in the same Slack message, or tell me which picture to send. The picture was not sent.',
         };
       }
       const remembered = rememberPicture(pictureInput);
@@ -2046,6 +2086,7 @@ export function createMessagingService({
           body: pictureParsed.body,
           picture: true,
           picturePerson: pictureParsed.picturePerson,
+          pictureName: pictureParsed.pictureName,
         }
       : messageParsed.matched
         ? messageParsed
@@ -2425,6 +2466,7 @@ export function createMessagingService({
     notify,
     picture = null,
     picturePerson = '',
+    pictureName = '',
   } = {}) {
     const contact = cleanQuery(query).slice(0, 80);
     if (!contact) {
@@ -2444,7 +2486,10 @@ export function createMessagingService({
       offerViaMessenger = true;
     }
     const person = cleanQuery(picturePerson).slice(0, 80);
-    const hasPicture = Boolean(picture?.bytes?.length || person);
+    const pictureLabel = cleanQuery(pictureName).slice(0, 80);
+    const hasPicture = Boolean(
+      picture?.bytes?.length || person || pictureLabel,
+    );
     if (hasPicture && !picked) {
       picked = 'messenger';
     }
@@ -2454,7 +2499,9 @@ export function createMessagingService({
       channel: picked,
       query: contact,
       body: cleanBody(body),
-      ...(hasPicture ? { picture: true, picturePerson: person } : {}),
+      ...(hasPicture
+        ? { picture: true, picturePerson: person, pictureName: pictureLabel }
+        : {}),
     };
     return withConversationLock(conversationKey, () =>
       startRequest(conversationKey, parsed, source, {

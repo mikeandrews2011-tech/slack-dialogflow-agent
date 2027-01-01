@@ -366,8 +366,9 @@ export function createApp({
           }
         : {}),
       pictureLookup: async (question, options = {}) => {
-        // "send this picture to Jeff" and "send the picture of Hailey to Jeff"
-        // are Messenger sends, not a request to post a picture in Slack.
+        // Picture send requests, including "send the Bee Bop picture to Jeff",
+        // are Messenger sends, not a request to post a picture in Slack. Never
+        // answer them with a Drive or web/stock photo search.
         if (isPictureSendRequest(question)) {
           return { handled: false, reply: '' };
         }
