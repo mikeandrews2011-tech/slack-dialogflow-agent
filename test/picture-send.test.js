@@ -479,16 +479,16 @@ test('the bridge update routes publish the bridge version, manifest, and files',
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
 
   const version = await (await fetch(`${baseUrl}/bridge/version`)).json();
-  assert.equal(version.version, '1.9.1');
+  assert.equal(version.version, '1.9.2');
 
   const manifest = await (await fetch(`${baseUrl}/bridge/manifest`)).json();
-  assert.equal(manifest.version, '1.9.1');
+  assert.equal(manifest.version, '1.9.2');
   const lib = manifest.files.find((file) => file.path === 'lib.js');
   assert.ok(lib);
   assert.match(lib.sha256, /^[0-9a-f]{64}$/);
   const file = await fetch(`${baseUrl}${lib.url}`);
   assert.equal(file.status, 200);
-  assert.match(await file.text(), /BRIDGE_VERSION = '1\.9\.1'/);
+  assert.match(await file.text(), /BRIDGE_VERSION = '1\.9\.2'/);
 
   // Every file link in the manifest must work. The updater uses these links.
   for (const item of manifest.files) {
@@ -1013,4 +1013,134 @@ test('the phone webhook resolves a named chat picture and still asks yes first',
   assert.match(sent.fulfillmentText, /Sent the picture to Jeff Andrews on Messenger/);
   assert.equal(bridge.calls.send.length, 1);
   assert.equal(bridge.calls.send[0].attachment.filename, 'beebop_manly.png');
+});
+
+test('follow-up picture phrases use the BigQuery chat log and bot posted files', async (t) => {
+  const bridge = fakeBridge();
+  const messaging = createMessagingService({
+    google: fakeGoogle(),
+    contactAliases: async () => aliases,
+    store: createStateStore(),
+    bridge,
+    ownerSlackUserId: 'UCPJ17CKW',
+    mediaStore: createMediaStore(),
+    publicBaseUrl: 'https://bot.example',
+    pictureResolver: async () => ({
+      ok: false,
+      error: 'I could not find a Google Drive folder named "Bee Bop".',
+    }),
+    slackPictureResolver: async (name) => {
+      if (/bee\s?bop/i.test(name)) {
+        return {
+          ok: true,
+          bytes: PNG_BYTES,
+          filename: 'beebop_manly.png',
+          contentType: 'image/png',
+          file: { id: 'F0D1E6M9MS6', name: 'beebop_manly.png' },
+        };
+      }
+      return { ok: false, error: `I looked for a picture named "${name}" but found no match.` };
+    },
+    logger: silentLogger,
+  });
+  await saveJeffLink(messaging, 'D-memory-seed');
+  bridge.calls.send.length = 0;
+  let historyLoads = 0;
+  const posted = [];
+  let webCalls = 0;
+  const app = createApp({
+    signingSecret: SIGNING_SECRET,
+    dialogflow: { async detectIntent() { return 'Dialogflow answer.'; } },
+    ai: { async generateReply() { throw new Error('AI must not answer a picture follow-up.'); } },
+    google: fakeGoogle(),
+    messaging,
+    mediaStore: createMediaStore(),
+    pictureService: { async handle() { return { handled: false, reply: '' }; } },
+    webPictureService: {
+      async handle() {
+        webCalls += 1;
+        return {
+          handled: true,
+          reply: 'Mike Harcourt, Tillicum and Bee Bop Beluga, photo from Openverse.',
+          image: { filename: 'whale.webp', bytes: PNG_BYTES, contentType: 'image/webp' },
+        };
+      },
+    },
+    slackHistory: {
+      async load() {
+        historyLoads += 1;
+        return {
+          ok: true,
+          rows: [
+            {
+              kind: 'chat',
+              question: 'Send the bee bop picture to jeff',
+              answer: 'The picture was not sent.',
+            },
+          ],
+          files: [
+            { fileName: 'beebop_picture.png', fileId: 'F0D18ESFTEH' },
+            { fileName: 'beebop_manly.png', fileId: 'F0D1E6M9MS6' },
+          ],
+          context: 'Recent conversation with this user, oldest first:',
+        };
+      },
+    },
+    downloadFile: async () => PNG_BYTES,
+    postMessage: async (message) => posted.push(message),
+    logger: silentLogger,
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const sendDm = async (text, eventId) => {
+    const timestamp = Math.floor(Date.now() / 1000);
+    const rawBody = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T1',
+      event_id: eventId,
+      event: {
+        type: 'message',
+        channel_type: 'im',
+        channel: 'D0B2JMUH43B',
+        user: 'UCPJ17CKW',
+        text,
+        ts: '1700000000.000500',
+      },
+    });
+    const signature =
+      'v0=' +
+      createHmac('sha256', SIGNING_SECRET)
+        .update(`v0:${timestamp}:${rawBody}`)
+        .digest('hex');
+    const response = await fetch(`${baseUrl}/slack/events`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-slack-request-timestamp': String(timestamp),
+        'x-slack-signature': signature,
+      },
+      body: rawBody,
+    });
+    assert.equal(response.status, 200);
+    await app.locals.waitForIdle();
+  };
+
+  for (const [index, text] of [
+    "No it's already been made",
+    'Nope the one from before',
+    'It is in chat',
+    'Send the picture of Bee Bop to Jeff',
+  ].entries()) {
+    await sendDm(text, `Ev-memory-${index}`);
+    assert.equal(webCalls, 0, text);
+    assert.equal(bridge.calls.send.length, index + 1, text);
+    assert.equal(bridge.calls.send[index].channel, 'messenger', text);
+    assert.equal(bridge.calls.send[index].to.name, 'Jeff Andrews', text);
+    assert.equal(bridge.calls.send[index].attachment.filename, 'beebop_manly.png', text);
+    assert.match(posted.at(-1).text, /^Sent the picture to Jeff Andrews on Messenger\./, text);
+  }
+  assert.ok(historyLoads > 0);
 });

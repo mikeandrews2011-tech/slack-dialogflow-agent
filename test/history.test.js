@@ -45,9 +45,23 @@ function makeBigQueryFetch(queryRows, { fail = false, delayMs = 0 } = {}) {
     }
     return new Response(
       JSON.stringify({
-        schema: { fields: [{ name: 'question' }, { name: 'answer' }] },
+        schema: {
+          fields: [
+            { name: 'question' },
+            { name: 'answer' },
+            { name: 'kind' },
+            { name: 'ts' },
+            { name: 'meta' },
+          ],
+        },
         rows: queryRows.map((row) => ({
-          f: [{ v: row.question }, { v: row.answer }],
+          f: [
+            { v: row.question ?? null },
+            { v: row.answer ?? null },
+            { v: row.kind ?? 'chat' },
+            { v: row.ts ?? null },
+            { v: row.meta ? JSON.stringify(row.meta) : null },
+          ],
         })),
       }),
       { status: 200, headers: { 'content-type': 'application/json' } },
@@ -71,9 +85,13 @@ test('Slack history loads recent rows oldest first and builds the context block'
   assert.equal(body.useLegacySql, false);
   assert.match(body.query, /FROM `slack-bot-518722\.slack_bot_logs\.bot_events`/);
   assert.match(body.query, /user_id = 'U1'/);
-  assert.match(body.query, /kind IN \('chat', 'voice_web', 'project_request'\)/);
+  assert.match(
+    body.query,
+    /kind IN \('chat', 'voice_web', 'project_request', 'bot_posted_file'\)/,
+  );
+  assert.match(body.query, /SELECT question, answer, kind, ts, meta FROM/);
   assert.match(body.query, /INTERVAL 7 DAY/);
-  assert.match(body.query, /ORDER BY ts DESC LIMIT 20/);
+  assert.match(body.query, /ORDER BY ts DESC LIMIT 80/);
   assert.match(
     calls.query[0].url,
     /projects\/slack-bot-518722\/queries$/,
@@ -86,6 +104,40 @@ test('Slack history loads recent rows oldest first and builds the context block'
   );
   assert.match(result.context, /Bot: Blue\./);
   assert.match(result.context, /say plainly that you do not see it/);
+});
+
+test('Slack history keeps bot_posted_file name and id and puts them in the context', async () => {
+  const { fetchImpl } = makeBigQueryFetch([
+    {
+      kind: 'bot_posted_file',
+      question: 'beebop_manly.png',
+      answer: 'F0D1E6M9MS6',
+      ts: '2027-01-01T00:00:00Z',
+      meta: {
+        channel: 'D0B2JMUH43B',
+        fileName: 'beebop_manly.png',
+        fileId: 'F0D1E6M9MS6',
+      },
+    },
+    {
+      kind: 'chat',
+      question: 'Send the bee bop picture to jeff',
+      answer: 'Sent the picture to Jeff Andrews on Messenger.',
+      ts: '2027-01-01T00:01:00Z',
+    },
+  ]);
+  const history = createSlackHistory({ credentials, fetchImpl, logger: silentLogger });
+  const result = await history.load('U1');
+  assert.equal(result.ok, true);
+  assert.equal(result.rows.length, 1);
+  assert.equal(result.files.length, 1);
+  assert.equal(result.files[0].fileName, 'beebop_manly.png');
+  assert.equal(result.files[0].fileId, 'F0D1E6M9MS6');
+  assert.match(
+    result.context,
+    /Bot posted file: beebop_manly\.png \(file id F0D1E6M9MS6\)/,
+  );
+  assert.match(result.context, /Never say you do not have a picture that the bot posted earlier/);
 });
 
 test('Slack history is cached per user for about 60 seconds', async () => {

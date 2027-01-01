@@ -1,4 +1,4 @@
-# CASE11 PC bridge (v1.9.1, picture sending added in bot v1.19.0)
+# CASE11 PC bridge (v1.9.2, picture sending added in bot v1.19.0)
 
 This small app runs on Mike's Windows PC. It lets the CASE11 bot send texts
 through TextNow, place calls through the TextNow call button, send messages
@@ -18,7 +18,7 @@ Old v1.8.0 copies need one first update: close the bridge window, download
 `https://slack-bot-luu5.onrender.com/bridge/UPDATE-BRIDGE.cmd` into
 `C:\case11-bridge`, and double-click it. After that, updates happen on each
 start with no extra steps. The update file downloads the updater from
-`/bridge/file?path=update-bridge.js`. v1.9.1 fixed the old 404 link.
+`/bridge/file?path=update-bridge.js`. v1.9.1 fixed the old 404 link. v1.9.2 clicks the Messenger photo or attachment button first and waits for the hidden file input before attaching a picture.
 
 It uses the free ngrok tunnel. No paid server is needed.
 

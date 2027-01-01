@@ -1092,7 +1092,7 @@ const TRANSLATE_TOOL_DECLARATION = {
 const MESSAGE_TOOL_DECLARATION = {
   name: 'message_send',
   description:
-    'Send a text on TextNow, a Messenger message, or a Messenger picture to a saved Google Contact. Use this tool for every request to text, message, or send a picture to someone, even when the user leaves out words like saying. A Facebook message means Messenger. Pass the contact name the user typed, the channel (textnow or messenger), and the message body when known. For a picture send like "send the picture of Hailey to Jeff" pass contact Jeff and picture_of Hailey. For a named picture already in Mike\'s Slack chat, like "send the Bee Bop picture to Jeff", pass contact Jeff and picture_name Bee Bop. Never use a web or stock photo for a named picture and never send a stock photo to a contact; pictures only go on Messenger and go with no confirmation step for Mike in his Slack direct message. It asks for a missing body, channel, or Messenger link, and it reuses a Messenger link saved on the contact card. Never ask the user to confirm a text, Messenger message, or picture and never offer to send it via Messenger instead yourself. Never send a picture to anyone the user did not name.',
+    'Send a text on TextNow, a Messenger message, or a Messenger picture to a saved Google Contact. Use this tool for every request to text, message, or send a picture to someone, even when the user leaves out words like saying. A Facebook message means Messenger. Pass the contact name the user typed, the channel (textnow or messenger), and the message body when known. For a picture send like "send the picture of Hailey to Jeff" pass contact Jeff and picture_of Hailey. For a named picture already in Mike\'s Slack chat, like "send the Bee Bop picture to Jeff", pass contact Jeff and picture_name Bee Bop. If the history shows a Bot posted file or Mike points to an earlier picture like "the one from before" or "it is in chat", pass that file name as picture_name. Never say you do not have a picture the bot posted earlier. Never use a web or stock photo for a named picture and never send a stock photo to a contact; pictures only go on Messenger and go with no confirmation step for Mike in his Slack direct message. It asks for a missing body, channel, or Messenger link, and it reuses a Messenger link saved on the contact card. Never ask the user to confirm a text, Messenger message, or picture and never offer to send it via Messenger instead yourself. Never send a picture to anyone the user did not name.',
   parameters: {
     type: 'OBJECT',
     properties: {
@@ -1118,7 +1118,7 @@ const MESSAGE_TOOL_DECLARATION = {
       picture_name: {
         type: 'STRING',
         description:
-          'For a picture send, the name of a picture already in Mike\'s Slack chat, such as "Bee Bop" for "the Bee Bop picture". Leave empty for a Slack attachment or a Drive person.',
+          'For a picture send, the name of a picture already in Mike\'s Slack chat, such as "Bee Bop" for "the Bee Bop picture", or a file name from a Bot posted file row. Leave empty for a Slack attachment or a Drive person.',
       },
     },
     required: ['contact'],

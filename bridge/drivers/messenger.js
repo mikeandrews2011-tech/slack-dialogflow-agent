@@ -5,11 +5,13 @@ const MESSENGER_HOME = 'https://www.messenger.com/';
 
 const COMPOSER_SELECTORS = [
   'div[contenteditable="true"][role="textbox"]',
+  'div[aria-label*="Message" i][role="textbox"]',
   'div[aria-label*="Message" i][contenteditable="true"]',
   'div[aria-label="Message"]',
   'p[contenteditable="true"]',
   '[data-lexical-editor="true"]',
   'div[contenteditable="true"]',
+  '[role="textbox"][contenteditable="true"]',
 ];
 
 const LOGIN_SELECTORS = [
@@ -20,11 +22,41 @@ const LOGIN_SELECTORS = [
   'button:has-text("Log In")',
 ];
 
-const FILE_INPUT_SELECTORS = [
-  'input[type="file"][accept*="image" i]',
-  'input[type="file"]',
-  'input[accept*="image" i]',
+// One combined selector finds the hidden file input that Messenger creates
+// after the photo or attachment button is clicked. It can be hidden, so wait
+// for it to be attached, not visible.
+const FILE_INPUT_SELECTOR =
+  'input[type="file"][accept*="image" i], input[type="file"], input[accept*="image" i]';
+
+const PHOTO_BUTTON_SELECTORS = [
+  'button[aria-label*="Attach a photo" i]',
+  'div[role="button"][aria-label*="Attach a photo" i]',
+  '[aria-label*="Photo/Video" i]',
+  'button[aria-label*="Attach" i]',
+  'div[role="button"][aria-label*="Attach" i]',
+  'button[aria-label*="Add photo" i]',
+  'div[role="button"][aria-label*="Add photo" i]',
+  'button[aria-label*="Photo" i]',
+  'div[role="button"][aria-label*="Photo" i]',
+  'button[aria-label*="paperclip" i]',
+  'div[role="button"][aria-label*="paperclip" i]',
+  'button:has-text("Photo")',
+  'div[role="button"]:has-text("Photo")',
+  '[data-testid*="photo" i]',
 ];
+
+// Messenger sometimes opens a small menu after the attachment button. Click
+// the Photo item to create the file input.
+const PHOTO_MENU_SELECTORS = [
+  '[role="menuitem"]:has-text("Photo")',
+  '[role="menu"] [role="menuitem"]:has-text("Photo")',
+  '[role="menu"] [role="button"]:has-text("Photo")',
+  '[role="menu"] :text("Photo")',
+  '[role="menuitem"]:has-text("image")',
+  '[role="menu"] [role="button"]:has-text("image")',
+];
+
+const UPLOAD_INPUT_WAIT_MS = 10000;
 
 function notSignedInError() {
   return new Error(
@@ -50,9 +82,42 @@ async function anyVisible(page, selectors, timeout = 600) {
   return Boolean(await firstVisible(page, selectors, timeout));
 }
 
+async function locatorAttached(locator, timeout) {
+  if (!locator) {
+    return false;
+  }
+  if (typeof locator.waitFor === 'function') {
+    try {
+      await locator.waitFor({ state: 'attached', timeout });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof locator.count === 'function') {
+    try {
+      return (await locator.count()) > 0;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function findFileInput(page, timeout) {
+  let locator;
+  try {
+    locator = page.locator(FILE_INPUT_SELECTOR).first();
+  } catch {
+    return null;
+  }
+  return (await locatorAttached(locator, timeout)) ? locator : null;
+}
+
 export function createMessengerDriver({
   dataDir = defaultDataDir(),
   getPageImpl = getPage,
+  uploadInputWaitMs = UPLOAD_INPUT_WAIT_MS,
 } = {}) {
   return {
     async send({ to, body = '', attachment = null }) {
@@ -88,33 +153,54 @@ export function createMessengerDriver({
       }
 
       if (attachment?.path) {
-        let input = null;
-        for (const selector of FILE_INPUT_SELECTORS) {
-          try {
-            const candidate = page.locator(selector).first();
-            if (typeof candidate.setInputFiles === 'function') {
-              input = candidate;
-              break;
-            }
-            if (typeof page.setInputFiles === 'function') {
-              input = { selector };
-              break;
-            }
-          } catch {
-            // try the next selector
-          }
-        }
+        // Messenger often creates its hidden upload input only after the
+        // photo or attachment button is clicked. Try to use an input that is
+        // already in the page first, then open the button and wait for it.
+        let input = await findFileInput(page, 1200);
         if (!input) {
-          throw new Error(
-            'Could not find the Messenger photo button. The picture was not sent.',
+          const photoButton = await firstVisible(
+            page,
+            PHOTO_BUTTON_SELECTORS,
+            1200,
           );
+          if (!photoButton) {
+            throw new Error(
+              'Could not find the Messenger photo button. The picture was not sent.',
+            );
+          }
+          try {
+            await photoButton.click();
+          } catch (error) {
+            throw new Error(
+              `Could not click the Messenger photo button: ${error?.message ?? error}. The picture was not sent.`,
+            );
+          }
+          input = await findFileInput(page, 1500);
+          if (!input) {
+            const menuItem = await firstVisible(
+              page,
+              PHOTO_MENU_SELECTORS,
+              1200,
+            );
+            if (menuItem) {
+              try {
+                await menuItem.click();
+              } catch (error) {
+                throw new Error(
+                  `Could not open the Messenger photo menu: ${error?.message ?? error}. The picture was not sent.`,
+                );
+              }
+            }
+            input = await findFileInput(page, uploadInputWaitMs);
+          }
+          if (!input) {
+            throw new Error(
+              'Could not find the Messenger picture upload input after opening the Messenger photo button. The picture was not sent.',
+            );
+          }
         }
         try {
-          if (typeof input.setInputFiles === 'function') {
-            await input.setInputFiles(attachment.path);
-          } else {
-            await page.setInputFiles(input.selector, attachment.path);
-          }
+          await input.setInputFiles(attachment.path);
         } catch (error) {
           throw new Error(
             `Could not attach the picture in Messenger: ${error?.message ?? error}. The picture was not sent.`,
