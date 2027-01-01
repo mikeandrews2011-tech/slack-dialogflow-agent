@@ -1037,7 +1037,7 @@ test('a saved Messenger link is kept on the contact card and reused after a rest
   );
 });
 
-test('yes to a Messenger offer continues the same send with the saved link', async () => {
+test('Mike in his Slack DM accepts the Messenger fallback with no yes step', async () => {
   const { messaging, bridge } = makeService({ ownerSlackUserId: 'UCPJ17CKW' });
   const seed = { ...MIKE, conversationKey: 'D-offer-seed' };
   await messaging.handle('send jeff a message on messenger saying hi', seed);
@@ -1055,18 +1055,8 @@ test('yes to a Messenger offer continues the same send with the saved link', asy
     conversationKey: 'D-offer',
     ...MIKE,
   });
-  assert.match(
-    offer.reply,
-    /Would you like me to send it via Messenger instead\?/,
-  );
-  assert.equal(bridge.calls.send.length, 1);
-
-  const yes = await messaging.handle('yes', {
-    conversationKey: 'D-offer',
-    ...MIKE,
-  });
-  assert.doesNotMatch(yes.reply, /Yes, I will do that for you/);
-  assert.match(yes.reply, /What should I say to Jeff Andrews\?/);
+  assert.doesNotMatch(offer.reply, /Would you like me to send it via Messenger/);
+  assert.match(offer.reply, /What should I say to Jeff Andrews\?/);
   assert.equal(bridge.calls.send.length, 1);
 
   const sent = await messaging.handle('hello again', {
@@ -1088,13 +1078,7 @@ test('yes to a Messenger offer continues the same send with the saved link', asy
     conversationKey: 'D-offer-body',
     ...MIKE,
   });
-  assert.match(withBody.reply, /Would you like me to send it via Messenger instead\?/);
-  assert.equal(bridge.calls.send.length, 2);
-  const sentBody = await messaging.handle('yes', {
-    conversationKey: 'D-offer-body',
-    ...MIKE,
-  });
-  assert.match(sentBody.reply, /Sent to Jeff Andrews on Messenger\./);
+  assert.match(withBody.reply, /Sent to Jeff Andrews on Messenger\./);
   assert.equal(bridge.calls.send.length, 3);
   assert.equal(bridge.calls.send[2].body, 'straight through');
   assert.equal(
@@ -1102,6 +1086,7 @@ test('yes to a Messenger offer continues the same send with the saved link', asy
     'https://www.messenger.com/e2ee/t/7895966793757937',
   );
 });
+
 
 test('a bare what in a Messenger contact choice keeps the list and never picks one', async () => {
   const google = fakeGoogle([
@@ -1135,4 +1120,19 @@ test('the phone fast path uses the messaging path before the AI', async () => {
   });
   assert.equal(outcome.handled, true);
   assert.match(outcome.reply, /Send this text to Jeff Andrews/);
+});
+
+test('a phone call send still asks for yes and places no call', async () => {
+  const { messaging, bridge } = makeService({
+    ownerSlackUserId: 'UCPJ17CKW',
+  });
+  const asked = await messaging.handle('call Jeff', {
+    conversationKey: 'phone-call-yes',
+    source: 'phone',
+    isDm: false,
+    userId: 'UCPJ17CKW',
+  });
+  assert.match(asked.reply, /Call Jeff Andrews at \+16306963304\?/);
+  assert.match(asked.reply, /Reply yes to call, or no to cancel\./);
+  assert.equal(bridge.calls.send.length, 0);
 });

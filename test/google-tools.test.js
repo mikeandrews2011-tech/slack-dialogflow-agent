@@ -1802,3 +1802,76 @@ test('drive_list_folder says plainly when the folder is missing or Drive scope i
   assert.equal(blocked.direct, true);
   assert.match(blocked.result, /https:\/\/slack-bot-luu5\.onrender\.com\/oauth2\/start/);
 });
+
+test("mail_send and mail_reply send at once in Mike's Slack DM with no yes step, while others still confirm", async () => {
+  const { toolbox, requests } = createGoogleToolbox({
+    handler: (req) => {
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages/send') {
+        return jsonResponse({ id: 'sent-1' });
+      }
+      if (req.parsed.pathname === '/gmail/v1/users/me/messages/m1') {
+        return jsonResponse({
+          payload: { headers: mailHeaders('m1') },
+          snippet: 'Invoice attached',
+        });
+      }
+      return new Response('not found', { status: 404 });
+    },
+  });
+  const sendRequests = () =>
+    requests.filter((req) => req.url.includes('/messages/send'));
+  const owner = {
+    userId: 'UCPJ17CKW',
+    conversationKey: 'D0B2JMUH43B',
+    source: 'slack',
+    isDm: true,
+  };
+
+  const email = await toolbox.run(
+    'mail_send',
+    { to: 'bob@example.com', subject: 'Lunch', body: 'Want lunch at noon?' },
+    owner,
+  );
+  assert.equal(email.direct, true);
+  assert.equal(email.result, 'Email sent to bob@example.com.');
+  assert.equal(sendRequests().length, 1);
+  assert.equal(
+    await toolbox.handleConfirmation({
+      conversationKey: owner.conversationKey,
+      userId: owner.userId,
+      text: 'yes',
+    }),
+    null,
+  );
+
+  const reply = await toolbox.run(
+    'mail_reply',
+    { id: 'm1', body: 'Thanks, I will take a look.' },
+    owner,
+  );
+  assert.equal(reply.direct, true);
+  assert.equal(reply.result, 'Reply sent to alice@example.com.');
+  assert.equal(sendRequests().length, 2);
+
+  const other = {
+    userId: 'U1',
+    conversationKey: 'D-other-mail',
+    source: 'slack',
+    isDm: true,
+  };
+  const draft = await toolbox.run(
+    'mail_send',
+    { to: 'bob@example.com', subject: 'Lunch', body: 'Noon?' },
+    other,
+  );
+  assert.match(draft.result, /Draft email:/);
+  assert.match(draft.result, /say yes to send/);
+  assert.equal(sendRequests().length, 2);
+  const confirmed = await toolbox.handleConfirmation({
+    conversationKey: other.conversationKey,
+    userId: other.userId,
+    text: 'yes',
+  });
+  assert.equal(confirmed.reply, 'Email sent to bob@example.com.');
+  assert.equal(sendRequests().length, 3);
+});
