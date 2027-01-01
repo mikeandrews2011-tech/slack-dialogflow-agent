@@ -48,9 +48,11 @@ import {
 import { createGroqService, DEFAULT_GROQ_MODEL } from './groq.js';
 import {
   downloadSlackFile,
+  listSlackFiles,
   postSlackMessage,
   uploadSlackFile,
 } from './slack.js';
+import { createSlackPictureService } from './slack-pictures.js';
 import { createStationListStore } from './radio.js';
 import { createSpeech } from './speech.js';
 import { createToolbox, createTodoStore } from './tools.js';
@@ -241,6 +243,15 @@ function main() {
     }),
     logger: console,
   });
+  const slackPictureService = createSlackPictureService({
+    listFiles: () => listSlackFiles({ token: config.slackBotToken }),
+    downloadFile: (file) =>
+      downloadSlackFile({
+        token: config.slackBotToken,
+        url: file?.url_private,
+      }),
+    logger: console,
+  });
   const messaging = createMessagingService({
     google,
     contactAliases:
@@ -254,6 +265,8 @@ function main() {
     mediaStore,
     publicBaseUrl: config.publicBaseUrl,
     pictureResolver: (person) => pictureService.findPicture(person),
+    slackPictureResolver: (name, options) =>
+      slackPictureService.findPicture(name, options),
     logger: console,
   });
   const maps = createMapsService({

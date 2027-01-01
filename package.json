@@ -1,7 +1,7 @@
 {
   "name": "slack-dialogflow-bot",
-  "version": "1.19.1",
-  "latestChange": "The PC bridge update file now downloads from the working link.",
+  "version": "1.19.2",
+  "latestChange": "Named pictures in your Slack chat now send to Messenger, and stock photos are never used for them.",
   "private": true,
   "description": "Slack Events API bot that replies with a Google Dialogflow ES agent.",
   "type": "module",

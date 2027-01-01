@@ -31,30 +31,30 @@ test('version questions match the supported phrases only', () => {
 test('version reply reads package.json and the Render commit', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.19.1',
+      version: '1.19.2',
       latestChange:
-        'The PC bridge update file now downloads from the working link.',
+        'Named pictures in your Slack chat now send to Messenger, and stock photos are never used for them.',
     },
     env: { RENDER_GIT_COMMIT: FULL_SHA },
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.19.1.\nLive on Render, commit 0ed9b62.\nLatest change: The PC bridge update file now downloads from the working link.',
+    'CASE11 bot v1.19.2.\nLive on Render, commit 0ed9b62.\nLatest change: Named pictures in your Slack chat now send to Messenger, and stock photos are never used for them.',
   );
 });
 
 test('version reply says the version without a commit when none is set', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.19.1',
+      version: '1.19.2',
       latestChange:
-        'The PC bridge update file now downloads from the working link.',
+        'Named pictures in your Slack chat now send to Messenger, and stock photos are never used for them.',
     },
     env: {},
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.19.1.\nLatest change: The PC bridge update file now downloads from the working link.',
+    'CASE11 bot v1.19.2.\nLatest change: Named pictures in your Slack chat now send to Messenger, and stock photos are never used for them.',
   );
   assert.doesNotMatch(reply, /commit/i);
 });
@@ -71,7 +71,7 @@ test('phone fast path answers version questions as text only from the build', as
     assert.equal(outcome.handled, true);
     assert.equal(
       outcome.reply,
-      'CASE11 bot v1.19.1.\nLive on Render, commit 0ed9b62.\nLatest change: The PC bridge update file now downloads from the working link.',
+      'CASE11 bot v1.19.2.\nLive on Render, commit 0ed9b62.\nLatest change: Named pictures in your Slack chat now send to Messenger, and stock photos are never used for them.',
     );
     assert.equal(outcome.image, undefined);
     assert.equal(outcome.blocks, undefined);
@@ -82,7 +82,7 @@ test('phone fast path answers version questions as text only from the build', as
       conversationKey: 'D-1',
     });
     assert.equal(changed.handled, true);
-    assert.match(changed.reply, /^CASE11 bot v1\.19\.1\./);
+    assert.match(changed.reply, /^CASE11 bot v1\.19\.2\./);
   } finally {
     if (saved === undefined) {
       delete process.env.RENDER_GIT_COMMIT;

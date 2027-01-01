@@ -51,8 +51,9 @@ States used below:
 - **Working**: Reminders ("remind me in 20 minutes ..."), to-do list (memory
   only, resets on restart), web search, web page reader ("open example.com",
   "open link 3", "back"), link summaries, iHeartRadio links, translation.
-- **Needs**: Slack signing secret, bot token with `chat:write`, `files:write`,
-  and history scopes (for voice clips). No paid Slack plan is needed.
+- **Needs**: Slack signing secret, bot token with `chat:write`, `files:read`,
+  `files:write`, and history scopes (for voice clips and named chat pictures).
+  No paid Slack plan is needed.
 
 ### Phone
 
@@ -151,6 +152,20 @@ States used below:
   `auth.test`, Dialogflow agent reachable, and Google token refresh. It never
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
+
+### v1.19.2 fixes
+
+- **Working**: A message that names a contact and a picture, such as "Send the
+  bee bop picture to jeff" or "I want you to send the bee bop picture to jeff",
+  now goes to the Messenger picture-send path. In Mike's Slack DM it sends with
+  no yes step. It never goes to a Drive or web photo search.
+- **Working**: "the Bee Bop picture" is found in Mike's Slack DM with the
+  `files:read` scope. The bot reads recent DM images and picks the newest whose
+  file name matches. It found `F0D1E6M9MS6` (`beebop_manly.png`). "the picture
+  of Hailey" still uses the Google Drive folder for Hailey.
+- **Working**: A stock Openverse or Wikipedia photo is never used for a named
+  picture and never sent to a contact. If no chat picture matches, the bot says
+  which name it looked for, lists what it found, and sends nothing.
 
 ### v1.19.1 fixes
 
