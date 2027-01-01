@@ -153,6 +153,14 @@ States used below:
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
 
+### v1.20.0 PC actions
+
+- **Working**: In Mike's Slack DM only (`UCPJ17CKW` in `D0B2JMUH43B`), full-sentence requests now reach his Windows PC through the existing PC bridge and `BRIDGE_TOKEN`. There is no yes step. Other users, other Slack channels, and the phone line get a plain refusal before any bridge call. The bridge also checks the owner Slack user id.
+- **Working**: `open downloads folder on my pc` opens known Windows folders (downloads, documents, desktop, pictures, music, videos, home). `open notepad on my pc` and similar open allowlisted apps (Notepad, Calculator, Paint, File Explorer, Chrome, Edge, WordPad, Settings). `run ipconfig on my pc` and similar run allowlisted read-only commands (ipconfig, whoami, hostname, ver, date, time).
+- **Working**: `take a screenshot of my pc` captures the screen on the PC through PowerShell and uploads the PNG into the same Slack DM. Bot v1.20.0 pairs with bridge v1.10.0.
+- **Needs check on Mike's PC**: Run `UPDATE-BRIDGE.cmd` so the bridge updates to 1.10.0, restart the bridge window and the cloudflared window, then try one folder open, one app open, one simple command, and one screenshot from Slack. Container tests cannot touch a real Windows desktop or cloudflared tunnel.
+- **Not used**: Chrome Remote Desktop from Render. It needs a full headless browser, Mike's Google sign-in and 2FA, and may be blocked from a datacenter IP. The existing bridge is the reliable path. Chrome Remote Desktop is still the way Mike and his assistant control the full desktop by hand.
+
 ### v1.19.4 fixes
 
 - **Working**: No yes step in Mike's Slack DM for picture sends, text sends,
@@ -164,8 +172,8 @@ States used below:
   call. `mail_delete`, `cal_add`, and sheet or Drive drafts keep their yes
   step.
 - **Working**: `Send the bee bop picture to Jeff` in Mike's DM still finds the
-  chat picture and sends at once with no yes prompt. The bridge version is
-  1.9.2.
+  chat picture and sends at once with no yes prompt. The bridge version at that
+  release was 1.9.2.
 
 ### v1.19.3 fixes
 

@@ -111,7 +111,7 @@ test('bridge rejects a missing token and sends one message once for one request 
 
   const health = await fetch(`${bridge.baseUrl}/health`);
   assert.equal(health.status, 200);
-  assert.equal((await health.json()).version, '1.9.2');
+  assert.equal((await health.json()).version, '1.10.0');
 
   const denied = await postSend(bridge.baseUrl, payload(), '');
   assert.equal(denied.status, 401);

@@ -19,6 +19,7 @@ export const DEFAULT_UPDATE_URL = 'https://slack-bot-luu5.onrender.com';
 export const BRIDGE_UPDATE_FILES = [
   'lib.js',
   'attachment.js',
+  'pc-actions.js',
   'server.js',
   'browser.js',
   'update-bridge.js',

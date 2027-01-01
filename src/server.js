@@ -12,6 +12,7 @@ import { createPhotoMatcher } from './photo-match.js';
 import { createReminderService, formatReminderText } from './reminders.js';
 import { createStateStore } from './state-store.js';
 import { createMessagingService } from './messaging.js';
+import { createPcService } from './pc.js';
 import { createTranslateService } from './translate.js';
 import { createWebBrowser } from './web.js';
 import { createProjectRequestClassifier } from './bot.js';
@@ -269,6 +270,14 @@ function main() {
       slackPictureService.findPicture(name, options),
     logger: console,
   });
+  const pc = createPcService({
+    bridgeUrl: config.bridgeUrl,
+    bridgeToken: config.bridgeToken,
+    ownerSlackUserId: config.ownerSlackUserId,
+    ownerSlackChannelId:
+      process.env.OWNER_SLACK_DM_CHANNEL_ID?.trim() || 'D0B2JMUH43B',
+    logger: console,
+  });
   const maps = createMapsService({
     apiKey:
       process.env.GOOGLE_MAPS_API_KEY?.trim() ||
@@ -371,6 +380,7 @@ function main() {
     eventLogger,
     google,
     messaging,
+    pc,
     pictureService,
     mediaStore,
     publicBaseUrl: config.publicBaseUrl,
@@ -472,6 +482,11 @@ function main() {
       messaging.configured
         ? `Text/Messenger sends on via PC bridge: ${config.bridgeUrl}`
         : 'Text/Messenger sends off. Set BRIDGE_URL and BRIDGE_TOKEN, and start the bridge on Mike\'s PC.',
+    );
+    console.log(
+      pc.configured
+        ? `PC actions on for Mike's Slack DM via PC bridge: ${config.bridgeUrl}`
+        : 'PC actions off. Set BRIDGE_URL and BRIDGE_TOKEN, and start the bridge on Mike\'s PC.',
     );
     console.log(
       eventLogger.enabled

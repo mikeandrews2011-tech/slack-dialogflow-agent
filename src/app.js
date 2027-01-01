@@ -180,6 +180,7 @@ export function createApp({
   googleAuth = {},
   google,
   messaging,
+  pc,
   pictureService: providedPictureService,
   mediaStore: providedMediaStore,
   publicBaseUrl = '',
@@ -363,6 +364,12 @@ export function createApp({
                 source: 'slack',
                 ...options,
               }),
+          }
+        : {}),
+      ...(pc && typeof pc.handle === 'function'
+        ? {
+            pcLookup: (question, options = {}) =>
+              pc.handle(question, options),
           }
         : {}),
       pictureLookup: async (question, options = {}) => {

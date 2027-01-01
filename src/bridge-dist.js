@@ -10,6 +10,7 @@ const BRIDGE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'bridge')
 export const BRIDGE_DIST_FILES = [
   'lib.js',
   'attachment.js',
+  'pc-actions.js',
   'server.js',
   'browser.js',
   'update-bridge.js',

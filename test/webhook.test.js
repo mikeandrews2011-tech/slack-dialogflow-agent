@@ -1285,9 +1285,9 @@ test('phone webhook answers version questions without Dialogflow or the AI', asy
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.deepEqual(Object.keys(data), ['fulfillmentText', 'fulfillmentMessages']);
-  assert.match(data.fulfillmentText, /CASE11 bot v1\.19\.4\./);
+  assert.match(data.fulfillmentText, /CASE11 bot v1\.20\.0\./);
   assert.match(data.fulfillmentText, /Live on Render, commit 0ed9b62\./);
-  assert.match(data.fulfillmentText, /Latest change: Pictures, texts, Messenger messages, and email now send straight out in Mike's Slack DM with no yes step\./);
+  assert.match(data.fulfillmentText, /Latest change: Mike can now use Slack DM to open folders, launch apps, run simple commands, and get screenshots from his Windows PC through the PC bridge\./);
   assert.deepEqual(data.fulfillmentMessages, [
     {
       platform: 'TELEPHONY',

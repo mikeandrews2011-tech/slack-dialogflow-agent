@@ -31,30 +31,30 @@ test('version questions match the supported phrases only', () => {
 test('version reply reads package.json and the Render commit', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.19.4',
+      version: '1.20.0',
       latestChange:
-        "Pictures, texts, Messenger messages, and email now send straight out in Mike\'s Slack DM with no yes step.",
+        "Mike can now use Slack DM to open folders, launch apps, run simple commands, and get screenshots from his Windows PC through the PC bridge.",
     },
     env: { RENDER_GIT_COMMIT: FULL_SHA },
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.19.4.\nLive on Render, commit 0ed9b62.\nLatest change: Pictures, texts, Messenger messages, and email now send straight out in Mike\'s Slack DM with no yes step.',
+    'CASE11 bot v1.20.0.\nLive on Render, commit 0ed9b62.\nLatest change: Mike can now use Slack DM to open folders, launch apps, run simple commands, and get screenshots from his Windows PC through the PC bridge.',
   );
 });
 
 test('version reply says the version without a commit when none is set', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.19.4',
+      version: '1.20.0',
       latestChange:
-        "Pictures, texts, Messenger messages, and email now send straight out in Mike\'s Slack DM with no yes step.",
+        "Mike can now use Slack DM to open folders, launch apps, run simple commands, and get screenshots from his Windows PC through the PC bridge.",
     },
     env: {},
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.19.4.\nLatest change: Pictures, texts, Messenger messages, and email now send straight out in Mike\'s Slack DM with no yes step.',
+    'CASE11 bot v1.20.0.\nLatest change: Mike can now use Slack DM to open folders, launch apps, run simple commands, and get screenshots from his Windows PC through the PC bridge.',
   );
   assert.doesNotMatch(reply, /commit/i);
 });
@@ -71,7 +71,7 @@ test('phone fast path answers version questions as text only from the build', as
     assert.equal(outcome.handled, true);
     assert.equal(
       outcome.reply,
-      'CASE11 bot v1.19.4.\nLive on Render, commit 0ed9b62.\nLatest change: Pictures, texts, Messenger messages, and email now send straight out in Mike\'s Slack DM with no yes step.',
+      'CASE11 bot v1.20.0.\nLive on Render, commit 0ed9b62.\nLatest change: Mike can now use Slack DM to open folders, launch apps, run simple commands, and get screenshots from his Windows PC through the PC bridge.',
     );
     assert.equal(outcome.image, undefined);
     assert.equal(outcome.blocks, undefined);
@@ -82,7 +82,7 @@ test('phone fast path answers version questions as text only from the build', as
       conversationKey: 'D-1',
     });
     assert.equal(changed.handled, true);
-    assert.match(changed.reply, /^CASE11 bot v1\.19\.4\./);
+    assert.match(changed.reply, /^CASE11 bot v1\.20\.0\./);
   } finally {
     if (saved === undefined) {
       delete process.env.RENDER_GIT_COMMIT;

@@ -1226,7 +1226,7 @@ test('Slack version questions answer from the running build before Dialogflow', 
   assert.equal(ctx.calls.postMessage.length, 1);
   assert.equal(
     ctx.calls.postMessage[0].text,
-    "CASE11 bot v1.19.4.\nLive on Render, commit 0ed9b62.\nLatest change: Pictures, texts, Messenger messages, and email now send straight out in Mike's Slack DM with no yes step.",
+    "CASE11 bot v1.20.0.\nLive on Render, commit 0ed9b62.\nLatest change: Mike can now use Slack DM to open folders, launch apps, run simple commands, and get screenshots from his Windows PC through the PC bridge.",
   );
 });
 
