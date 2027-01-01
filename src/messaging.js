@@ -1768,16 +1768,53 @@ export function createMessagingService({
         pictureInput = picture;
       } else if (parsed.picturePerson) {
         const person = textValue(parsed.picturePerson);
-        if (typeof pictureResolver !== 'function') {
+        if (
+          typeof pictureResolver !== 'function' &&
+          typeof slackPictureResolver !== 'function'
+        ) {
           return {
             handled: true,
             reply: `I cannot look up a picture of ${person} right now. The picture was not sent.`,
           };
         }
-        let resolved;
+        let resolved = null;
+        let driveError = '';
+        let slackError = '';
         try {
           resolved = await withTimeout(
-            Promise.resolve().then(() => pictureResolver(person)),
+            Promise.resolve().then(async () => {
+              // Named people use the Google Drive folder first (for example
+              // "the picture of Hailey"). If no Drive folder matches, check
+              // the named pictures already in Mike's Slack chat, so "the
+              // picture of Bee Bop" finds beebop_manly.png.
+              if (typeof pictureResolver === 'function') {
+                try {
+                  const drive = await pictureResolver(person);
+                  if (drive?.ok && drive?.bytes?.length) {
+                    return drive;
+                  }
+                  driveError = textValue(drive?.error);
+                } catch (error) {
+                  driveError = textValue(error?.message ?? error);
+                }
+              }
+              if (typeof slackPictureResolver === 'function') {
+                try {
+                  const channel =
+                    source === 'slack'
+                      ? conversationKey.split(':')[0]
+                      : '';
+                  const chat = await slackPictureResolver(person, { channel });
+                  if (chat?.ok && chat?.bytes?.length) {
+                    return chat;
+                  }
+                  slackError = textValue(chat?.error);
+                } catch (error) {
+                  slackError = textValue(error?.message ?? error);
+                }
+              }
+              return null;
+            }),
             10000,
           );
         } catch (error) {
@@ -1789,11 +1826,15 @@ export function createMessagingService({
           };
         }
         if (!resolved?.ok || !resolved?.bytes?.length) {
+          const detail =
+            driveError || slackError || 'no picture found';
+          const extra =
+            driveError && slackError && slackError !== driveError
+              ? ` Slack chat lookup: ${slackError.replace(/[.]+$/, '')}.`
+              : '';
           return {
             handled: true,
-            reply: `I could not get a picture of ${person}: ${
-              textValue(resolved?.error).replace(/[.]+$/, '') || 'no picture found'
-            }. The picture was not sent.`,
+            reply: `I could not get a picture of ${person}: ${detail.replace(/[.]+$/, '')}.${extra} The picture was not sent.`,
           };
         }
         pictureInput = resolved;

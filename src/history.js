@@ -9,6 +9,8 @@ import { normalizeRecordTime, projectDetailsFromRow } from './project-record.js'
 export const HISTORY_TTL_MS = 60 * 1000;
 export const HISTORY_TIMEOUT_MS = 1500;
 export const HISTORY_MAX_ROWS = 20;
+export const HISTORY_FILE_MAX_ROWS = 20;
+export const HISTORY_QUERY_LIMIT = 80;
 export const NO_HISTORY_REPLY =
   'I do not have any saved conversation history for you yet.';
 
@@ -33,15 +35,46 @@ function clean(value, max = MAX_ITEM_CHARS) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
+function metaValue(value) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    return value;
+  }
+  if (typeof value !== 'string' || !value.trim()) {
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 /** Build the short background block for the AI prompt, oldest first. */
-export function buildHistoryContext(rows) {
+export function buildHistoryContext(rows, { files = [] } = {}) {
   const list = Array.isArray(rows) ? rows : [];
+  const posted = Array.isArray(files) ? files : [];
   const lines = ['Recent conversation with this user, oldest first:'];
   if (list.length === 0) {
     lines.push('(none saved yet)');
     lines.push(
       'There is no saved conversation history for this user yet. If the user asks about earlier messages, say honestly that there is no saved history yet. If the user refers to an earlier topic, ask plainly which team or topic they mean.',
     );
+    if (posted.length > 0) {
+      lines.push('Files the bot posted in this chat, oldest first:');
+      for (const file of posted) {
+        const fileName = clean(file?.fileName ?? file?.name) || 'posted file';
+        const fileId = clean(file?.fileId ?? file?.id);
+        lines.push(
+          `Bot posted file: ${fileName}${fileId ? ` (file id ${fileId})` : ''}`,
+        );
+      }
+      lines.push(
+        'Never say you do not have a picture that the bot posted earlier. Use the posted file name and file id from this history. To send an earlier picture again, call messenger_send with picture_name set to that file name.',
+      );
+    }
     lines.push(
       'There is no project record saved for this user. If the user asks about a project, say plainly that no project request was sent and nothing is being built. The bot has no team, studio, voice-over people, or deadlines.',
     );
@@ -63,9 +96,27 @@ export function buildHistoryContext(rows) {
     lines.push(block);
     size += block.length;
   }
+  if (posted.length > 0 && size < MAX_CONTEXT_CHARS) {
+    lines.push('Files the bot posted in this chat, oldest first:');
+    for (const file of posted) {
+      const fileName = clean(file?.fileName ?? file?.name) || 'posted file';
+      const fileId = clean(file?.fileId ?? file?.id);
+      const line = `Bot posted file: ${fileName}${fileId ? ` (file id ${fileId})` : ''}`;
+      if (size + line.length > MAX_CONTEXT_CHARS) {
+        break;
+      }
+      lines.push(line);
+      size += line.length;
+    }
+  }
   lines.push(
-    'Use this only as background about earlier messages with this user. You may use it to answer questions about what was said before. Use this history to resolve short follow-ups like "they", "there", "next game", or "what about the Twins". Only ask which team or topic the user means when this history truly does not name it. If the history does not show it, say plainly that you do not see it.',
+    'Use this only as background about earlier messages with this user. You may use it to answer questions about what was said before. Use this history to resolve short follow-ups like "they", "there", "next game", or "what about the Twins", and picture references like "the one from before", "it is in chat", or "the Bee Bop picture". Only ask which team or topic the user means when this history truly does not name it. If the history does not show it, say plainly that you do not see it.',
   );
+  if (posted.length > 0) {
+    lines.push(
+      'Never say you do not have a picture that the bot posted earlier. Use the posted file name and file id from this history. To send an earlier picture again, call messenger_send with picture_name set to that file name.',
+    );
+  }
   lines.push(
     'For a project record row, use only the request text and sent time shown. Never say any project work is in progress, started, booked, staffed, scheduled, or finished unless a tool result or record in this turn says so. The bot has no team, studio, voice-over people, or deadlines.',
   );
@@ -101,18 +152,18 @@ export function createSlackHistory({
   now = () => Date.now(),
 } = {}) {
   const cache = new Map();
-  const empty = { rows: [], context: '', ok: false };
+  const empty = { rows: [], files: [], context: '', ok: false };
 
   function queryFor(userId) {
     const source = `\`${projectId}.${dataset}.${table}\``;
     return [
-      'SELECT question, answer, kind, ts FROM',
+      'SELECT question, answer, kind, ts, meta FROM',
       source,
       `WHERE user_id = '${userId}'`,
-      "AND kind IN ('chat', 'voice_web', 'project_request')",
+      "AND kind IN ('chat', 'voice_web', 'project_request', 'bot_posted_file')",
       'AND ts >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 7 DAY)',
       'ORDER BY ts DESC',
-      `LIMIT ${Number(maxRows) || HISTORY_MAX_ROWS}`,
+      `LIMIT ${HISTORY_QUERY_LIMIT}`,
     ].join(' ');
   }
 
@@ -142,29 +193,61 @@ export function createSlackHistory({
       );
       if (raced.timedOut) {
         logger.warn?.('Slack history query timed out; replying without memory.');
-        return { rows: [], context: '', ok: false };
+        return { rows: [], files: [], context: '', ok: false };
       }
       const raw = Array.isArray(raced.value) ? raced.value : [];
-      const rows = raw
-        .map((row) => ({
-          kind:
-            typeof row?.kind === 'string' && row.kind.trim()
-              ? row.kind.trim()
-              : 'chat',
-          question: clean(row?.question),
-          answer: clean(row?.answer),
+      const mapped = raw.map((row) => {
+        const kind =
+          typeof row?.kind === 'string' && row.kind.trim()
+            ? row.kind.trim()
+            : 'chat';
+        const meta = metaValue(row?.meta);
+        const fileName = clean(meta.fileName ?? meta.filename ?? meta.name ?? row?.question);
+        const fileId = clean(meta.fileId ?? meta.file_id ?? row?.answer);
+        return {
+          kind,
+          question:
+            kind === 'bot_posted_file'
+              ? fileName
+              : clean(row?.question),
+          answer:
+            kind === 'bot_posted_file' ? fileId : clean(row?.answer),
           ts: normalizeRecordTime(row?.ts),
-        }))
-        .filter((row) => row.question && row.answer)
+          ...(kind === 'bot_posted_file'
+            ? {
+                fileName,
+                fileId,
+                channel: clean(meta.channel),
+                title: clean(meta.title),
+              }
+            : {}),
+        };
+      });
+      const fileRows = mapped
+        .filter(
+          (row) =>
+            row.kind === 'bot_posted_file' &&
+            (row.fileName || row.fileId),
+        )
         .reverse()
-        .slice(-maxRows);
-      result = { rows, context: buildHistoryContext(rows), ok: true };
+        .slice(-HISTORY_FILE_MAX_ROWS);
+      const rows = mapped
+        .filter((row) => row.kind !== 'bot_posted_file')
+        .filter((row) => row.question && row.answer)
+        .slice(0, maxRows)
+        .reverse();
+      result = {
+        rows,
+        files: fileRows,
+        context: buildHistoryContext(rows, { files: fileRows }),
+        ok: true,
+      };
     } catch (error) {
       logger.warn?.(
         'Slack history query failed; replying without memory: %s',
         error?.message ?? error,
       );
-      return { rows: [], context: '', ok: false };
+      return { rows: [], files: [], context: '', ok: false };
     }
 
     cache.set(id, { at: current, value: result });

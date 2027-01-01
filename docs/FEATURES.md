@@ -153,6 +153,22 @@ States used below:
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
 
+### v1.19.3 fixes
+
+- **Needs check on Mike's PC (bridge 1.9.2)**: Messenger picture attach now
+  clicks the photo or attachment button first and waits for the hidden file
+  input to appear. It also handles the paperclip/photo menu and the e2ee chat
+  link. If the button, menu, upload input, or attach step is missing, the error
+  names that step. The old driver looked only for an input already in the page,
+  so it timed out on Messenger's chat composer.
+- **Working**: Conversation memory for pictures now reads recent BigQuery chat
+  rows and `bot_posted_file` rows (file name and Slack file id) from the saved
+  DM history. Phrases like "the one from before", "it is in chat", "it's
+  already been made", and "the picture of Bee Bop" resolve the earlier picture
+  and recipient. The bot never says it does not have a picture it posted
+  earlier. Every Slack file the bot posts is logged as a `bot_posted_file` row
+  with the file name and file id. The bridge version is 1.9.2.
+
 ### v1.19.2 fixes
 
 - **Working**: A message that names a contact and a picture, such as "Send the
@@ -175,7 +191,7 @@ States used below:
   The server also keeps `/bridge/files/:file` as an alias, so old cmd copies
   already on the PC still work. The cmd runs `update-bridge.js` first, which
   updates `start-bridge.cmd` and `package.json` before the cmd calls
-  `start-bridge.cmd`. Bridge version is 1.9.1.
+  `start-bridge.cmd`. Bridge version was 1.9.1 at that release.
 
 ### v1.19.0 fixes
 

@@ -111,7 +111,7 @@ test('bridge rejects a missing token and sends one message once for one request 
 
   const health = await fetch(`${bridge.baseUrl}/health`);
   assert.equal(health.status, 200);
-  assert.equal((await health.json()).version, '1.9.1');
+  assert.equal((await health.json()).version, '1.9.2');
 
   const denied = await postSend(bridge.baseUrl, payload(), '');
   assert.equal(denied.status, 401);
@@ -647,4 +647,209 @@ test('TextNow driver clicks New Text, fills the recipient and composer, and send
   assert.equal(filledRecipient, '+16306963304');
   assert.equal(filledBody, 'hello there');
   assert.equal(clickedSend, true);
+});
+
+function messengerPageFixture({
+  photoVisible = true,
+  menuVisible = false,
+  inputNeedsClick = false,
+  inputNeedsMenu = false,
+  inputNeverAppears = false,
+} = {}) {
+  const state = {
+    clicked: false,
+    menuClicked: false,
+    attached: [],
+    pressed: [],
+    typed: '',
+  };
+  const locatorFor = (selector) => {
+    const isInput = selector.includes('input[type="file"]');
+    const isPhotoButton = selector === 'button[aria-label*="Attach a photo" i]';
+    const isMenuPhoto = selector === '[role="menuitem"]:has-text("Photo")';
+    const isComposer = selector.includes('contenteditable="true"');
+    const locator = {
+      first() {
+        return this;
+      },
+      async isVisible() {
+        if (isComposer) {
+          return true;
+        }
+        if (isPhotoButton) {
+          return photoVisible;
+        }
+        if (isMenuPhoto) {
+          return menuVisible && state.clicked;
+        }
+        return false;
+      },
+      async waitFor() {
+        if (!isInput) {
+          throw new Error('not attached');
+        }
+        const ready =
+          !inputNeverAppears &&
+          (!inputNeedsClick ||
+            (inputNeedsMenu ? state.menuClicked : state.clicked));
+        if (!ready) {
+          throw new Error('file input not created yet');
+        }
+      },
+      async count() {
+        if (!isInput) {
+          return 0;
+        }
+        const ready =
+          !inputNeverAppears &&
+          (!inputNeedsClick ||
+            (inputNeedsMenu ? state.menuClicked : state.clicked));
+        return ready ? 1 : 0;
+      },
+      async click() {
+        if (isPhotoButton) {
+          state.clicked = true;
+        }
+        if (isMenuPhoto) {
+          state.menuClicked = true;
+        }
+      },
+      async setInputFiles(path) {
+        if (!isInput) {
+          throw new Error('not a file input');
+        }
+        state.attached.push(path);
+      },
+      async innerText() {
+        return '';
+      },
+      async evaluate() {
+        return false;
+      },
+    };
+    return locator;
+  };
+  const page = {
+    setDefaultTimeout() {},
+    async goto() {},
+    async waitForTimeout() {},
+    url: () => 'https://www.messenger.com/e2ee/t/12345',
+    locator: (selector) => locatorFor(selector),
+    keyboard: {
+      async press(key) {
+        state.pressed.push(key);
+      },
+      async insertText(value) {
+        state.typed += value;
+      },
+    },
+    getByText() {
+      return { async count() { return 0; } };
+    },
+  };
+  return { page, state };
+}
+
+test('Messenger driver clicks the photo button and waits for a hidden input created after the click', async () => {
+  const { page, state } = messengerPageFixture({
+    inputNeedsClick: true,
+  });
+  const driver = createMessengerDriver({
+    dataDir: '/tmp/unused',
+    getPageImpl: async () => page,
+    uploadInputWaitMs: 50,
+  });
+  const result = await driver.send({
+    to: { name: 'Jeff Andrews', chatUrl: 'https://www.messenger.com/e2ee/t/12345' },
+    body: '',
+    attachment: {
+      path: '/tmp/beebop_manly.png',
+      filename: 'beebop_manly.png',
+      contentType: 'image/png',
+    },
+  });
+  assert.equal(result.verified, true);
+  assert.equal(result.picture, true);
+  assert.equal(state.clicked, true);
+  assert.deepEqual(state.attached, ['/tmp/beebop_manly.png']);
+});
+
+test('Messenger driver opens the photo menu and then waits for the file input', async () => {
+  const { page, state } = messengerPageFixture({
+    menuVisible: true,
+    inputNeedsClick: true,
+    inputNeedsMenu: true,
+  });
+  const driver = createMessengerDriver({
+    dataDir: '/tmp/unused',
+    getPageImpl: async () => page,
+    uploadInputWaitMs: 50,
+  });
+  const result = await driver.send({
+    to: { name: 'Jeff Andrews', chatUrl: 'https://www.messenger.com/e2ee/t/12345' },
+    body: '',
+    attachment: {
+      path: '/tmp/beebop_manly.png',
+      filename: 'beebop_manly.png',
+      contentType: 'image/png',
+    },
+  });
+  assert.equal(result.picture, true);
+  assert.equal(state.clicked, true);
+  assert.equal(state.menuClicked, true);
+  assert.deepEqual(state.attached, ['/tmp/beebop_manly.png']);
+});
+
+test('Messenger driver fails with the missing photo button step and sends nothing', async () => {
+  const { page, state } = messengerPageFixture({
+    photoVisible: false,
+    inputNeedsClick: true,
+  });
+  const driver = createMessengerDriver({
+    dataDir: '/tmp/unused',
+    getPageImpl: async () => page,
+    uploadInputWaitMs: 50,
+  });
+  await assert.rejects(
+    () =>
+      driver.send({
+        to: { name: 'Jeff Andrews', chatUrl: 'https://www.messenger.com/e2ee/t/12345' },
+        body: '',
+        attachment: {
+          path: '/tmp/beebop_manly.png',
+          filename: 'beebop_manly.png',
+          contentType: 'image/png',
+        },
+      }),
+    /Could not find the Messenger photo button\. The picture was not sent\./,
+  );
+  assert.deepEqual(state.attached, []);
+  assert.equal(state.pressed.includes('Enter'), false);
+});
+
+test('Messenger driver fails with the upload input step when the input never appears', async () => {
+  const { page, state } = messengerPageFixture({
+    photoVisible: true,
+    inputNeedsClick: true,
+    inputNeverAppears: true,
+  });
+  const driver = createMessengerDriver({
+    dataDir: '/tmp/unused',
+    getPageImpl: async () => page,
+    uploadInputWaitMs: 20,
+  });
+  await assert.rejects(
+    () =>
+      driver.send({
+        to: { name: 'Jeff Andrews', chatUrl: 'https://www.messenger.com/e2ee/t/12345' },
+        body: '',
+        attachment: {
+          path: '/tmp/beebop_manly.png',
+          filename: 'beebop_manly.png',
+          contentType: 'image/png',
+        },
+      }),
+    /Could not find the Messenger picture upload input after opening the Messenger photo button\. The picture was not sent\./,
+  );
+  assert.deepEqual(state.attached, []);
 });

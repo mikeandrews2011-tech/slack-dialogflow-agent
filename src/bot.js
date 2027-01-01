@@ -27,8 +27,13 @@ import {
   MAX_PICTURE_BYTES,
   buildPictureFilename,
   isPictureSendRequest,
+  parsePictureSendRequest,
   sniffImageMime,
 } from './picture-send.js';
+import {
+  isPictureFollowUpText,
+  resolvePictureFollowUp,
+} from './picture-memory.js';
 import { isVersionQuestion } from './version.js';
 import { hasMessengerChatLink, isMessageSendRequest } from './messaging.js';
 import { isYouTubeLatestQuestion } from './tools.js';
@@ -783,6 +788,43 @@ export async function processSlackEvent(
     }
   };
 
+  // Every file the bot posts in Slack is logged with its file name and Slack
+  // file id. The picture memory lookup reads these bot_posted_file rows so a
+  // later message like "the one from before" can find the same picture.
+  const uploadBotFile =
+    typeof uploadFile === 'function'
+      ? async (file) => {
+          const result = await uploadFile(file);
+          const files = Array.isArray(result?.files) ? result.files : [];
+          const first = files[0] ?? result?.file ?? result?.upload ?? null;
+          const fileName =
+            String(file?.filename || file?.title || first?.name || 'file').trim() ||
+            'file';
+          const fileId = String(
+            first?.id ?? result?.file_id ?? result?.fileId ?? '',
+          ).trim();
+          logEvent({
+            kind: 'bot_posted_file',
+            source: 'slack',
+            sessionId: message.sessionId,
+            userId: message.userId,
+            question: fileName,
+            answer: fileId || `posted ${fileName}`,
+            intent: 'bot_posted_file',
+            ok: true,
+            meta: {
+              channel: message.channel,
+              ...(message.threadTs ? { threadTs: message.threadTs } : {}),
+              fileName,
+              fileId,
+              title: String(file?.title || fileName).trim(),
+              contentType: String(file?.contentType || '').trim(),
+            },
+          });
+          return result;
+        }
+      : uploadFile;
+
   async function replyWithAudioFailure(error) {
     logEvent({
       kind: 'voice_clip',
@@ -889,7 +931,7 @@ export async function processSlackEvent(
       await sendVoiceClip({
         speech,
         synthesizeVoice,
-        uploadFile,
+        uploadFile: uploadBotFile,
         postMessage,
         channel: message.channel,
         threadTs: message.threadTs,
@@ -917,7 +959,7 @@ export async function processSlackEvent(
     await sendVoiceClip({
       speech,
       synthesizeVoice,
-      uploadFile,
+      uploadFile: uploadBotFile,
       postMessage,
       channel: message.channel,
       threadTs: message.threadTs,
@@ -1058,15 +1100,27 @@ export async function processSlackEvent(
   const toolJobRequest = isToolJobRequest(inputText);
   const contactQuick = parseContactQuestion(inputText).matched;
   const pendingContactChoice = hasPendingContactChoice(message.conversationKey);
+  const hasAttachedPicture =
+    Array.isArray(message.imageFiles) && message.imageFiles.length > 0;
+  const parsedPictureQuick = parsePictureSendRequest(inputText);
+  const pictureFollowUpQuick =
+    message.isDm &&
+    !hasAttachedPicture &&
+    (isPictureFollowUpText(inputText) ||
+      (parsedPictureQuick.matched &&
+        !parsedPictureQuick.pictureName &&
+        !parsedPictureQuick.picturePerson));
   const messageQuick =
     isMessageSendRequest(inputText) ||
     hasMessengerChatLink(inputText) ||
+    pictureFollowUpQuick ||
     (typeof isMessagePending === 'function' &&
       isMessagePending(message.conversationKey));
   const pictureQuick =
     isDrivePictureRequest(inputText) ||
     isPictureSendRequest(inputText) ||
-    pendingPicture;
+    pendingPicture ||
+    pictureFollowUpQuick;
   const versionQuick = isVersionQuestion(inputText);
   const mixedToolJob =
     messageQuick || pictureQuick || versionQuick
@@ -1088,12 +1142,12 @@ export async function processSlackEvent(
       const linkText = links.length
         ? ` ${links.length === 1 ? 'Here is the file link:' : 'File links:'} ${links.join(' ')}`
         : '';
-      if (typeof uploadFile === 'function') {
+      if (typeof uploadBotFile === 'function') {
         const failures = [];
         let uploaded = 0;
         for (const attachment of attachments) {
           try {
-            await uploadFile({
+            await uploadBotFile({
               channel: message.channel,
               threadTs: message.threadTs,
               filename: attachment.filename || 'picture.jpg',
@@ -1165,7 +1219,7 @@ export async function processSlackEvent(
       await sendVoiceClip({
         speech,
         synthesizeVoice,
-        uploadFile,
+        uploadFile: uploadBotFile,
         postMessage,
         channel: message.channel,
         threadTs: message.threadTs,
@@ -1305,24 +1359,57 @@ export async function processSlackEvent(
       // these fast paths, then the AI. Sports follow-ups find their team from
       // recent messages before the fast path runs.
       const runSlackFastPath = async (text, options = {}) => {
-        const job = isToolJobRequest(text);
+        let effectiveText = text;
+        const followParsed = parsePictureSendRequest(text);
+        const vaguePictureSend =
+          followParsed.matched &&
+          !followParsed.pictureName &&
+          !followParsed.picturePerson;
+        if (
+          !hasAttachedPicture &&
+          typeof history?.load === 'function' &&
+          (isPictureFollowUpText(text) || vaguePictureSend)
+        ) {
+          try {
+            const loaded = await history.load(message.userId);
+            if (loaded?.ok) {
+              const resolved = resolvePictureFollowUp(text, {
+                rows: loaded.rows,
+                files: loaded.files,
+              });
+              if (resolved?.sendText) {
+                effectiveText = resolved.sendText;
+              }
+            }
+          } catch (error) {
+            logger.error(
+              'Slack picture memory lookup failed: %s',
+              error?.message ?? error,
+            );
+          }
+        }
+        const pictureFollowUpNow =
+          message.isDm && isPictureFollowUpText(effectiveText);
+        const job = isToolJobRequest(effectiveText);
         const contactRequest =
-          parseContactQuestion(text).matched ||
+          parseContactQuestion(effectiveText).matched ||
           hasPendingContactChoice(message.conversationKey);
         const messageRequest =
-          isMessageSendRequest(text) ||
-          hasMessengerChatLink(text) ||
+          isMessageSendRequest(effectiveText) ||
+          hasMessengerChatLink(effectiveText) ||
+          pictureFollowUpNow ||
           (typeof isMessagePending === 'function' &&
             isMessagePending(message.conversationKey));
         const pictureRequestNow =
-          isDrivePictureRequest(text) ||
-          isPictureSendRequest(text) ||
+          isDrivePictureRequest(effectiveText) ||
+          isPictureSendRequest(effectiveText) ||
+          pictureFollowUpNow ||
           (typeof isPicturePending === 'function' &&
             isPicturePending(message.conversationKey));
-        const versionRequestNow = isVersionQuestion(text);
+        const versionRequestNow = isVersionQuestion(effectiveText);
         if (
           job &&
-          !parseCalendarQuickQuestion(text).matched &&
+          !parseCalendarQuickQuestion(effectiveText).matched &&
           !contactRequest &&
           !messageRequest &&
           !pictureRequestNow &&
@@ -1334,7 +1421,7 @@ export async function processSlackEvent(
         let askTeam = false;
         try {
           const sportsQuestion = message.isDm
-            ? parseSportsQuestion(text)
+            ? parseSportsQuestion(effectiveText)
             : null;
           if (
             sportsQuestion?.matched &&
@@ -1360,8 +1447,8 @@ export async function processSlackEvent(
         if (typeof fastPath !== 'function') {
           return { handled: false, reply: '' };
         }
-        const slackPicture = await slackPictureForSend(text);
-        return fastPath(text, {
+        const slackPicture = await slackPictureForSend(effectiveText);
+        return fastPath(effectiveText, {
           ...options,
           slackLinks: true,
           slackPriority: true,
