@@ -1,7 +1,7 @@
 {
   "name": "slack-dialogflow-bot",
-  "version": "1.19.3",
-  "latestChange": "The PC bridge now clicks the Messenger photo button and waits for the hidden file input. Picture conversations now find earlier pictures and the files the bot posted.",
+  "version": "1.19.4",
+  "latestChange": "Pictures, texts, Messenger messages, and email now send straight out in Mike's Slack DM with no yes step.",
   "private": true,
   "description": "Slack Events API bot that replies with a Google Dialogflow ES agent.",
   "type": "module",

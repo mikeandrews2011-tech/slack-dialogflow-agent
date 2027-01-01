@@ -738,7 +738,7 @@ const GOOGLE_TOOL_DECLARATIONS = [
   {
     name: 'mail_send',
     description:
-      'Draft a plain-text email. It does not send. It returns the exact draft with "say yes to send" so the user can confirm. Use only after the user gives to, subject, and body.',
+      'Send a plain-text email. In Mike\'s Slack DM it sends right away and returns the result with no yes step. In other chats or on the phone it returns the exact draft with "say yes to send" so the user can confirm. Use only after the user gives to, subject, and body.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -919,7 +919,7 @@ const GOOGLE_TOOL_DECLARATIONS = [
   {
     name: 'mail_reply',
     description:
-      'Draft a reply to one Gmail message. It does not send. It returns the exact draft with "say yes to send" so the user can confirm. Pass id or query and the reply body.',
+      'Send a reply to one Gmail message. In Mike\'s Slack DM it sends right away and returns the result with no yes step. In other chats or on the phone it returns the exact draft with "say yes to send" so the user can confirm. Pass id or query and the reply body.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -1337,6 +1337,16 @@ export function createToolbox({
     return Array.isArray(list) ? list : [];
   }
 
+  function isOwnerSlackDm(context = {}) {
+    const owner = String(ownerSlackUserId ?? '').trim();
+    return (
+      context?.source === 'slack' &&
+      context?.isDm === true &&
+      Boolean(owner) &&
+      String(context?.userId ?? '').trim() === owner
+    );
+  }
+
   // Email rows keep only the action and short details, never full bodies.
   function logEmail(action, details, ok = true, error, userId) {
     if (typeof eventLogger?.logEvent !== 'function') {
@@ -1365,6 +1375,23 @@ export function createToolbox({
     } catch {
       // Logging must never break a tool result.
     }
+  }
+
+  async function sendMailNow(kind, args, userId) {
+    try {
+      await ensureGoogle().sendMessage(args);
+    } catch (error) {
+      logEmail(kind, { to: args.to, subject: args.subject }, false, error, userId);
+      if (typeof error?.userMessage === 'string') {
+        return error.userMessage;
+      }
+      logger.error('Confirmed action failed: %s', error?.message ?? error);
+      return 'Sorry, I could not send that email right now. Please try again.';
+    }
+    logEmail(kind, { to: args.to, subject: args.subject }, true, null, userId);
+    return kind === 'mail_reply'
+      ? `Reply sent to ${args.to}.`
+      : `Email sent to ${args.to}.`;
   }
 
   function ensureGoogle() {
@@ -1956,10 +1983,17 @@ export function createToolbox({
           return { result: 'I could not find a reply address for that email.', direct: true };
         }
         const subject = /^re:\s*/i.test(info.subject) ? info.subject : `Re: ${info.subject}`;
+        const mailArgs = { to, subject, body, inReplyTo: id };
+        if (isOwnerSlackDm(context)) {
+          return {
+            result: await sendMailNow('mail_reply', mailArgs, userId),
+            direct: true,
+          };
+        }
         if (key) {
           pendingActions.set(key, {
             kind: 'mail_reply',
-            args: { to, subject, body, inReplyTo: id },
+            args: mailArgs,
           });
         }
         return {
@@ -2052,10 +2086,17 @@ export function createToolbox({
           };
         }
 
+        const mailArgs = { to, subject, body };
+        if (isOwnerSlackDm(context)) {
+          return {
+            result: await sendMailNow('mail_send', mailArgs, userId),
+            direct: true,
+          };
+        }
         if (key) {
           pendingActions.set(key, {
             kind: 'mail_send',
-            args: { to, subject, body },
+            args: mailArgs,
           });
         }
 

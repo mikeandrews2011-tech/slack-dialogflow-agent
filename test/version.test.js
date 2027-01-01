@@ -31,30 +31,30 @@ test('version questions match the supported phrases only', () => {
 test('version reply reads package.json and the Render commit', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.19.3',
+      version: '1.19.4',
       latestChange:
-        'The PC bridge now clicks the Messenger photo button and waits for the hidden file input. Picture conversations now find earlier pictures and the files the bot posted.',
+        "Pictures, texts, Messenger messages, and email now send straight out in Mike\'s Slack DM with no yes step.",
     },
     env: { RENDER_GIT_COMMIT: FULL_SHA },
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.19.3.\nLive on Render, commit 0ed9b62.\nLatest change: The PC bridge now clicks the Messenger photo button and waits for the hidden file input. Picture conversations now find earlier pictures and the files the bot posted.',
+    'CASE11 bot v1.19.4.\nLive on Render, commit 0ed9b62.\nLatest change: Pictures, texts, Messenger messages, and email now send straight out in Mike\'s Slack DM with no yes step.',
   );
 });
 
 test('version reply says the version without a commit when none is set', () => {
   const reply = buildVersionReply({
     packageInfo: {
-      version: '1.19.3',
+      version: '1.19.4',
       latestChange:
-        'The PC bridge now clicks the Messenger photo button and waits for the hidden file input. Picture conversations now find earlier pictures and the files the bot posted.',
+        "Pictures, texts, Messenger messages, and email now send straight out in Mike\'s Slack DM with no yes step.",
     },
     env: {},
   });
   assert.equal(
     reply,
-    'CASE11 bot v1.19.3.\nLatest change: The PC bridge now clicks the Messenger photo button and waits for the hidden file input. Picture conversations now find earlier pictures and the files the bot posted.',
+    'CASE11 bot v1.19.4.\nLatest change: Pictures, texts, Messenger messages, and email now send straight out in Mike\'s Slack DM with no yes step.',
   );
   assert.doesNotMatch(reply, /commit/i);
 });
@@ -71,7 +71,7 @@ test('phone fast path answers version questions as text only from the build', as
     assert.equal(outcome.handled, true);
     assert.equal(
       outcome.reply,
-      'CASE11 bot v1.19.3.\nLive on Render, commit 0ed9b62.\nLatest change: The PC bridge now clicks the Messenger photo button and waits for the hidden file input. Picture conversations now find earlier pictures and the files the bot posted.',
+      'CASE11 bot v1.19.4.\nLive on Render, commit 0ed9b62.\nLatest change: Pictures, texts, Messenger messages, and email now send straight out in Mike\'s Slack DM with no yes step.',
     );
     assert.equal(outcome.image, undefined);
     assert.equal(outcome.blocks, undefined);
@@ -82,7 +82,7 @@ test('phone fast path answers version questions as text only from the build', as
       conversationKey: 'D-1',
     });
     assert.equal(changed.handled, true);
-    assert.match(changed.reply, /^CASE11 bot v1\.19\.3\./);
+    assert.match(changed.reply, /^CASE11 bot v1\.19\.4\./);
   } finally {
     if (saved === undefined) {
       delete process.env.RENDER_GIT_COMMIT;

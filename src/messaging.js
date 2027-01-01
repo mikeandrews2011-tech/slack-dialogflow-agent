@@ -1951,6 +1951,11 @@ export function createMessagingService({
       await saveMessengerLink(draft.contact, draft.chatUrl);
     }
     if (draft.offerViaMessenger) {
+      if (autoSend) {
+        draft.channel = 'messenger';
+        draft.offerViaMessenger = false;
+        return continueDraft(conversationKey, draft, source, { autoSend, notify });
+      }
       return offerMessenger(conversationKey, draft);
     }
     return continueDraft(conversationKey, draft, source, { autoSend, notify });

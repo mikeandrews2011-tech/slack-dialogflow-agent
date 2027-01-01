@@ -1226,7 +1226,7 @@ test('Slack version questions answer from the running build before Dialogflow', 
   assert.equal(ctx.calls.postMessage.length, 1);
   assert.equal(
     ctx.calls.postMessage[0].text,
-    'CASE11 bot v1.19.3.\nLive on Render, commit 0ed9b62.\nLatest change: The PC bridge now clicks the Messenger photo button and waits for the hidden file input. Picture conversations now find earlier pictures and the files the bot posted.',
+    "CASE11 bot v1.19.4.\nLive on Render, commit 0ed9b62.\nLatest change: Pictures, texts, Messenger messages, and email now send straight out in Mike's Slack DM with no yes step.",
   );
 });
 

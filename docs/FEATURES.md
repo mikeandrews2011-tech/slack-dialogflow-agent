@@ -153,6 +153,20 @@ States used below:
   sends a real message, call, or order. A green run is what allows a push to
   Render to go live, per Mike's rule.
 
+### v1.19.4 fixes
+
+- **Working**: No yes step in Mike's Slack DM for picture sends, text sends,
+  Messenger sends, email sends, and email replies. A request goes straight
+  out and the reply reports the result in one line. Missing details such as a
+  contact, message body, Messenger link, or email fields still ask once.
+- **Working**: The yes step stays for other users, other Slack channels,
+  calls, and the phone path. A phone call still asks before it places the
+  call. `mail_delete`, `cal_add`, and sheet or Drive drafts keep their yes
+  step.
+- **Working**: `Send the bee bop picture to Jeff` in Mike's DM still finds the
+  chat picture and sends at once with no yes prompt. The bridge version is
+  1.9.2.
+
 ### v1.19.3 fixes
 
 - **Needs check on Mike's PC (bridge 1.9.2)**: Messenger picture attach now

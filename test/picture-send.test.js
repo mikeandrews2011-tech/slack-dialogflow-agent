@@ -1144,3 +1144,27 @@ test('follow-up picture phrases use the BigQuery chat log and bot posted files',
   }
   assert.ok(historyLoads > 0);
 });
+
+test("Mike's DM picture send sends at once with no yes prompt", async () => {
+  const { messaging, bridge } = makeService({
+    slackPictureResolver: async () => ({
+      ok: true,
+      bytes: PNG_BYTES,
+      filename: 'beebop_manly.png',
+      contentType: 'image/png',
+    }),
+  });
+  await saveJeffLink(messaging, 'D-no-yes-seed');
+  bridge.calls.send.length = 0;
+
+  const result = await messaging.handle('Send the bee bop picture to Jeff', {
+    conversationKey: 'D-no-yes',
+    ...MIKE,
+  });
+  assert.match(result.reply, /^Sent the picture to Jeff Andrews on Messenger\./);
+  assert.doesNotMatch(result.reply, /Reply yes|Send this picture/i);
+  assert.equal(bridge.calls.send.length, 1);
+  assert.equal(bridge.calls.send[0].channel, 'messenger');
+  assert.equal(bridge.calls.send[0].attachment.filename, 'beebop_manly.png');
+  assert.equal(messaging.isPending('D-no-yes'), false);
+});
